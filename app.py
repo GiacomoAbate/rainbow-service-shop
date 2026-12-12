@@ -57,7 +57,7 @@ def init_db():
     if "balance_cents" not in cols:
         c.execute("ALTER TABLE customers ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0")
     defaults = {"shop_name": "Rainbow Service Shop", "telegram_username": "RainbowServiceShopBot",
-                "delivery_note": "Pagamento al ritiro o alla consegna."}
+                "delivery_note": "Dopo l'ordine ti scriviamo su Telegram per attivazione e credenziali."}
     for k, v in defaults.items():
         c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
     c.commit(); c.close()

@@ -162,11 +162,9 @@ async function renderOrders(){const d=await api('/api/orders'); const sellers=me
  </div>`).join('')||'<p class="mut">Nessun ordine</p>');}
 async function setStatus(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({status:v})}); renderOrders();}
 async function assignSeller(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({seller_admin_id:+v})}); renderOrders();}
-async function renderCustomers(){const d=await api('/api/customers'); const owner=me.role==='owner';
- document.getElementById('tab-customers').innerHTML='<h2>Clienti</h2><table><tr><th>Nome</th><th>Telefono</th><th>Saldo</th>'+(owner?'<th>Ricarica</th>':'')+'</tr>'+
- d.customers.map(c=>`<tr><td>${esc(c.name)}</td><td>${esc(c.phone||'')}</td><td>${€(c.balance_cents||0)}</td>${owner?`<td><input id="bal${c.id}" type="number" step="0.01" placeholder="€" style="width:80px"> <button class="sec" onclick="addBalance(${c.id})">Aggiungi</button></td>`:''}</tr>`).join('')+'</table>';}
-async function addBalance(id){try{const v=parseFloat(document.getElementById('bal'+id).value||'0'); if(!v)return toast('Inserisci un importo');
- await api('/api/customers/'+id+'/balance',{method:'PATCH',body:JSON.stringify({delta_cents:Math.round(v*100)})}); toast('Saldo aggiornato'); renderCustomers();}catch(e){toast(e.message);}}
+async function renderCustomers(){const d=await api('/api/customers');
+ document.getElementById('tab-customers').innerHTML='<h2>Clienti</h2><table><tr><th>Nome</th><th>Telefono</th></tr>'+
+ d.customers.map(c=>`<tr><td>${esc(c.name)}</td><td>${esc(c.phone||'')}</td></tr>`).join('')+'</table>';}
 async function renderTeam(){const d=await api('/api/admins');
  document.getElementById('tab-team').innerHTML=`<h2>Aggiungi sotto-admin</h2>
  <label>Nome</label><input id="aName">

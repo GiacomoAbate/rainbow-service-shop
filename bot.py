@@ -30,14 +30,6 @@ def admin_role(telegram_id):
     except Exception:
         return None
 
-def balance_cents(telegram_id):
-    try:
-        c = db()
-        r = c.execute("SELECT balance_cents FROM customers WHERE telegram_id=?", (str(telegram_id),)).fetchone()
-        c.close(); return int(r["balance_cents"] or 0) if r else 0
-    except Exception:
-        return 0
-
 def settings():
     try:
         c = db()
@@ -66,12 +58,11 @@ def welcome_keyboard(role):
         rows.append([{"text": "⚙️ I Miei Clienti", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=customers"}},
                      {"text": "📦 I Miei Ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}])
     rows.append([{"text": "📦 I Miei Ordini", "callback_data": "orders"},
-                 {"text": "👑 Il Mio Saldo", "callback_data": "balance"}])
+                 {"text": "🆔 Il Mio ID", "callback_data": "myid"}])
     return {"inline_keyboard": rows}
 
 def send_welcome(chat_id, user):
     role = admin_role(user.get("id"))
-    saldo = eur(balance_cents(user.get("id")))
     caption = (
         "🌐 <b>RAINBOW SERVICE</b> 🌈\n"
         "━━━━━━━━━━━━━━━\n\n"
@@ -79,7 +70,6 @@ def send_welcome(chat_id, user):
         "✨ <i>Un'esperienza streaming definitiva.</i>\n"
         "✅ Qualità premium, catalogo esclusivo.\n"
         "🛒 Ordina in pochi tocchi, direttamente da Telegram.\n\n"
-        f"👑 <b>Il tuo Saldo: {saldo}</b>\n"
         "━━━━━━━━━━━━━━━\n\n"
         "👇 <b>Seleziona un'opzione:</b>"
     )
@@ -121,8 +111,7 @@ def payments_text(telegram_id):
     note = html.escape(settings().get("delivery_note") or "Pagamento al ritiro o alla consegna.")
     return ("💳 <b>Pagamenti</b>\n\n"
             f"{note}\n\n"
-            f"👑 Il tuo saldo attuale: <b>{eur(balance_cents(telegram_id))}</b>\n"
-            "Per ricaricare il saldo o per assistenza, contatta il proprietario del negozio.")
+"Dopo l'ordine ti scriviamo qui su Telegram per l'attivazione e le credenziali.")
 
 def handle_callback(cq):
     data = cq.get("data") or ""
@@ -133,8 +122,8 @@ def handle_callback(cq):
     role = admin_role(user.get("id"))
     if data == "orders":
         send(chat, my_orders(user.get("id")), welcome_keyboard(role))
-    elif data == "balance":
-        send(chat, f"👑 <b>Il tuo Saldo: {eur(balance_cents(user.get('id')))}</b>\n\nPer ricaricare il saldo contatta il proprietario del negozio.", welcome_keyboard(role))
+    elif data == "myid":
+        send(chat, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>", welcome_keyboard(role))
     elif data == "payments":
         send(chat, payments_text(user.get("id")), welcome_keyboard(role))
     elif data == "stats" and role == "owner":
@@ -162,8 +151,6 @@ def run_bot():
                 if not chat: continue
                 if text.startswith("/id"):
                     send(chat, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>\nSe fai parte del team del negozio, comunica questo numero al proprietario per essere aggiunto come sotto-admin.", welcome_keyboard(admin_role(user.get("id"))))
-                elif text.startswith("/saldo"):
-                    send(chat, f"👑 <b>Il tuo Saldo: {eur(balance_cents(user.get('id')))}</b>", welcome_keyboard(admin_role(user.get("id"))))
                 elif text.startswith("/ordini"):
                     send(chat, my_orders(user.get("id")), welcome_keyboard(admin_role(user.get("id"))))
                 elif text.startswith("/start") or text.startswith("/negozio") or text.startswith("/menu"):
