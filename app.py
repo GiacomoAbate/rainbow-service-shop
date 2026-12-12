@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Rainbow Service Shop — Telegram Mini App shop backend (FastAPI + SQLite)."""
-import hashlib, hmac, json, os, re, secrets, sqlite3, time
+import hashlib, hmac, json, os, re, secrets, sqlite3, threading, time
 from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qsl
@@ -178,6 +178,19 @@ class SettingsIn(BaseModel):
 # ---------- Routes ----------
 @app.get("/api/health")
 def health(): return {"ok": True}
+
+def _keepalive_loop():
+    import httpx
+    url = PUBLIC_URL + "/api/health"
+    while True:
+        time.sleep(600)
+        try: httpx.get(url, timeout=20)
+        except Exception: pass
+
+@app.on_event("startup")
+def _start_keepalive():
+    if PUBLIC_URL:
+        threading.Thread(target=_keepalive_loop, daemon=True).start()
 
 @app.get("/api/settings")
 def settings():
