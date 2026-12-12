@@ -53,6 +53,9 @@ def init_db():
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, admin_id INTEGER NOT NULL, expires INTEGER NOT NULL);
     """)
+    cols = [r["name"] for r in c.execute("PRAGMA table_info(customers)")]
+    if "balance_cents" not in cols:
+        c.execute("ALTER TABLE customers ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0")
     defaults = {"shop_name": "Rainbow Service Shop", "telegram_username": "RainbowServiceShopBot",
                 "delivery_note": "Pagamento al ritiro o alla consegna."}
     for k, v in defaults.items():
@@ -146,6 +149,8 @@ class SetupOwner(BaseModel):
     setup_code: str = ""; username: str; pin: str; name: str = "Proprietario"
 class BindTelegram(BaseModel):
     setup_code: str = ""
+class BalanceIn(BaseModel):
+    delta_cents: int
 class Login(BaseModel):
     username: str; pin: str
 class ProductIn(BaseModel):
@@ -363,6 +368,16 @@ def customers(authorization: Optional[str] = Header(None), x_telegram_init_data:
                          (admin["id"], admin["id"])).fetchall()
     c.close(); return {"customers": [dict(r) for r in rows]}
 
+@app.patch("/api/customers/{cid}/balance")
+def customer_balance(cid: int, body: BalanceIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+    if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
+    new_balance = max(0, (r["balance_cents"] or 0) + body.delta_cents)
+    c.execute("UPDATE customers SET balance_cents=? WHERE id=?", (new_balance, cid)); c.commit()
+    r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone(); c.close()
+    return dict(r)
+
 @app.get("/api/admins")
 def admins(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
@@ -427,6 +442,12 @@ def index():
     p = BASE / "static" / "index.html"
     if not p.exists(): p = BASE / "index.html"
     return FileResponse(p)
+
+@app.get("/welcome.jpg")
+def welcome_photo():
+    p = BASE / "welcome.jpg"
+    if not p.exists(): p = BASE / "static" / "welcome.jpg"
+    return FileResponse(p, media_type="image/jpeg")
 
 (BASE / "static").mkdir(exist_ok=True)
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
