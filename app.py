@@ -21,10 +21,8 @@ SETUP_CODE = os.environ.get("SETUP_CODE", "")
 app = FastAPI(title="Telegram Shop")
 
 def db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+    import dbconn
+    return dbconn.connect(DB_PATH)
 
 def init_db():
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
