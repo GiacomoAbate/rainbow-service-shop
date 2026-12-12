@@ -68,7 +68,7 @@ const tg = window.Telegram && window.Telegram.WebApp;
 if(tg){tg.ready(); tg.expand();}
 let token = localStorage.getItem('shop_token')||'';
 let me=null, products=[], cart={}, category='Tutti';
-const € = c => (c/100).toFixed(2).replace('.',',')+' €';
+const eur = c => (c/100).toFixed(2).replace('.',',')+' €';
 const esc = s => String(s??'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 function headers(){const h={'Content-Type':'application/json'}; if(token)h['Authorization']='Bearer '+token; if(tg&&tg.initData)h['X-Telegram-Init-Data']=tg.initData; return h;}
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}}); const d=await r.json().catch(()=>({})); if(!r.ok)throw new Error(d.detail||('Errore '+r.status)); return d;}
@@ -98,22 +98,22 @@ function renderGrid(){const q=document.getElementById('search').value.toLowerCas
  const list=products.filter(p=>(category==='Tutti'||p.category===category)&&p.name.toLowerCase().includes(q));
  document.getElementById('grid').innerHTML=list.map(p=>`<div class="card">${p.photo_url?`<img src="${esc(p.photo_url)}">`:''}
  <div><b>${esc(p.name)}</b></div><div class="mut">${esc(p.category)}</div>
- <div class="price">${€(p.price_cents)} ${p.compare_at_cents?`<span class="old">${€(p.compare_at_cents)}</span>`:''}</div>
+ <div class="price">${eur(p.price_cents)} ${p.compare_at_cents?`<span class="old">${eur(p.compare_at_cents)}</span>`:''}</div>
  <div class="mut">${esc(p.description||'')}</div><div class="mut">Magazzino: ${p.stock}</div>
  <button onclick="add(${p.id})" style="width:100%;margin-top:6px">Aggiungi</button></div>`).join('')||'<p class="mut">Nessun prodotto. Il proprietario può aggiungerli da Admin.</p>';}
 document.getElementById('search').oninput=renderGrid;
 function add(id){cart[id]=(cart[id]||0)+1; renderCart();}
 function cartTotal(){return Object.entries(cart).reduce((s,[id,q])=>{const p=products.find(x=>x.id==id); return s+(p?p.price_cents*q:0);},0);}
 function renderCart(){const n=Object.values(cart).reduce((a,b)=>a+b,0);
- document.getElementById('cartInfo').textContent=n?`${n} articoli · ${€(cartTotal())}`:'Carrello vuoto';
+ document.getElementById('cartInfo').textContent=n?`${n} articoli · ${eur(cartTotal())}`:'Carrello vuoto';
  document.getElementById('cartList').innerHTML=Object.entries(cart).map(([id,q])=>{const p=products.find(x=>x.id==id); if(!p)return'';
- return `<div class="card row"><span>${esc(p.name)} × ${q}</span><span><button class="sec" onclick="cart[${id}]--;if(cart[${id}]<1)delete cart[${id}];renderCart()">−</button> <b>${€(p.price_cents*q)}</b></span></div>`;}).join('')||'<p class="mut">Carrello vuoto</p>';}
+ return `<div class="card row"><span>${esc(p.name)} × ${q}</span><span><button class="sec" onclick="cart[${id}]--;if(cart[${id}]<1)delete cart[${id}];renderCart()">−</button> <b>${eur(p.price_cents*q)}</b></span></div>`;}).join('')||'<p class="mut">Carrello vuoto</p>';}
 document.getElementById('cartBtn').onclick=()=>{renderCart(); show('cart');};
 async function sendOrder(){try{const items=Object.entries(cart).map(([id,q])=>({product_id:+id,qty:q}));
  if(!items.length)return toast('Carrello vuoto');
  const name=document.getElementById('cName').value.trim(); if(!name)return toast('Inserisci il nome');
  const d=await api('/api/orders',{method:'POST',body:JSON.stringify({customer_name:name,phone:document.getElementById('cPhone').value,note:document.getElementById('cNote').value,seller_code:document.getElementById('cSeller').value,items})});
- cart={}; renderCart(); toast('Ordine #'+d.order.id+' inviato! Totale '+€(d.order.total_cents)); show('catalog');
+ cart={}; renderCart(); toast('Ordine #'+d.order.id+' inviato! Totale '+eur(d.order.total_cents)); show('catalog');
  if(tg&&tg.sendData)try{tg.sendData(JSON.stringify({order_id:d.order.id}));}catch(e){}
 }catch(e){toast(e.message);}}
 document.getElementById('orderBtn').onclick=sendOrder;
@@ -145,7 +145,7 @@ async function renderProducts(){const d=await api('/api/products'); products=d.p
  <label>Magazzino</label><input id="pStock" type="number" value="0"><label>Foto (URL)</label><input id="pPhoto">
  <label><input type="checkbox" id="pVis" checked style="width:auto"> Visibile</label><br>
  <button onclick="saveProduct()">Salva prodotto</button><h2>Prodotti</h2>`+
- d.products.map(p=>`<div class="card row"><span><b>${esc(p.name)}</b> · ${€(p.price_cents)} · ${esc(p.category)} · stock ${p.stock} ${p.visible?'':'· nascosto'}</span>
+ d.products.map(p=>`<div class="card row"><span><b>${esc(p.name)}</b> · ${eur(p.price_cents)} · ${esc(p.category)} · stock ${p.stock} ${p.visible?'':'· nascosto'}</span>
  <span><button class="sec" onclick="toggleP(${p.id})">${p.visible?'Nascondi':'Mostra'}</button> <button class="danger" onclick="delP(${p.id})">Elimina</button></span></div>`).join('');}
 async function saveProduct(){try{await api('/api/products',{method:'POST',body:JSON.stringify({name:document.getElementById('pName').value,
  price_cents:Math.round(parseFloat(document.getElementById('pPrice').value||'0')*100),
@@ -155,7 +155,7 @@ async function saveProduct(){try{await api('/api/products',{method:'POST',body:J
 async function delP(id){await api('/api/products/'+id,{method:'DELETE'}); renderProducts();}
 async function toggleP(id){const p=products.find(x=>x.id===id); await api('/api/products/'+id,{method:'PATCH',body:JSON.stringify({...p,visible:!p.visible})}); renderProducts();}
 async function renderOrders(){const d=await api('/api/orders'); const sellers=me.role==='owner'?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
- document.getElementById('tab-orders').innerHTML='<h2>Ordini</h2>'+(d.orders.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${€(o.total_cents)} · ${esc(o.status)}
+ document.getElementById('tab-orders').innerHTML='<h2>Ordini</h2>'+(d.orders.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${eur(o.total_cents)} · ${esc(o.status)}
  <div class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}</div><div class="mut">${esc(o.phone||'')} ${esc(o.note||'')}</div>
  <select onchange="setStatus(${o.id},this.value)">${['Nuovo','Confermato','Pronto','Consegnato','Annullato'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
  ${me.role==='owner'?`<label>Assegna venditore</label><select onchange="assignSeller(${o.id},this.value)"><option value="0">Nessuno</option>${sellers.map(s=>`<option value="${s.id}" ${s.id===o.seller_admin_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select>`:''}
