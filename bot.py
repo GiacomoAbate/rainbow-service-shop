@@ -20,7 +20,8 @@ def send(chat_id, text, reply_markup=None):
     api_call("sendMessage", payload)
 
 def db():
-    c = sqlite3.connect(DB_PATH); c.row_factory = sqlite3.Row; return c
+    import dbconn
+    return dbconn.connect(DB_PATH)
 
 def admin_role(telegram_id):
     try:
