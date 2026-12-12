@@ -45,10 +45,12 @@ label{font-size:13px;color:var(--mut)}
  <div id="setupBox" class="hidden"><p class="mut">Primo avvio: crea l'accesso proprietario. Il codice di setup è quello impostato su Render (SETUP_CODE).</p>
  <p class="mut" id="tgInfo"></p>
  <label>Codice di setup</label><input id="sCode"><label>Nome</label><input id="sName" value="Giacomo">
- <label>Nome utente</label><input id="sUser"><label>PIN (min. 4)</label><input id="sPin" type="password">
- <button id="setupBtn" style="width:100%">Crea accesso proprietario</button></div>
- <div id="loginBox"><label>Nome utente</label><input id="lUser"><label>PIN</label><input id="lPin" type="password">
- <button id="loginBtn" style="width:100%">Accedi</button>
+ <div id="sCredBox" class="hidden"><label>Nome utente</label><input id="sUser"><label>PIN di riserva (min. 6 cifre)</label><input id="sPin" type="password"></div>
+ <button id="setupBtn" style="width:100%">Collega il mio ID e crea l'accesso</button></div>
+ <div id="loginBox"><p class="mut">Da Telegram entri in Admin automaticamente con il tuo ID. Le credenziali servono solo come riserva dal browser.</p>
+ <details><summary>Accesso con credenziali (riserva)</summary>
+ <label>Nome utente</label><input id="lUser"><label>PIN</label><input id="lPin" type="password">
+ <button id="loginBtn" style="width:100%">Accedi</button></details>
  <div id="bindBox" class="hidden"><h2>Collega il tuo ID Telegram</h2>
  <p class="mut" id="bindInfo"></p>
  <label>Codice di setup</label><input id="bCode">
@@ -85,6 +87,8 @@ async function load(){
  document.getElementById('loginBox').classList.toggle('hidden', !m.has_owner);
  const tgu=m.telegram_user;
  document.getElementById('tgInfo').textContent=tgu&&tgu.id?('ID Telegram rilevato: '+tgu.id+'. Verrà collegato al tuo accesso proprietario: da Telegram entrerai in Admin senza PIN.'):'Per collegare il tuo ID Telegram, apri il negozio dal bot @RainbowServiceShopBot e crea l\'accesso da lì.';
+ document.getElementById('sCredBox').classList.toggle('hidden', !!(tgu&&tgu.id));
+ document.getElementById('setupBtn').textContent=(tgu&&tgu.id)?'Collega il mio ID e crea l\'accesso':'Crea accesso proprietario';
  document.getElementById('bindBox').classList.toggle('hidden', !(tgu&&tgu.id&&m.has_owner&&!me));
  if(tgu&&tgu.id)document.getElementById('bindInfo').textContent='ID Telegram rilevato: '+tgu.id+'. Inserisci il codice di setup per collegarlo all\'accesso proprietario ed entrare in Admin senza PIN.';
  const p=await api('/api/products'); products=p.products; renderCats(); renderGrid();
@@ -173,12 +177,13 @@ async function renderTeam(){const d=await api('/api/admins');
  <div id="aCredBox" class="hidden"><label>Nome utente</label><input id="aUser"><label>PIN (min. 4)</label><input id="aPin"><label>ID Telegram per avvisi (facoltativo)</label><input id="aTg2" inputmode="numeric"></div>
  <button onclick="addAdmin()">Aggiungi</button><h2>Team</h2>`+
  d.admins.map(a=>`<div class="card row"><span><b>${esc(a.name)}</b> (${esc(a.username)}) · ${a.role==='owner'?'Proprietario':'Sotto-admin · codice: '+esc(a.seller_code||'')} · ${a.telegram_id?'ID Telegram: '+esc(a.telegram_id):'Credenziali'} ${a.active?'':'· disattivo'}</span>
- ${a.role!=='owner'?`<span><button class="sec" onclick="toggleAdmin(${a.id},${a.active?0:1})">${a.active?'Disattiva':'Attiva'}</button> <button class="danger" onclick="delAdmin(${a.id})">Elimina</button></span>`:''}</div>`).join('');}
+ ${a.role!=='owner'?`<span><button class="sec" onclick="resetPin(${a.id})">PIN riserva</button> <button class="sec" onclick="toggleAdmin(${a.id},${a.active?0:1})">${a.active?'Disattiva':'Attiva'}</button> <button class="danger" onclick="delAdmin(${a.id})">Elimina</button></span>`:''}</div>`).join('');}
 function adminMode(){const id=document.getElementById('aMode').value==='id'; document.getElementById('aIdBox').classList.toggle('hidden',!id); document.getElementById('aCredBox').classList.toggle('hidden',id);}
 async function addAdmin(){try{const mode=document.getElementById('aMode').value;
  const body=mode==='id'?{name:document.getElementById('aName').value,telegram_id:document.getElementById('aTg').value.trim()}
  :{name:document.getElementById('aName').value,username:document.getElementById('aUser').value,pin:document.getElementById('aPin').value,telegram_id:document.getElementById('aTg2').value.trim()};
  await api('/api/admins',{method:'POST',body:JSON.stringify(body)}); toast('Sotto-admin aggiunto'); renderTeam();}catch(e){toast(e.message);}}
+async function resetPin(id){const pin=prompt('Nuovo PIN di riserva (min. 6 cifre)'); if(!pin)return; try{await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({pin})}); toast('PIN impostato'); renderTeam();}catch(e){toast(e.message);}}
 async function toggleAdmin(id,on){await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({active:!!on})}); renderTeam();}
 async function delAdmin(id){await api('/api/admins/'+id,{method:'DELETE'}); renderTeam();}
 async function renderSettings(){const s=await api('/api/settings');
@@ -187,7 +192,13 @@ async function renderSettings(){const s=await api('/api/settings');
  <label>Username Telegram</label><input id="stUser" value="${esc(s.telegram_username||'RainbowServiceShopBot')}">
  <label>Nota consegna/pagamento</label><textarea id="stNote">${esc(s.delivery_note||'')}</textarea>
  <button onclick="saveSettings()">Salva</button>
+ <h2>Accesso di riserva</h2>
+ <p class="mut">Nome utente: <b>${esc(me.username)}</b> · PIN di riserva: ${me.has_pin?'impostato':'non impostato'}. Serve solo per entrare in Admin dal browser senza Telegram.</p>
+ <label>Nuovo PIN (min. 6 cifre)</label><input id="myPin" type="password">
+ <button onclick="setMyPin()">Imposta PIN di riserva</button> <button class="sec" onclick="removeMyPin()">Rimuovi PIN</button>
  <p class="mut">Bot: <a href="https://t.me/RainbowServiceShopBot" target="_blank">https://t.me/RainbowServiceShopBot</a></p>`;}
+async function setMyPin(){try{await api('/api/me/pin',{method:'PATCH',body:JSON.stringify({pin:document.getElementById('myPin').value})}); toast('PIN di riserva impostato'); await load(); renderSettings();}catch(e){toast(e.message);}}
+async function removeMyPin(){try{await api('/api/me/pin',{method:'PATCH',body:JSON.stringify({pin:''})}); toast('PIN rimosso'); await load(); renderSettings();}catch(e){toast(e.message);}}
 async function saveSettings(){await api('/api/settings',{method:'PUT',body:JSON.stringify({shop_name:document.getElementById('stName').value,telegram_username:document.getElementById('stUser').value,delivery_note:document.getElementById('stNote').value})}); toast('Salvato'); load();}
 load().then(()=>{const q=new URLSearchParams(location.search);
  if(q.get('admin')){if(me){renderAdmin(q.get('tab')||undefined); show('admin');} else show('login');}}).catch(e=>toast(e.message));

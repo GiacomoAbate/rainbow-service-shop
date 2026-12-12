@@ -53,6 +53,9 @@ def init_db():
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, admin_id INTEGER NOT NULL, expires INTEGER NOT NULL);
     """)
+    acols = [r["name"] for r in c.execute("PRAGMA table_info(admins)")]
+    if "has_pin" not in acols:
+        c.execute("ALTER TABLE admins ADD COLUMN has_pin INTEGER NOT NULL DEFAULT 0")
     cols = [r["name"] for r in c.execute("PRAGMA table_info(customers)")]
     if "balance_cents" not in cols:
         c.execute("ALTER TABLE customers ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0")
@@ -146,7 +149,9 @@ def notify_telegram(chat_id, text):
 
 # ---------- Schemas ----------
 class SetupOwner(BaseModel):
-    setup_code: str = ""; username: str; pin: str; name: str = "Proprietario"
+    setup_code: str = ""; username: str = ""; pin: str = ""; name: str = "Proprietario"
+class PinIn(BaseModel):
+    pin: str = ""
 class BindTelegram(BaseModel):
     setup_code: str = ""
 class BalanceIn(BaseModel):
@@ -203,11 +208,18 @@ def setup_owner(body: SetupOwner, x_telegram_init_data: Optional[str] = Header(N
         c.close(); raise HTTPException(503, "Setup non configurato: imposta SETUP_CODE nelle variabili d'ambiente")
     if not hmac.compare_digest(body.setup_code, SETUP_CODE):
         c.close(); raise HTTPException(403, "Codice di setup errato")
-    if len(body.pin) < 4: c.close(); raise HTTPException(400, "PIN di almeno 4 cifre")
     tg = validate_init_data(x_telegram_init_data or "")
     tid = str(tg.get("id", "")) if tg else None
-    cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code,telegram_id) VALUES(?,?,?,?,?,?)",
-                    (body.username.strip().lower(), body.name, hash_pin(body.pin), "owner", "owner", tid))
+    if not tid and (not body.username.strip() or len(body.pin) < 6):
+        c.close(); raise HTTPException(400, "Apri il negozio dal bot Telegram per collegare il tuo ID, oppure scegli nome utente e PIN di almeno 6 cifre")
+    username = body.username.strip().lower() or "owner"
+    has_pin = 1 if len(body.pin) >= 6 else 0
+    pin_hash = hash_pin(body.pin) if has_pin else hash_pin(secrets.token_hex(16))
+    try:
+        cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code,telegram_id,has_pin) VALUES(?,?,?,?,?,?,?)",
+                        (username, body.name, pin_hash, "owner", "owner", tid, has_pin))
+    except sqlite3.IntegrityError:
+        c.close(); raise HTTPException(409, "Nome utente già esistente")
     tok = secrets.token_urlsafe(32)
     c.execute("INSERT INTO sessions(token,admin_id,expires) VALUES(?,?,?)", (tok, cur.lastrowid, int(time.time()) + 7*86400))
     c.commit(); admin = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
@@ -238,16 +250,36 @@ def bind_telegram(body: BindTelegram, x_telegram_init_data: Optional[str] = Head
     c.commit(); admin = c.execute("SELECT * FROM admins WHERE id=?", (owner["id"],)).fetchone(); c.close()
     return {"admin": admin_public(admin), "token": tok}
 
+LOGIN_FAILS = {}
 @app.post("/api/auth/login")
-def login(body: Login):
+def login(body: Login, request: Request):
+    key = (body.username.strip().lower(), request.client.host if request.client else "")
+    now = int(time.time())
+    fails = [t for t in LOGIN_FAILS.get(key, []) if now - t < 300]
+    if len(fails) >= 5:
+        raise HTTPException(429, "Troppi tentativi: riprova tra 5 minuti")
     c = db()
     r = c.execute("SELECT * FROM admins WHERE username=? AND active=1", (body.username.strip().lower(),)).fetchone()
-    if not r or not check_pin(body.pin, r["pin_hash"]):
+    if not r or not r["has_pin"] or not check_pin(body.pin, r["pin_hash"]):
+        fails.append(now); LOGIN_FAILS[key] = fails
         c.close(); raise HTTPException(401, "Nome utente o PIN errati")
+    LOGIN_FAILS.pop(key, None)
     tok = secrets.token_urlsafe(32)
     c.execute("INSERT INTO sessions(token,admin_id,expires) VALUES(?,?,?)", (tok, r["id"], int(time.time()) + 7*86400))
     c.commit(); c.close()
     return {"token": tok, "admin": admin_public(r)}
+
+@app.patch("/api/me/pin")
+def set_my_pin(body: PinIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data)
+    c = db()
+    if body.pin:
+        if len(body.pin) < 6: c.close(); raise HTTPException(400, "PIN di almeno 6 cifre")
+        c.execute("UPDATE admins SET pin_hash=?, has_pin=1 WHERE id=?", (hash_pin(body.pin), admin["id"]))
+    else:
+        c.execute("UPDATE admins SET pin_hash=?, has_pin=0 WHERE id=?", (hash_pin(secrets.token_hex(16)), admin["id"]))
+    c.commit(); r = c.execute("SELECT * FROM admins WHERE id=?", (admin["id"],)).fetchone(); c.close()
+    return {"admin": admin_public(r)}
 
 @app.get("/api/products")
 def products(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -396,12 +428,13 @@ def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_t
         # Modalità ID Telegram: entra in Admin aprendo il negozio da Telegram.
         # Nome utente e PIN sono facoltativi (accesso di riserva dal browser).
         username = body.username.strip().lower() or slugify(body.name)
-        pin_hash = hash_pin(body.pin) if len(body.pin) >= 4 else hash_pin(secrets.token_hex(16))
+        has_pin = 1 if len(body.pin) >= 6 else 0
+        pin_hash = hash_pin(body.pin) if has_pin else hash_pin(secrets.token_hex(16))
     else:
         # Modalità credenziali: nome utente e PIN obbligatori.
         if not body.username.strip(): c.close(); raise HTTPException(400, "Nome utente richiesto")
-        if len(body.pin) < 4: c.close(); raise HTTPException(400, "PIN di almeno 4 cifre")
-        username = body.username.strip().lower(); pin_hash = hash_pin(body.pin)
+        if len(body.pin) < 6: c.close(); raise HTTPException(400, "PIN di almeno 6 cifre")
+        username = body.username.strip().lower(); pin_hash = hash_pin(body.pin); has_pin = 1
     code = slugify(body.name)
     base = code; n = 2
     while c.execute("SELECT 1 FROM admins WHERE seller_code=?", (code,)).fetchone():
@@ -410,8 +443,8 @@ def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_t
     while c.execute("SELECT 1 FROM admins WHERE username=?", (username,)).fetchone():
         username = f"{ubase}-{n}"; n += 1
     try:
-        cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code,telegram_id,chat_id) VALUES(?,?,?,?,?,?,?)",
-                        (username, body.name, pin_hash, "subadmin", code, tid or None, body.chat_id or tid or None))
+        cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code,telegram_id,chat_id,has_pin) VALUES(?,?,?,?,?,?,?,?)",
+                        (username, body.name, pin_hash, "subadmin", code, tid or None, body.chat_id or tid or None, has_pin))
     except sqlite3.IntegrityError:
         c.close(); raise HTTPException(409, "Nome utente già esistente")
     c.commit(); r = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
@@ -424,7 +457,9 @@ def patch_admin(aid: int, body: AdminPatch, authorization: Optional[str] = Heade
     if not r: c.close(); raise HTTPException(404, "Admin non trovato")
     if body.name: c.execute("UPDATE admins SET name=? WHERE id=?", (body.name, aid))
     if body.active is not None: c.execute("UPDATE admins SET active=? WHERE id=?", (int(body.active), aid))
-    if body.pin: c.execute("UPDATE admins SET pin_hash=? WHERE id=?", (hash_pin(body.pin), aid))
+    if body.pin:
+        if len(body.pin) < 6: c.close(); raise HTTPException(400, "PIN di almeno 6 cifre")
+        c.execute("UPDATE admins SET pin_hash=?, has_pin=1 WHERE id=?", (hash_pin(body.pin), aid))
     if body.telegram_id is not None: c.execute("UPDATE admins SET telegram_id=? WHERE id=?", (body.telegram_id or None, aid))
     if body.chat_id is not None: c.execute("UPDATE admins SET chat_id=? WHERE id=?", (body.chat_id or None, aid))
     c.commit(); r = c.execute("SELECT * FROM admins WHERE id=?", (aid,)).fetchone(); c.close(); return admin_public(r)
