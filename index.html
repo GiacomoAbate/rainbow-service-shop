@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rainbow Service Shop</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#f4f6f8;--card:#fff;--txt:#17212b;--mut:#708499;--acc:#2aabee;--acc2:#229ed9}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt)}
+header{background:var(--card);padding:14px 16px;position:sticky;top:0;z-index:5;border-bottom:1px solid #e5eaf0}
+h1{font-size:19px;margin:0}h2{font-size:16px;margin:14px 0 8px}.mut{color:var(--mut);font-size:13px}
+main{padding:12px 14px 90px;max-width:760px;margin:auto}
+input,select,textarea{width:100%;padding:10px;border:1px solid #d7e0ea;border-radius:10px;margin:4px 0 8px;background:#fff;font-size:15px}
+button{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer}
+button.sec{background:#eef4fa;color:var(--txt)}button.danger{background:#e53935}button:disabled{opacity:.5}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.card{background:var(--card);border-radius:14px;padding:10px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+.card img{width:100%;height:110px;object-fit:cover;border-radius:10px;background:#e8eef5}
+.price{font-weight:700}.old{text-decoration:line-through;color:var(--mut);font-weight:400;font-size:13px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.chip{background:#eef4fa;border-radius:99px;padding:6px 10px;font-size:13px;cursor:pointer}.chip.on{background:var(--acc);color:#fff}
+nav.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}nav.tabs button{background:#eef4fa;color:var(--txt)}nav.tabs button.on{background:var(--acc);color:#fff}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between}.hidden{display:none}
+.bar{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid #e5eaf0;padding:10px 14px;display:flex;gap:8px;justify-content:space-between;align-items:center}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden}td,th{padding:8px;border-bottom:1px solid #edf1f6;text-align:left;font-size:14px}
+.toast{background:#17212b;color:#fff;padding:10px;border-radius:10px;margin:8px 0}
+label{font-size:13px;color:var(--mut)}
+</style></head><body>
+<header><div class="row"><div><h1 id="shopName">Rainbow Service Shop</h1><div class="mut" id="shopNote"></div></div>
+<button class="sec" id="adminBtn">Admin</button></div></header>
+<main>
+<div id="msg"></div>
+<section id="catalogView">
+ <input id="search" placeholder="Cerca un prodotto…">
+ <div class="chips" id="cats"></div>
+ <div class="grid" id="grid"></div>
+ <div id="detail"></div>
+</section>
+<section id="cartView" class="hidden"><h2>Carrello</h2><div id="cartList"></div>
+ <h2>Dati per l'ordine</h2>
+ <label>Nome</label><input id="cName"><label>Telefono</label><input id="cPhone">
+ <label>Venditore (facoltativo)</label><select id="cSeller"><option value="">Nessuno / diretto</option></select>
+ <label>Nota</label><textarea id="cNote"></textarea>
+ <button id="orderBtn" style="width:100%">Invia ordine</button>
+ <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al catalogo</button>
+</section>
+<section id="loginView" class="hidden"><h2>Accesso Admin</h2>
+ <div id="setupBox" class="hidden"><p class="mut">Primo avvio: crea l'accesso proprietario. Il codice di setup è quello impostato su Render (SETUP_CODE).</p>
+ <label>Codice di setup</label><input id="sCode"><label>Nome</label><input id="sName" value="Giacomo">
+ <label>Nome utente</label><input id="sUser"><label>PIN (min. 4)</label><input id="sPin" type="password">
+ <button id="setupBtn" style="width:100%">Crea accesso proprietario</button></div>
+ <div id="loginBox"><label>Nome utente</label><input id="lUser"><label>PIN</label><input id="lPin" type="password">
+ <button id="loginBtn" style="width:100%">Accedi</button></div>
+ <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al negozio</button>
+</section>
+<section id="adminView" class="hidden">
+ <div class="row"><h2 id="adminTitle">Admin</h2><button class="sec" id="logoutBtn">Esci</button></div>
+ <nav class="tabs" id="adminTabs"></nav>
+ <div id="tab-products"></div><div id="tab-orders" class="hidden"></div>
+ <div id="tab-customers" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-settings" class="hidden"></div>
+</section>
+</main>
+<div class="bar"><span id="cartInfo">Carrello vuoto</span><button id="cartBtn">Carrello</button></div>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if(tg){tg.ready(); tg.expand();}
+let token = localStorage.getItem('shop_token')||'';
+let me=null, products=[], cart={}, category='Tutti';
+const € = c => (c/100).toFixed(2).replace('.',',')+' €';
+const esc = s => String(s??'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+function headers(){const h={'Content-Type':'application/json'}; if(token)h['Authorization']='Bearer '+token; if(tg&&tg.initData)h['X-Telegram-Init-Data']=tg.initData; return h;}
+async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}}); const d=await r.json().catch(()=>({})); if(!r.ok)throw new Error(d.detail||('Errore '+r.status)); return d;}
+function toast(t){document.getElementById('msg').innerHTML='<div class="toast">'+esc(t)+'</div>'; setTimeout(()=>document.getElementById('msg').innerHTML='',3500);}
+function show(v){['catalogView','cartView','loginView','adminView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
+ document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView'}[v]).classList.remove('hidden');
+ if(tg){ if(v==='cart'){tg.MainButton.setText('Invia ordine'); tg.MainButton.show(); tg.MainButton.onClick(sendOrder);} else tg.MainButton.hide();
+  if(v!=='catalog'){tg.BackButton.show(); tg.BackButton.onClick(()=>show('catalog'));} else tg.BackButton.hide(); }}
+async function load(){
+ const s=await api('/api/settings'); document.getElementById('shopName').textContent=s.shop_name||'Negozio';
+ document.getElementById('shopNote').textContent=s.delivery_note||'';
+ const m=await api('/api/me'); me=m.admin;
+ document.getElementById('setupBox').classList.toggle('hidden', !!m.has_owner);
+ document.getElementById('loginBox').classList.toggle('hidden', !m.has_owner);
+ const p=await api('/api/products'); products=p.products; renderCats(); renderGrid();
+ const sel=await api('/api/sellers'); const cs=document.getElementById('cSeller');
+ cs.innerHTML='<option value="">Nessuno / diretto</option>'+sel.sellers.map(x=>`<option value="${esc(x.seller_code)}">${esc(x.name)}</option>`).join('');
+ if(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user){document.getElementById('cName').value=[tg.initDataUnsafe.user.first_name,tg.initDataUnsafe.user.last_name].filter(Boolean).join(' ');}
+}
+function renderCats(){const cats=['Tutti',...new Set(products.map(p=>p.category||'Generale'))];
+ document.getElementById('cats').innerHTML=cats.map(c=>`<span class="chip ${c===category?'on':''}" onclick="category='${esc(c)}';renderCats();renderGrid()">${esc(c)}</span>`).join('');}
+function renderGrid(){const q=document.getElementById('search').value.toLowerCase();
+ const list=products.filter(p=>(category==='Tutti'||p.category===category)&&p.name.toLowerCase().includes(q));
+ document.getElementById('grid').innerHTML=list.map(p=>`<div class="card">${p.photo_url?`<img src="${esc(p.photo_url)}">`:''}
+ <div><b>${esc(p.name)}</b></div><div class="mut">${esc(p.category)}</div>
+ <div class="price">${€(p.price_cents)} ${p.compare_at_cents?`<span class="old">${€(p.compare_at_cents)}</span>`:''}</div>
+ <div class="mut">${esc(p.description||'')}</div><div class="mut">Magazzino: ${p.stock}</div>
+ <button onclick="add(${p.id})" style="width:100%;margin-top:6px">Aggiungi</button></div>`).join('')||'<p class="mut">Nessun prodotto. Il proprietario può aggiungerli da Admin.</p>';}
+document.getElementById('search').oninput=renderGrid;
+function add(id){cart[id]=(cart[id]||0)+1; renderCart();}
+function cartTotal(){return Object.entries(cart).reduce((s,[id,q])=>{const p=products.find(x=>x.id==id); return s+(p?p.price_cents*q:0);},0);}
+function renderCart(){const n=Object.values(cart).reduce((a,b)=>a+b,0);
+ document.getElementById('cartInfo').textContent=n?`${n} articoli · ${€(cartTotal())}`:'Carrello vuoto';
+ document.getElementById('cartList').innerHTML=Object.entries(cart).map(([id,q])=>{const p=products.find(x=>x.id==id); if(!p)return'';
+ return `<div class="card row"><span>${esc(p.name)} × ${q}</span><span><button class="sec" onclick="cart[${id}]--;if(cart[${id}]<1)delete cart[${id}];renderCart()">−</button> <b>${€(p.price_cents*q)}</b></span></div>`;}).join('')||'<p class="mut">Carrello vuoto</p>';}
+document.getElementById('cartBtn').onclick=()=>{renderCart(); show('cart');};
+async function sendOrder(){try{const items=Object.entries(cart).map(([id,q])=>({product_id:+id,qty:q}));
+ if(!items.length)return toast('Carrello vuoto');
+ const name=document.getElementById('cName').value.trim(); if(!name)return toast('Inserisci il nome');
+ const d=await api('/api/orders',{method:'POST',body:JSON.stringify({customer_name:name,phone:document.getElementById('cPhone').value,note:document.getElementById('cNote').value,seller_code:document.getElementById('cSeller').value,items})});
+ cart={}; renderCart(); toast('Ordine #'+d.order.id+' inviato! Totale '+€(d.order.total_cents)); show('catalog');
+ if(tg&&tg.sendData)try{tg.sendData(JSON.stringify({order_id:d.order.id}));}catch(e){}
+}catch(e){toast(e.message);}}
+document.getElementById('orderBtn').onclick=sendOrder;
+document.getElementById('adminBtn').onclick=async()=>{await load(); if(me){renderAdmin(); show('admin');} else show('login');};
+document.getElementById('setupBtn').onclick=async()=>{try{await api('/api/setup/owner',{method:'POST',body:JSON.stringify({setup_code:document.getElementById('sCode').value,username:document.getElementById('sUser').value,pin:document.getElementById('sPin').value,name:document.getElementById('sName').value})});
+ toast('Proprietario creato, ora accedi'); await load();}catch(e){toast(e.message);}};
+document.getElementById('loginBtn').onclick=async()=>{try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({username:document.getElementById('lUser').value,pin:document.getElementById('lPin').value})});
+ token=d.token; localStorage.setItem('shop_token',token); await load(); renderAdmin(); show('admin');}catch(e){toast(e.message);}};
+document.getElementById('logoutBtn').onclick=()=>{token=''; localStorage.removeItem('shop_token'); me=null; show('catalog');};
+function tab(name){['products','orders','customers','team','settings'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
+ document.getElementById('tab-'+name).classList.remove('hidden');
+ document.querySelectorAll('#adminTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===name));
+ if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='customers')renderCustomers(); if(name==='team')renderTeam(); if(name==='settings')renderSettings();}
+function renderAdmin(){const owner=me.role==='owner';
+ document.getElementById('adminTitle').textContent=owner?'Admin proprietario':'I miei clienti';
+ const tabs=owner?[['products','Prodotti'],['orders','Ordini'],['customers','Clienti'],['team','Team'],['settings','Negozio']]:[['orders','I miei ordini'],['customers','I miei clienti']];
+ document.getElementById('adminTabs').innerHTML=tabs.map(([t,l])=>`<button data-t="${t}" onclick="tab('${t}')">${l}</button>`).join('');
+ tab(tabs[0][0]);}
+async function renderProducts(){const d=await api('/api/products'); products=d.products;
+ document.getElementById('tab-products').innerHTML=`<h2>Aggiungi prodotto</h2>
+ <label>Nome</label><input id="pName"><label>Prezzo €</label><input id="pPrice" type="number" step="0.01">
+ <label>Prezzo barrato € (facoltativo)</label><input id="pOld" type="number" step="0.01">
+ <label>Descrizione</label><textarea id="pDesc"></textarea><label>Categoria</label><input id="pCat" value="Generale">
+ <label>Magazzino</label><input id="pStock" type="number" value="0"><label>Foto (URL)</label><input id="pPhoto">
+ <label><input type="checkbox" id="pVis" checked style="width:auto"> Visibile</label><br>
+ <button onclick="saveProduct()">Salva prodotto</button><h2>Prodotti</h2>`+
+ d.products.map(p=>`<div class="card row"><span><b>${esc(p.name)}</b> · ${€(p.price_cents)} · ${esc(p.category)} · stock ${p.stock} ${p.visible?'':'· nascosto'}</span>
+ <span><button class="sec" onclick="toggleP(${p.id})">${p.visible?'Nascondi':'Mostra'}</button> <button class="danger" onclick="delP(${p.id})">Elimina</button></span></div>`).join('');}
+async function saveProduct(){try{await api('/api/products',{method:'POST',body:JSON.stringify({name:document.getElementById('pName').value,
+ price_cents:Math.round(parseFloat(document.getElementById('pPrice').value||'0')*100),
+ compare_at_cents:document.getElementById('pOld').value?Math.round(parseFloat(document.getElementById('pOld').value)*100):null,
+ description:document.getElementById('pDesc').value,category:document.getElementById('pCat').value,stock:+document.getElementById('pStock').value||0,
+ photo_url:document.getElementById('pPhoto').value,visible:document.getElementById('pVis').checked})}); toast('Prodotto salvato'); renderProducts();}catch(e){toast(e.message);}}
+async function delP(id){await api('/api/products/'+id,{method:'DELETE'}); renderProducts();}
+async function toggleP(id){const p=products.find(x=>x.id===id); await api('/api/products/'+id,{method:'PATCH',body:JSON.stringify({...p,visible:!p.visible})}); renderProducts();}
+async function renderOrders(){const d=await api('/api/orders'); const sellers=me.role==='owner'?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
+ document.getElementById('tab-orders').innerHTML='<h2>Ordini</h2>'+(d.orders.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${€(o.total_cents)} · ${esc(o.status)}
+ <div class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}</div><div class="mut">${esc(o.phone||'')} ${esc(o.note||'')}</div>
+ <select onchange="setStatus(${o.id},this.value)">${['Nuovo','Confermato','Pronto','Consegnato','Annullato'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
+ ${me.role==='owner'?`<label>Assegna venditore</label><select onchange="assignSeller(${o.id},this.value)"><option value="0">Nessuno</option>${sellers.map(s=>`<option value="${s.id}" ${s.id===o.seller_admin_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select>`:''}
+ </div>`).join('')||'<p class="mut">Nessun ordine</p>');}
+async function setStatus(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({status:v})}); renderOrders();}
+async function assignSeller(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({seller_admin_id:+v})}); renderOrders();}
+async function renderCustomers(){const d=await api('/api/customers');
+ document.getElementById('tab-customers').innerHTML='<h2>Clienti</h2><table><tr><th>Nome</th><th>Telefono</th></tr>'+
+ d.customers.map(c=>`<tr><td>${esc(c.name)}</td><td>${esc(c.phone||'')}</td></tr>`).join('')+'</table>';}
+async function renderTeam(){const d=await api('/api/admins');
+ document.getElementById('tab-team').innerHTML=`<h2>Aggiungi sotto-admin</h2>
+ <label>Nome</label><input id="aName"><label>Nome utente</label><input id="aUser"><label>PIN</label><input id="aPin">
+ <label>Telegram ID (facoltativo)</label><input id="aTg"><label>Chat ID per avvisi (facoltativo)</label><input id="aChat">
+ <button onclick="addAdmin()">Aggiungi</button><h2>Team</h2>`+
+ d.admins.map(a=>`<div class="card row"><span><b>${esc(a.name)}</b> (${esc(a.username)}) · ${a.role==='owner'?'Proprietario':'Sotto-admin · codice: '+esc(a.seller_code||'')} ${a.active?'':'· disattivo'}</span>
+ ${a.role!=='owner'?`<span><button class="sec" onclick="toggleAdmin(${a.id},${a.active?0:1})">${a.active?'Disattiva':'Attiva'}</button> <button class="danger" onclick="delAdmin(${a.id})">Elimina</button></span>`:''}</div>`).join('');}
+async function addAdmin(){try{await api('/api/admins',{method:'POST',body:JSON.stringify({name:document.getElementById('aName').value,username:document.getElementById('aUser').value,pin:document.getElementById('aPin').value,telegram_id:document.getElementById('aTg').value,chat_id:document.getElementById('aChat').value})}); renderTeam();}catch(e){toast(e.message);}}
+async function toggleAdmin(id,on){await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({active:!!on})}); renderTeam();}
+async function delAdmin(id){await api('/api/admins/'+id,{method:'DELETE'}); renderTeam();}
+async function renderSettings(){const s=await api('/api/settings');
+ document.getElementById('tab-settings').innerHTML=`<h2>Impostazioni negozio</h2>
+ <label>Nome negozio</label><input id="stName" value="${esc(s.shop_name||'Rainbow Service Shop')}">
+ <label>Username Telegram</label><input id="stUser" value="${esc(s.telegram_username||'RainbowServiceShopBot')}">
+ <label>Nota consegna/pagamento</label><textarea id="stNote">${esc(s.delivery_note||'')}</textarea>
+ <button onclick="saveSettings()">Salva</button>
+ <p class="mut">Bot: <a href="https://t.me/RainbowServiceShopBot" target="_blank">https://t.me/RainbowServiceShopBot</a></p>`;}
+async function saveSettings(){await api('/api/settings',{method:'PUT',body:JSON.stringify({shop_name:document.getElementById('stName').value,telegram_username:document.getElementById('stUser').value,delivery_note:document.getElementById('stNote').value})}); toast('Salvato'); load();}
+load().catch(e=>toast(e.message));
+</script></body></html>
