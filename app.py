@@ -355,10 +355,12 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         c.execute("UPDATE products SET stock=MAX(stock-?,0) WHERE id=?", (qty, pid_))
     c.commit()
     order = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+    owner_row = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
     c.close()
+    owner_chat = OWNER_CHAT_ID or (owner_row["chat_id"] or owner_row["telegram_id"] if owner_row else "")
     msg = f"Nuovo ordine #{oid} da {body.customer_name}: {total/100:.2f} €"
-    notify_telegram(OWNER_CHAT_ID, msg)
-    if seller and seller["chat_id"]: notify_telegram(seller["chat_id"], msg)
+    if owner_chat: notify_telegram(owner_chat, msg)
+    if seller and seller["chat_id"] and str(seller["chat_id"]) != str(owner_chat): notify_telegram(seller["chat_id"], msg)
     return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q in items]}
 
 def order_with_items(c, r):
