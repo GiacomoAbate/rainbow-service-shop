@@ -144,6 +144,8 @@ def notify_telegram(chat_id, text):
 # ---------- Schemas ----------
 class SetupOwner(BaseModel):
     setup_code: str = ""; username: str; pin: str; name: str = "Proprietario"
+class BindTelegram(BaseModel):
+    setup_code: str = ""
 class Login(BaseModel):
     username: str; pin: str
 class ProductIn(BaseModel):
@@ -151,7 +153,7 @@ class ProductIn(BaseModel):
     description: str = ""; category: str = "Generale"; stock: int = 0
     photo_url: str = ""; visible: bool = True
 class AdminIn(BaseModel):
-    name: str; username: str; pin: str; telegram_id: str = ""; chat_id: str = ""
+    name: str; username: str = ""; pin: str = ""; telegram_id: str = ""; chat_id: str = ""
 class AdminPatch(BaseModel):
     name: Optional[str] = None; active: Optional[bool] = None; pin: Optional[str] = None
     telegram_id: Optional[str] = None; chat_id: Optional[str] = None
@@ -188,7 +190,7 @@ def me(authorization: Optional[str] = Header(None), x_telegram_init_data: Option
     return {"admin": admin_public(admin), "telegram_user": tg, "has_owner": has_owner}
 
 @app.post("/api/setup/owner")
-def setup_owner(body: SetupOwner):
+def setup_owner(body: SetupOwner, x_telegram_init_data: Optional[str] = Header(None)):
     c = db()
     if c.execute("SELECT COUNT(*) n FROM admins WHERE role='owner'").fetchone()["n"] > 0:
         c.close(); raise HTTPException(409, "Proprietario già creato")
@@ -197,10 +199,39 @@ def setup_owner(body: SetupOwner):
     if not hmac.compare_digest(body.setup_code, SETUP_CODE):
         c.close(); raise HTTPException(403, "Codice di setup errato")
     if len(body.pin) < 4: c.close(); raise HTTPException(400, "PIN di almeno 4 cifre")
-    cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code) VALUES(?,?,?,?,?)",
-                    (body.username.strip().lower(), body.name, hash_pin(body.pin), "owner", "owner"))
+    tg = validate_init_data(x_telegram_init_data or "")
+    tid = str(tg.get("id", "")) if tg else None
+    cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code,telegram_id) VALUES(?,?,?,?,?,?)",
+                    (body.username.strip().lower(), body.name, hash_pin(body.pin), "owner", "owner", tid))
+    tok = secrets.token_urlsafe(32)
+    c.execute("INSERT INTO sessions(token,admin_id,expires) VALUES(?,?,?)", (tok, cur.lastrowid, int(time.time()) + 7*86400))
     c.commit(); admin = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
-    return {"admin": admin_public(admin)}
+    return {"admin": admin_public(admin), "token": tok}
+
+@app.post("/api/setup/bind-telegram")
+def bind_telegram(body: BindTelegram, x_telegram_init_data: Optional[str] = Header(None)):
+    # Collega l'ID Telegram corrente all'accesso proprietario esistente.
+    # Richiede il codice di setup e un initData Telegram valido.
+    tg = validate_init_data(x_telegram_init_data or "")
+    if not tg or not tg.get("id"):
+        raise HTTPException(400, "Apri il negozio dal bot Telegram per collegare il tuo ID")
+    if not SETUP_CODE:
+        raise HTTPException(503, "Setup non configurato: imposta SETUP_CODE nelle variabili d'ambiente")
+    if not hmac.compare_digest(body.setup_code, SETUP_CODE):
+        raise HTTPException(403, "Codice di setup errato")
+    c = db()
+    owner = c.execute("SELECT * FROM admins WHERE role='owner'").fetchone()
+    if not owner:
+        c.close(); raise HTTPException(409, "Proprietario non ancora creato")
+    tid = str(tg["id"])
+    other = c.execute("SELECT * FROM admins WHERE telegram_id=? AND id<>?", (tid, owner["id"])).fetchone()
+    if other:
+        c.close(); raise HTTPException(409, "Questo ID Telegram è già collegato a un altro accesso")
+    c.execute("UPDATE admins SET telegram_id=? WHERE id=?", (tid, owner["id"]))
+    tok = secrets.token_urlsafe(32)
+    c.execute("INSERT INTO sessions(token,admin_id,expires) VALUES(?,?,?)", (tok, owner["id"], int(time.time()) + 7*86400))
+    c.commit(); admin = c.execute("SELECT * FROM admins WHERE id=?", (owner["id"],)).fetchone(); c.close()
+    return {"admin": admin_public(admin), "token": tok}
 
 @app.post("/api/auth/login")
 def login(body: Login):
@@ -341,14 +372,31 @@ def admins(authorization: Optional[str] = Header(None), x_telegram_init_data: Op
 @app.post("/api/admins")
 def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
-    if len(body.pin) < 4: raise HTTPException(400, "PIN di almeno 4 cifre")
-    code = slugify(body.name); c = db()
+    tid = (body.telegram_id or "").strip()
+    if tid and not tid.isdigit(): raise HTTPException(400, "ID Telegram non valido: deve essere un numero")
+    c = db()
+    if tid and c.execute("SELECT 1 FROM admins WHERE telegram_id=?", (tid,)).fetchone():
+        c.close(); raise HTTPException(409, "ID Telegram già collegato a un altro accesso")
+    if tid:
+        # Modalità ID Telegram: entra in Admin aprendo il negozio da Telegram.
+        # Nome utente e PIN sono facoltativi (accesso di riserva dal browser).
+        username = body.username.strip().lower() or slugify(body.name)
+        pin_hash = hash_pin(body.pin) if len(body.pin) >= 4 else hash_pin(secrets.token_hex(16))
+    else:
+        # Modalità credenziali: nome utente e PIN obbligatori.
+        if not body.username.strip(): c.close(); raise HTTPException(400, "Nome utente richiesto")
+        if len(body.pin) < 4: c.close(); raise HTTPException(400, "PIN di almeno 4 cifre")
+        username = body.username.strip().lower(); pin_hash = hash_pin(body.pin)
+    code = slugify(body.name)
     base = code; n = 2
     while c.execute("SELECT 1 FROM admins WHERE seller_code=?", (code,)).fetchone():
         code = f"{base}-{n}"; n += 1
+    ubase = username; n = 2
+    while c.execute("SELECT 1 FROM admins WHERE username=?", (username,)).fetchone():
+        username = f"{ubase}-{n}"; n += 1
     try:
         cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code,telegram_id,chat_id) VALUES(?,?,?,?,?,?,?)",
-                        (body.username.strip().lower(), body.name, hash_pin(body.pin), "subadmin", code, body.telegram_id or None, body.chat_id or None))
+                        (username, body.name, pin_hash, "subadmin", code, tid or None, body.chat_id or tid or None))
     except sqlite3.IntegrityError:
         c.close(); raise HTTPException(409, "Nome utente già esistente")
     c.commit(); r = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()

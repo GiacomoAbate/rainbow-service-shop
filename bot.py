@@ -43,7 +43,9 @@ def run_bot():
                 user = (msg.get("from") or {}).get("id")
                 text = (msg.get("text") or "").strip()
                 if not chat: continue
-                if text.startswith("/ordini"):
+                if text.startswith("/id"):
+                    send(chat, f"Il tuo ID Telegram è: {user}\nSe fai parte del team del negozio, comunica questo numero al proprietario per essere aggiunto come sotto-admin.", webapp=True)
+                elif text.startswith("/ordini"):
                     send(chat, my_orders(user), webapp=True)
                 elif text.startswith("/start") or text.startswith("/negozio"):
                     send(chat, "Benvenuto in Rainbow Service Shop! Tocca il pulsante per vedere il catalogo e ordinare.", webapp=True)

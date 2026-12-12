@@ -43,11 +43,16 @@ label{font-size:13px;color:var(--mut)}
 </section>
 <section id="loginView" class="hidden"><h2>Accesso Admin</h2>
  <div id="setupBox" class="hidden"><p class="mut">Primo avvio: crea l'accesso proprietario. Il codice di setup è quello impostato su Render (SETUP_CODE).</p>
+ <p class="mut" id="tgInfo"></p>
  <label>Codice di setup</label><input id="sCode"><label>Nome</label><input id="sName" value="Giacomo">
  <label>Nome utente</label><input id="sUser"><label>PIN (min. 4)</label><input id="sPin" type="password">
  <button id="setupBtn" style="width:100%">Crea accesso proprietario</button></div>
  <div id="loginBox"><label>Nome utente</label><input id="lUser"><label>PIN</label><input id="lPin" type="password">
- <button id="loginBtn" style="width:100%">Accedi</button></div>
+ <button id="loginBtn" style="width:100%">Accedi</button>
+ <div id="bindBox" class="hidden"><h2>Collega il tuo ID Telegram</h2>
+ <p class="mut" id="bindInfo"></p>
+ <label>Codice di setup</label><input id="bCode">
+ <button id="bindBtn" style="width:100%">Collega il mio ID Telegram</button></div></div>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al negozio</button>
 </section>
 <section id="adminView" class="hidden">
@@ -78,6 +83,10 @@ async function load(){
  const m=await api('/api/me'); me=m.admin;
  document.getElementById('setupBox').classList.toggle('hidden', !!m.has_owner);
  document.getElementById('loginBox').classList.toggle('hidden', !m.has_owner);
+ const tgu=m.telegram_user;
+ document.getElementById('tgInfo').textContent=tgu&&tgu.id?('ID Telegram rilevato: '+tgu.id+'. Verrà collegato al tuo accesso proprietario: da Telegram entrerai in Admin senza PIN.'):'Per collegare il tuo ID Telegram, apri il negozio dal bot @RainbowServiceShopBot e crea l\'accesso da lì.';
+ document.getElementById('bindBox').classList.toggle('hidden', !(tgu&&tgu.id&&m.has_owner&&!me));
+ if(tgu&&tgu.id)document.getElementById('bindInfo').textContent='ID Telegram rilevato: '+tgu.id+'. Inserisci il codice di setup per collegarlo all\'accesso proprietario ed entrare in Admin senza PIN.';
  const p=await api('/api/products'); products=p.products; renderCats(); renderGrid();
  const sel=await api('/api/sellers'); const cs=document.getElementById('cSeller');
  cs.innerHTML='<option value="">Nessuno / diretto</option>'+sel.sellers.map(x=>`<option value="${esc(x.seller_code)}">${esc(x.name)}</option>`).join('');
@@ -108,9 +117,14 @@ async function sendOrder(){try{const items=Object.entries(cart).map(([id,q])=>({
  if(tg&&tg.sendData)try{tg.sendData(JSON.stringify({order_id:d.order.id}));}catch(e){}
 }catch(e){toast(e.message);}}
 document.getElementById('orderBtn').onclick=sendOrder;
-document.getElementById('adminBtn').onclick=async()=>{await load(); if(me){renderAdmin(); show('admin');} else show('login');};
-document.getElementById('setupBtn').onclick=async()=>{try{await api('/api/setup/owner',{method:'POST',body:JSON.stringify({setup_code:document.getElementById('sCode').value,username:document.getElementById('sUser').value,pin:document.getElementById('sPin').value,name:document.getElementById('sName').value})});
- toast('Proprietario creato, ora accedi'); await load();}catch(e){toast(e.message);}};
+document.getElementById('adminBtn').onclick=async()=>{const b=document.getElementById('adminBtn'); b.disabled=true; b.textContent='Caricamento…';
+ try{await load(); if(me){renderAdmin(); show('admin');} else show('login');}
+ catch(e){show('login'); toast('Connessione lenta, riprova tra qualche secondo: '+e.message);}
+ finally{b.disabled=false; b.textContent='Admin';}};
+document.getElementById('setupBtn').onclick=async()=>{try{const d=await api('/api/setup/owner',{method:'POST',body:JSON.stringify({setup_code:document.getElementById('sCode').value,username:document.getElementById('sUser').value,pin:document.getElementById('sPin').value,name:document.getElementById('sName').value})});
+ if(d.token){token=d.token; localStorage.setItem('shop_token',token);} toast('Accesso proprietario creato'); await load(); if(me){renderAdmin(); show('admin');}}catch(e){toast(e.message);}};
+document.getElementById('bindBtn').onclick=async()=>{try{const d=await api('/api/setup/bind-telegram',{method:'POST',body:JSON.stringify({setup_code:document.getElementById('bCode').value})});
+ if(d.token){token=d.token; localStorage.setItem('shop_token',token);} toast('ID Telegram collegato'); await load(); if(me){renderAdmin(); show('admin');}}catch(e){toast(e.message);}};
 document.getElementById('loginBtn').onclick=async()=>{try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({username:document.getElementById('lUser').value,pin:document.getElementById('lPin').value})});
  token=d.token; localStorage.setItem('shop_token',token); await load(); renderAdmin(); show('admin');}catch(e){toast(e.message);}};
 document.getElementById('logoutBtn').onclick=()=>{token=''; localStorage.removeItem('shop_token'); me=null; show('catalog');};
@@ -153,12 +167,18 @@ async function renderCustomers(){const d=await api('/api/customers');
  d.customers.map(c=>`<tr><td>${esc(c.name)}</td><td>${esc(c.phone||'')}</td></tr>`).join('')+'</table>';}
 async function renderTeam(){const d=await api('/api/admins');
  document.getElementById('tab-team').innerHTML=`<h2>Aggiungi sotto-admin</h2>
- <label>Nome</label><input id="aName"><label>Nome utente</label><input id="aUser"><label>PIN</label><input id="aPin">
- <label>Telegram ID (facoltativo)</label><input id="aTg"><label>Chat ID per avvisi (facoltativo)</label><input id="aChat">
+ <label>Nome</label><input id="aName">
+ <label>Tipo di accesso</label><select id="aMode" onchange="adminMode()"><option value="id">Con ID Telegram (entra da Telegram senza PIN)</option><option value="cred">Con credenziali (nome utente e PIN)</option></select>
+ <div id="aIdBox"><label>ID Telegram</label><input id="aTg" inputmode="numeric"><p class="mut">Il sotto-admin può scoprire il suo ID scrivendo /id al bot @RainbowServiceShopBot. Riceverà gli avvisi ordine su Telegram.</p></div>
+ <div id="aCredBox" class="hidden"><label>Nome utente</label><input id="aUser"><label>PIN (min. 4)</label><input id="aPin"><label>ID Telegram per avvisi (facoltativo)</label><input id="aTg2" inputmode="numeric"></div>
  <button onclick="addAdmin()">Aggiungi</button><h2>Team</h2>`+
- d.admins.map(a=>`<div class="card row"><span><b>${esc(a.name)}</b> (${esc(a.username)}) · ${a.role==='owner'?'Proprietario':'Sotto-admin · codice: '+esc(a.seller_code||'')} ${a.active?'':'· disattivo'}</span>
+ d.admins.map(a=>`<div class="card row"><span><b>${esc(a.name)}</b> (${esc(a.username)}) · ${a.role==='owner'?'Proprietario':'Sotto-admin · codice: '+esc(a.seller_code||'')} · ${a.telegram_id?'ID Telegram: '+esc(a.telegram_id):'Credenziali'} ${a.active?'':'· disattivo'}</span>
  ${a.role!=='owner'?`<span><button class="sec" onclick="toggleAdmin(${a.id},${a.active?0:1})">${a.active?'Disattiva':'Attiva'}</button> <button class="danger" onclick="delAdmin(${a.id})">Elimina</button></span>`:''}</div>`).join('');}
-async function addAdmin(){try{await api('/api/admins',{method:'POST',body:JSON.stringify({name:document.getElementById('aName').value,username:document.getElementById('aUser').value,pin:document.getElementById('aPin').value,telegram_id:document.getElementById('aTg').value,chat_id:document.getElementById('aChat').value})}); renderTeam();}catch(e){toast(e.message);}}
+function adminMode(){const id=document.getElementById('aMode').value==='id'; document.getElementById('aIdBox').classList.toggle('hidden',!id); document.getElementById('aCredBox').classList.toggle('hidden',id);}
+async function addAdmin(){try{const mode=document.getElementById('aMode').value;
+ const body=mode==='id'?{name:document.getElementById('aName').value,telegram_id:document.getElementById('aTg').value.trim()}
+ :{name:document.getElementById('aName').value,username:document.getElementById('aUser').value,pin:document.getElementById('aPin').value,telegram_id:document.getElementById('aTg2').value.trim()};
+ await api('/api/admins',{method:'POST',body:JSON.stringify(body)}); toast('Sotto-admin aggiunto'); renderTeam();}catch(e){toast(e.message);}}
 async function toggleAdmin(id,on){await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({active:!!on})}); renderTeam();}
 async function delAdmin(id){await api('/api/admins/'+id,{method:'DELETE'}); renderTeam();}
 async function renderSettings(){const s=await api('/api/settings');
