@@ -182,7 +182,8 @@ body.kb{padding-bottom:24px}
 input[readonly]{opacity:.85;border-style:dashed}
 .statcard{flex-direction:column;align-items:center;text-align:center;justify-content:flex-start;height:100%}
 .statcard>span:last-child{display:flex;flex-direction:column;align-items:center;width:100%}
-.statcard .mut{display:block;min-height:2.5em;line-height:1.25}
+.statcard .mut{display:block;min-height:2.5em;line-height:1.25;text-align:center;width:100%}
+.statcard b{display:block;text-align:center;width:100%}
 .grid{align-items:stretch}
 .tabs button{position:relative}
 .bdg{position:absolute;top:5px;right:5px;background:#c62828;color:#fff;border-radius:99px;font-size:10px;font-weight:800;min-width:17px;height:17px;line-height:17px;padding:0 4px}
@@ -641,9 +642,9 @@ async function saveSettings(){if(!await askConfirm('Salvare le impostazioni del 
 async function renderDashboard(){const d=await api('/api/dashboard'); setTabBadge('orders',d.orders_pending||0); setTabBadge('services',d.subs_expiring||0);
  const card=(i,t,v)=>`<div class="card statcard"><span class="ic">${i}</span><span><span class="mut">${t}</span><br><b style="font-size:18px;color:var(--gold)">${v}</b></span></div>`;
  document.getElementById('tab-dashboard').innerHTML='<h2 class="sect">⚡ Azioni rapide</h2><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="sec" onclick="tab(\'products\')">➕ Nuovo prodotto</button><button class="sec" onclick="tab(\'orders\')">📦 Ordini in attesa</button><button class="sec" onclick="createBackup()">💾 Backup ora</button><button class="sec" onclick="window.open(location.origin+\'/?view=shop\',\'_blank\')">👁 Vedi negozio</button></div><h2 class="sect">📊 Panoramica</h2><div class="grid">'+
- card('🤖','Utenti bot',d.users)+card('👥','Clienti',d.customers)+card('🆕','Ordini in attesa',d.orders_pending)+card('✅','Ordini completati',d.orders_completed)+'</div>'+
+ card('🙋','Utenti',d.users)+card('👥','Clienti',d.customers)+card('🆕','Ordini in attesa',d.orders_pending)+card('✅','Ordini completati',d.orders_completed)+'</div>'+
  '<h2 class="sect">💶 Incassi</h2><div class="grid">'+card('📅','Oggi',eur(d.revenue_day))+card('🗓️','7 giorni',eur(d.revenue_week))+card('📆','30 giorni',eur(d.revenue_month))+card('👑','Saldi clienti',eur(d.balances_total))+'</div>'+
- '<div class="grid">'+card('🎯','Conversione bot→clienti',(d.conversion_pct??0)+'%')+card('🛒','Clienti che comprano',(d.buyers_pct??0)+'%')+'</div>'+
+ '<div class="grid">'+card('🎯','Utenti diventati clienti',(d.conversion_pct??0)+'%')+card('🛒','Clienti che comprano',(d.buyers_pct??0)+'%')+'</div>'+
  ((d.revenue_7d&&d.revenue_7d.length)?('<div class="card"><b>📈 Ultimi 7 giorni</b><div style="display:flex;align-items:flex-end;gap:6px;height:90px;margin-top:10px">'+d.revenue_7d.map(r=>{const mx=Math.max(1,...d.revenue_7d.map(x=>x.cents)); const h=Math.max(4,Math.round(r.cents/mx*70)); return '<div style="flex:1;text-align:center"><div class="mut" style="font-size:10px">'+eur(r.cents)+'</div><div style="height:'+h+'px;background:linear-gradient(180deg,#f5c542,#b8860b);border-radius:6px 6px 0 0"></div><div class="mut" style="font-size:10px">'+r.day+'</div></div>';}).join('')+'</div></div>'):'')+
  '<h2 class="sect">📺 Servizi e premi</h2><div class="grid">'+card('✅','Servizi attivi',d.subs_active)+card('⏳','In scadenza (3gg)',d.subs_expiring)+card('🎁','Referral validi',d.referrals_valid)+card('🏆','Bonus distribuiti',eur(d.bonus_total))+'</div>'+
  '<h2 class="sect">🏆 Prodotti più venduti</h2>'+(d.top_products.map(p=>`<div class="card row"><span>🛍️ ${esc(p.name)}</span><b>${p.q} venduti · ${eur(p.s)}</b></div>`).join('')||'<p class="mut">Nessuna vendita</p>')+
