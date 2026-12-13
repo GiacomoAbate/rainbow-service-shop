@@ -103,7 +103,8 @@ def init_db():
                 "vip_silver_cents": "5000", "vip_gold_cents": "15000", "vip_silver_pct": "5", "vip_gold_pct": "10", "vip_reseller_pct": "15",
                 "notify_expiry": "1",
                 "faq_text": "🛒 Come acquisto?\nScegli il prodotto nel catalogo, aggiungilo al carrello e conferma l'ordine.\n\n💳 Come pago?\nPuoi pagare con il saldo interno oppure tramite assistenza: dopo l'ordine ti scriviamo su Telegram.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio: i giorni residui vengono conservati.\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%).\n\n🎁 Referral\nInvita un amico con il tuo link: 1€ per te e 1€ per lui al primo acquisto.",
-                "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile."}
+                "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
+                "payment_text": "Per ricaricare il saldo o pagare un ordine scrivici in assistenza: ti diamo i dati per PayPal, bonifico, carta regalo Amazon o crypto. Appena riceviamo il pagamento accreditiamo il saldo."}
     for k, v in defaults.items():
         c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
     c.commit(); c.close()
@@ -372,7 +373,7 @@ class SettingsIn(BaseModel):
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
     vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None
-    notify_expiry: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None
+    notify_expiry: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None
 
 # ---------- Routes ----------
 @app.get("/api/health")

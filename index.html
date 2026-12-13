@@ -265,6 +265,7 @@ async function renderSettings(){const s=await api('/api/settings');
  <label><input type="checkbox" id="stNotifyExp" ${s.notify_expiry!=='0'?'checked':''} style="width:auto"> Promemoria scadenze attivi</label>
  <h2>Testi bot</h2><label>FAQ</label><textarea id="stFaq" rows="6">${esc(s.faq_text||'')}</textarea>
  <label>Testo assistenza</label><textarea id="stSupport">${esc(s.support_text||'')}</textarea>
+ <label>Testo pagamenti e ricarica saldo (PayPal, bonifico, Amazon, crypto)</label><textarea id="stPayment" rows="5">${esc(s.payment_text||'')}</textarea>
  <button onclick="saveSettings()">Salva</button>
  <h2>Accesso di riserva</h2>
  <p class="mut">Nome utente: <b>${esc(me.username)}</b> · PIN di riserva: ${me.has_pin?'impostato':'non impostato'}. Serve solo per entrare in Admin dal browser senza Telegram.</p>
@@ -279,7 +280,7 @@ async function saveSettings(){await api('/api/settings',{method:'PUT',body:JSON.
  vip_gold_cents:String(Math.round(parseFloat(document.getElementById('stVipG').value||'300')*100)),vip_gold_pct:document.getElementById('stVipGP').value,vip_reseller_pct:document.getElementById('stVipRP').value,
  referral_enabled:document.getElementById('stRefOn').checked?'1':'0',referral_amount_cents:String(Math.round(parseFloat(document.getElementById('stRefAmt').value||'1')*100)),
  bonus_daily_enabled:document.getElementById('stBonusOn').checked?'1':'0',bonus_daily_cents:String(Math.round(parseFloat(document.getElementById('stBonusAmt').value||'0.10')*100)),
- notify_expiry:document.getElementById('stNotifyExp').checked?'1':'0',faq_text:document.getElementById('stFaq').value,support_text:document.getElementById('stSupport').value})}); toast('Salvato'); load();}
+ notify_expiry:document.getElementById('stNotifyExp').checked?'1':'0',faq_text:document.getElementById('stFaq').value,support_text:document.getElementById('stSupport').value,payment_text:document.getElementById('stPayment').value})}); toast('Salvato'); load();}
 
 async function renderDashboard(){const d=await api('/api/dashboard');
  const card=(t,v)=>`<div class="card"><div class="mut">${t}</div><b style="font-size:19px;color:var(--gold)">${v}</b></div>`;
