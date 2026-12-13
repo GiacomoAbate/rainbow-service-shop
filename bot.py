@@ -484,6 +484,21 @@ def handle_callback(cq):
         api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
     if not chat: return
     record_user(user)
+    if data.startswith(("ordok_", "orddone_", "ordcanc_")):
+        _oid = data.split("_", 1)[1]
+        _st = {"ordok": "Confermato", "orddone": "Completato", "ordcanc": "Annullato"}[data.split("_")[0]]
+        if not (role == "owner" or "orders" in admin_perms(user.get("id"))):
+            api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⛔ Non hai il permesso per gestire gli ordini", "show_alert": True}); return
+        try:
+            import app as _app
+            _app.apply_order_status(int(_oid), _st, "bot:" + str(user.get("id")))
+            api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": f"Ordine #{_oid} → {_st} ✅"})
+            _orig = (msg0.get("text") or "")
+            _kb2 = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
+            edit_msg(chat, mid, _orig + f"\n\n➡️ <b>Stato aggiornato: {_st}</b>", _kb2, has_photo)
+        except Exception as e:
+            api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⚠️ " + str(e)[:120], "show_alert": True})
+        return
     if data == "orders":
         _en = lang_of(user) == "en"
         _rows = []
