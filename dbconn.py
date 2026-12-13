@@ -69,7 +69,7 @@ class _TursoConn:
 import queue as _queue
 _pool = _queue.Queue()
 _pool_lock = threading.Lock()
-_pool_size = 4
+_pool_size = 8
 _pool_made = [0]
 
 def _pool_acquire(make):
@@ -85,16 +85,32 @@ def _pool_acquire(make):
             except Exception:
                 _pool_made[0] -= 1
                 raise
-    return _pool.get(timeout=20)
+    try:
+        return _pool.get(timeout=5)
+    except _queue.Empty:
+        # Pool saturated: overflow with a temporary connection instead of failing.
+        conn = make()
+        conn._overflow = True
+        return conn
 
 def _pool_release(conn):
+    if getattr(conn, "_overflow", False):
+        try: conn.close()
+        except Exception: pass
+        return
     _pool.put(conn)
 
 class _SharedTurso:
     """A pooled Turso connection: up to 4 in parallel, each with hard timeouts."""
     def __init__(self):
         self._c = _pool_acquire(lambda: self._run_timed(lambda: _TursoConn(), timeout=15))
-        self._dead = False
+        self._closed = False
+    def __del__(self):
+        try:
+            if not getattr(self, "_closed", True):
+                self.close()
+        except Exception:
+            pass
     def _run_timed(self, fn, timeout=10):
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
@@ -108,7 +124,9 @@ class _SharedTurso:
             # Dead/stuck connection (error or hang): discard it, rebuild, retry once.
             try: self._c.close()
             except Exception: pass
+            _ovf = getattr(self._c, "_overflow", False)
             self._c = self._run_timed(lambda: _TursoConn(), timeout=15)
+            self._c._overflow = _ovf
             return self._run_timed(lambda: self._c.execute(sql, params))
     def executescript(self, script):
         return self._c.executescript(script)
@@ -116,6 +134,9 @@ class _SharedTurso:
         try: return self._run_timed(lambda: self._c.commit(), timeout=10)
         except Exception: pass
     def close(self):
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
         _pool_release(self._c)
 
 def connect(db_path):
