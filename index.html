@@ -777,10 +777,11 @@ function renewSub(pid,days){if(!pid)return; const p=products.find(x=>x.id===pid)
 
 function enterShop(){const sp=document.getElementById('splash'); if(sp){sp.classList.add('hidden'); sp.style.display='none';} try{localStorage.setItem('rainbow_welcomed','1');}catch(e){}}
 (async()=>{const q=new URLSearchParams(location.search);
+ const loadP=load(); loadP.catch(()=>{});
  try{const m0=await api('/api/me'); me=m0.admin;}catch(e){me=null;} syncAdminBtn();
- if(me&&(q.get('admin')||q.get('view')!=='shop')){show('admin'); renderAdmin(q.get('tab')||undefined); load().catch(e=>toast(e.message)); return;}
- if(q.get('admin')){show('login'); load().catch(e=>toast(e.message)); return;}
- await load(); show('catalog');
+ if(me&&(q.get('admin')||q.get('view')!=='shop')){show('admin'); renderAdmin(q.get('tab')||undefined); return;}
+ if(q.get('admin')){show('login'); return;}
+ await loadP; show('catalog');
  const addId=parseInt(q.get('add')||'0'); if(addId&&products.find(x=>x.id===addId)){renewSub(addId,parseInt(q.get('days')||'0')||undefined);}
  let welcomed=false; try{welcomed=localStorage.getItem('rainbow_welcomed')==='1';}catch(e){}
  const sp=document.getElementById('splash'); if(!welcomed && !me && sp){sp.classList.remove('hidden'); sp.style.display='flex';}

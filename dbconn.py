@@ -66,19 +66,35 @@ class _TursoConn:
         try: self._conn.close()
         except Exception: pass
 
-_shared = {"conn": None}
-_shared_lock = threading.RLock()
+import queue as _queue
+_pool = _queue.Queue()
+_pool_lock = threading.Lock()
+_pool_size = 4
+_pool_made = [0]
+
+def _pool_acquire(make):
+    try:
+        return _pool.get_nowait()
+    except _queue.Empty:
+        pass
+    with _pool_lock:
+        if _pool_made[0] < _pool_size:
+            _pool_made[0] += 1
+            try:
+                return make()
+            except Exception:
+                _pool_made[0] -= 1
+                raise
+    return _pool.get(timeout=20)
+
+def _pool_release(conn):
+    _pool.put(conn)
 
 class _SharedTurso:
-    """One persistent Turso connection, serialized per logical use."""
+    """A pooled Turso connection: up to 4 in parallel, each with hard timeouts."""
     def __init__(self):
-        _shared_lock.acquire()
-        try:
-            if _shared["conn"] is None:
-                _shared["conn"] = self._run_timed(lambda: _TursoConn(), timeout=15)
-            self._c = _shared["conn"]
-        except Exception:
-            _shared_lock.release(); raise
+        self._c = _pool_acquire(lambda: self._run_timed(lambda: _TursoConn(), timeout=15))
+        self._dead = False
     def _run_timed(self, fn, timeout=10):
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
@@ -89,11 +105,10 @@ class _SharedTurso:
         except sqlite3.IntegrityError:
             raise
         except Exception:
-            # Dead/stuck shared connection (error or hang): rebuild it and retry once.
+            # Dead/stuck connection (error or hang): discard it, rebuild, retry once.
             try: self._c.close()
             except Exception: pass
-            _shared["conn"] = self._run_timed(lambda: _TursoConn(), timeout=15)
-            self._c = _shared["conn"]
+            self._c = self._run_timed(lambda: _TursoConn(), timeout=15)
             return self._run_timed(lambda: self._c.execute(sql, params))
     def executescript(self, script):
         return self._c.executescript(script)
@@ -101,8 +116,7 @@ class _SharedTurso:
         try: return self._run_timed(lambda: self._c.commit(), timeout=10)
         except Exception: pass
     def close(self):
-        try: _shared_lock.release()
-        except RuntimeError: pass
+        _pool_release(self._c)
 
 def connect(db_path):
     if TURSO_URL:
