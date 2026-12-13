@@ -450,6 +450,21 @@ def handle_callback(cq):
         if pending and pending.get("step") == "await_confirm":
             edit_msg(chat, mid, "⏳ Invio in corso…", None, has_photo)
             do_broadcast(chat, pending, mid, has_photo)
+    elif data in ("broadcast_sched_1h", "broadcast_sched_tom") and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
+        pending = PENDING_BROADCAST.pop(chat, None)
+        if pending and pending.get("step") == "await_confirm":
+            now = int(time.time())
+            if data == "broadcast_sched_1h": send_at = now + 3600
+            else:
+                import datetime as _dt
+                _tom = _dt.datetime.now() + _dt.timedelta(days=1)
+                send_at = int(_tom.replace(hour=10, minute=0, second=0, microsecond=0).timestamp())
+            try:
+                c = db(); c.execute("INSERT INTO scheduled_broadcasts(text,photo,segment,send_at,created_by,created_at) VALUES(?,?,?,?,?,?)", (pending.get("text", ""), pending.get("photo", "") or "", pending.get("segment", "all"), send_at, str(user.get("id")), now)); c.commit(); c.close()
+                when = time.strftime("%d/%m %H:%M", time.localtime(send_at))
+                edit_msg(chat, mid, f"🕐 <b>Broadcast programmato</b>\n\nVerrà inviato il {when} a {len(segment_recipients(pending.get('segment', 'all')))} utenti.\n\nTi avviserò quando parte.", with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
+            except Exception as e:
+                edit_msg(chat, mid, "Errore nella programmazione: " + str(e), with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
     elif data == "broadcast_cancel" and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
         PENDING_BROADCAST.pop(chat, None)
         edit_msg(chat, mid, "❌ Broadcast annullato.", welcome_keyboard(role), has_photo)
@@ -562,7 +577,7 @@ def run_bot():
                         send(chat, "Invia un testo oppure una foto con didascalia, o /annulla."); continue
                     prev = PENDING_BROADCAST[chat]
                     PENDING_BROADCAST[chat] = {"step": "await_confirm", "text": html.escape(content), "photo": photo, "segment": prev.get("segment", "all")}
-                    kb = {"inline_keyboard": [[{"text": "✅ Invia a tutti", "callback_data": "broadcast_confirm"}, {"text": "❌ Annulla", "callback_data": "broadcast_cancel"}]]}
+                    kb = {"inline_keyboard": [[{"text": "✅ Invia ora", "callback_data": "broadcast_confirm"}, {"text": "❌ Annulla", "callback_data": "broadcast_cancel"}], [{"text": "🕐 Tra 1 ora", "callback_data": "broadcast_sched_1h"}, {"text": "🌅 Domani 10:00", "callback_data": "broadcast_sched_tom"}]]}
                     n = len(segment_recipients(prev.get("segment", "all")))
                     if photo:
                         api_call("sendPhoto", {"chat_id": chat, "photo": photo, "caption": f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", "parse_mode": "HTML", "reply_markup": kb})
