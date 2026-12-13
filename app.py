@@ -601,6 +601,15 @@ def broadcast_job():
 def expiry_job():
     while True:
         try:
+            try:
+                _tc = db()
+                _miss = _tc.execute("SELECT id, description FROM products WHERE (description_en IS NULL OR description_en='') AND description<>'' LIMIT 1").fetchone()
+                if _miss:
+                    _en = translate_it_en(_miss["description"])
+                    if _en: _tc.execute("UPDATE products SET description_en=? WHERE id=?", (_en, _miss["id"])); _tc.commit()
+                _tc.close()
+            except Exception:
+                pass
             c = db(); st = get_settings(c)
             if st.get("notify_expiry", "1") == "1":
                 now = int(time.time())

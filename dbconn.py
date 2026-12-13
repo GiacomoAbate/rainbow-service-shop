@@ -75,26 +75,31 @@ class _SharedTurso:
         _shared_lock.acquire()
         try:
             if _shared["conn"] is None:
-                _shared["conn"] = _TursoConn()
+                _shared["conn"] = self._run_timed(lambda: _TursoConn(), timeout=15)
             self._c = _shared["conn"]
         except Exception:
             _shared_lock.release(); raise
+    def _run_timed(self, fn, timeout=10):
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            return ex.submit(fn).result(timeout=timeout)
     def execute(self, sql, params=()):
         try:
-            return self._c.execute(sql, params)
+            return self._run_timed(lambda: self._c.execute(sql, params))
         except sqlite3.IntegrityError:
             raise
         except Exception:
-            # Dead/stuck shared connection: rebuild it and retry once.
+            # Dead/stuck shared connection (error or hang): rebuild it and retry once.
             try: self._c.close()
             except Exception: pass
-            _shared["conn"] = _TursoConn()
+            _shared["conn"] = self._run_timed(lambda: _TursoConn(), timeout=15)
             self._c = _shared["conn"]
-            return self._c.execute(sql, params)
+            return self._run_timed(lambda: self._c.execute(sql, params))
     def executescript(self, script):
         return self._c.executescript(script)
     def commit(self):
-        return self._c.commit()
+        try: return self._run_timed(lambda: self._c.commit(), timeout=10)
+        except Exception: pass
     def close(self):
         try: _shared_lock.release()
         except RuntimeError: pass
