@@ -109,6 +109,17 @@ input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(233,180,76,.16
 nav.tabs button{border-radius:13px;transition:all .15s ease}
 .formcard{border-radius:18px}
 .statcard .ic{border:1px solid rgba(233,180,76,.25)}
+.searchwrap{position:relative;margin-top:12px}
+.searchwrap .lens{position:absolute;left:14px;top:50%;transform:translateY(-50%);font-size:18px;pointer-events:none}
+.searchwrap input{margin:0;padding:14px 14px 14px 44px;font-size:16px;border-color:rgba(233,180,76,.4);background:#17171f;border-radius:14px}
+.searchwrap input:focus{border-color:var(--gold)}
+.hbtns{display:flex;gap:8px;margin-top:8px}
+.hbtns button{flex:1;min-width:0}
+.card .acts{display:flex;gap:6px;margin-top:8px}
+.card .acts button{min-width:0;padding:11px 4px;font-size:13px;white-space:nowrap}
+.card .acts .addb{flex:1.25}
+.card .acts .detb{flex:1}
+.card .acts .shb{flex:none;width:42px}
 </style></head><body>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -121,7 +132,7 @@ nav.tabs button{border-radius:13px;transition:all .15s ease}
 <div><div class="greet-name" id="greetName">Ciao!</div><div class="greet-sub"><span id="shopName">Rainbow Service Shop</span></div></div>
 <button class="pill" id="cartPill" onclick="show('cart')">🛒 <span id="cartPillTotal">€0,00</span></button></div>
 <div class="mut" id="shopNote" style="margin-top:8px"></div>
-<div class="hrow" id="searchRow"><input id="search" placeholder="Cerca un prodotto…"><button class="sec" id="langBtn" onclick="toggleLang()">🌐 EN</button><button class="sec" id="profileBtn" onclick="openProfile()">👤 Profilo</button><button class="sec" id="adminBtn">Admin</button></div>
+<div id="searchRow"><div class="searchwrap"><span class="lens">🔍</span><input id="search" placeholder="Cerca un prodotto…"></div><div class="hbtns"><button class="sec" id="langBtn" onclick="toggleLang()">🌐 EN</button><button class="sec" id="profileBtn" onclick="openProfile()">👤 Profilo</button><button class="sec" id="adminBtn">Admin</button></div></div>
 </header>
 <div id="loader" style="position:fixed;inset:0;z-index:60;background:#0b0b10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px"><div style="font-size:44px">🛍️</div><b>Rainbow Service Shop</b><span class="mut">⏳ Caricamento…</span></div>
 <main>
@@ -131,7 +142,6 @@ nav.tabs button{border-radius:13px;transition:all .15s ease}
  <img class="banner" src="/welcome.jpg" alt="Rainbow Service">
  <div id="homeCards"></div>
  <div id="catTiles"></div>
- <div class="chips" id="cats"></div>
  <div class="grid" id="grid"></div>
  <div id="detail"></div>
 </section>
@@ -221,6 +231,7 @@ function applyLang(){
  setTxt('navCart',t('navcart')); setTxt('navProfile',t('navprofile')); setTxt('navSupport',t('navsupport')); setTxt('cartBtn',t('cartbtn'));
  document.querySelectorAll('[data-i18n]').forEach(e=>{e.textContent=t(e.dataset.i18n);});
  const u=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user; if(u)document.getElementById('greetName').textContent=t('hello')+', '+(u.first_name||t('friend'));
+ if(window._shopSettings)document.getElementById('shopNote').textContent=(LANG==='en'&&(window._shopSettings.delivery_note_en||'').trim())?window._shopSettings.delivery_note_en:(window._shopSettings.delivery_note||'');
  renderCats(); renderGrid(); renderCatTiles(); renderCart();
  if(!document.getElementById('profileView').classList.contains('hidden'))openProfile();
  if(!document.getElementById('supportView').classList.contains('hidden'))renderSupport();
@@ -245,7 +256,7 @@ function renderGreeting(){const u=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user
 async function load(){renderGreeting();
  const [s,m,p]=await Promise.all([api('/api/settings'),api('/api/me'),api('/api/products')]);
  document.getElementById('shopName').textContent=s.shop_name||'Negozio';
- document.getElementById('shopNote').textContent=s.delivery_note||'';
+ document.getElementById('shopNote').textContent=(LANG==='en'&&(s.delivery_note_en||'').trim())?s.delivery_note_en:(s.delivery_note||''); window._shopSettings=s;
  const mb=document.getElementById('maintBanner'); if(mb){mb.classList.toggle('hidden', s.maintenance!=='1'); mb.textContent='🛠 '+(s.maintenance_msg||'Negozio in manutenzione');}
  me=m.admin;
  document.getElementById('setupBox').classList.toggle('hidden', !!m.has_owner);
@@ -259,10 +270,10 @@ async function load(){renderGreeting();
  products=p.products; renderCats(); renderGrid(); renderCatTiles(); renderHomeCards(); renderCart();
  if(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user){document.getElementById('cName').value=[tg.initDataUnsafe.user.first_name,tg.initDataUnsafe.user.last_name].filter(Boolean).join(' ');}
 }
-function renderCats(){const cats=[t('all'),...new Set(products.map(p=>p.category||'Generale'))];
- document.getElementById('cats').innerHTML=cats.map(c=>`<span class="chip ${c===category?'on':''}" onclick="category='${esc(c)}';renderCats();renderGrid()">${esc(c)}</span>`).join('');}
+function sellable(p){return (p.name||'').trim()&&((p.credit_tiers&&p.credit_tiers.length)||(p.plans&&p.plans.length)||p.price_cents>0);}
+function renderCats(){}
 function renderGrid(){const q=document.getElementById('search').value.toLowerCase();
- const list=products.filter(p=>(category==='Tutti'||category===t('all')||p.category===category)&&(p.name+' '+(p.description||'')+' '+(p.category||'')).toLowerCase().includes(q));
+ const list=products.filter(p=>sellable(p)&&(category==='Tutti'||category===t('all')||p.category===category)&&(p.name+' '+(p.description||'')+' '+(p.category||'')).toLowerCase().includes(q));
  document.getElementById('grid').innerHTML=list.map(p=>{const po=planOf(p); const price=po?po.plan.price_cents:p.price_cents; const dur=po?po.plan.days:p.duration_days;
  const isTop=(p.sales||0)>=3&&p.sales===Math.max(...products.map(x=>x.sales||0)); const isNew=(Date.now()/1000-(p.created_at||0))<7*86400;
  return `<div class="card">${p.photo_url?`<img src="${esc(p.photo_url)}" onclick="openDetail(${p.id})" style="cursor:pointer">`:''}
@@ -273,7 +284,7 @@ function renderGrid(){const q=document.getElementById('search').value.toLowerCas
  <div style="display:flex;gap:6px;align-items:center;margin-top:6px"><button class="sec" onclick="setCreditQty(${p.id},creditQtyOf(products.find(x=>x.id===${p.id}))-1)">−</button><input type="number" value="${creditQtyOf(p)}" onchange="setCreditQty(${p.id},this.value)" style="width:80px;text-align:center"><button class="sec" onclick="setCreditQty(${p.id},creditQtyOf(products.find(x=>x.id===${p.id}))+1)">+</button><b>${eur(tierUnit(p,creditQtyOf(p))*creditQtyOf(p))}</b></div>`:''}
  ${po?`<div class="mut" style="margin-top:6px">${t('chooseplan')}:</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">${p.plans.map((pl,i)=>`<button class="sec" style="${i===po.idx?'border-color:var(--gold);color:var(--gold)':''}" onclick="selPlan[${p.id}]=${i};renderGrid()">${esc(planLabel(pl.label))} · ${eur(pl.price_cents)}</button>`).join('')}</div>`:''}
  <div style="margin-top:6px">${dur?`<span class="pill2">⏱ ${dur} ${t('days')}</span>`:''}${p.stock<0?`<span class="pill2 ok">${t('available')}</span>`:(p.stock===0?`<span class="pill2 no">${t('soldout')}</span>`:(p.stock<=3?`<span class="pill2">${t('last').replace('{n}',p.stock)}</span>`:`<span class="pill2 ok">${t('available')} (${p.stock})</span>`))}</div>
- <div style="display:flex;gap:6px;margin-top:8px"><button onclick="add(${p.id})" style="flex:1" ${p.stock===0?'disabled':''}>${p.stock===0?t('soldout'):t('add')}</button><button class="sec" onclick="openDetail(${p.id})">🔍 ${t('details')}</button><button class="sec" onclick="shareProduct(${p.id})">📤</button></div></div>`;}).join('')||`<p class="mut">${t('noproducts')}</p>`;}
+ <div class="acts"><button class="addb" onclick="add(${p.id})" ${p.stock===0?'disabled':''}>${p.stock===0?t('soldout'):t('add')}</button><button class="sec detb" onclick="openDetail(${p.id})">🔍 ${t('details')}</button><button class="sec shb" onclick="shareProduct(${p.id})">📤</button></div></div>`;}).join('')||`<p class="mut">${t('noproducts')}</p>`;}
 document.getElementById('search').oninput=renderGrid;
 function add(id){const p=products.find(x=>x.id===id); if(p&&p.credit_tiers&&p.credit_tiers.length){cart[String(id)]=creditQtyOf(p); renderCart(); return;} const po=p?planOf(p):null; const k=po?(id+':'+po.idx):String(id); cart[k]=(cart[k]||0)+1; renderCart();}
 function cartTotal(){return Object.entries(cart).reduce((s,[id,q])=>s+priceOf(id,q)*q,0);}
@@ -292,8 +303,9 @@ function navGo(v){document.querySelectorAll('#bottomNav button').forEach(b=>b.cl
 let supportUrl='https://t.me/RainbowServiceShopBot'; function openSupport(){const u=supportUrl; if(tg&&tg.openTelegramLink)tg.openTelegramLink(u); else window.open(u,'_blank');}
 async function renderSupport(){try{const s=await api('/api/settings'); if(s.support_url)supportUrl=s.support_url; document.getElementById('faqBox').innerHTML=esc((LANG==='en'&&(s.faq_text_en||'').trim())?s.faq_text_en:(s.faq_text||'')).replace(/\n/g,'<br>');}catch(e){}}
 const catIcons={'Abbonamenti':'👑','Servizi':'⚡','Bundle':'🎁','Altro':'⚙️','Streaming':'📺','Generale':'🛍️','Pannelli':'🖥️','Reseller':'🤝','Master':'👑','Crediti':'💳'};
-function renderCatTiles(){const cats=[...new Set(products.map(p=>p.category||'Generale'))];
- document.getElementById('catTiles').innerHTML=cats.length?'<h2 style="margin:8px 0 0">'+t('categories')+'</h2><div class="cattiles">'+cats.map(c=>`<button class="cattile ${category===c?'on':''}" onclick="setCat('${esc(c)}')"><span class="ic">${catIcons[c]||'🛍️'}</span>${esc(c)}</button>`).join('')+'</div>':'';}
+function renderCatTiles(){const cats=[...new Set(products.filter(sellable).map(p=>p.category||'Generale'))];
+ const allOn=(category==='Tutti'||category===t('all'));
+ document.getElementById('catTiles').innerHTML=cats.length?'<h2 style="margin:8px 0 0">'+t('categories')+'</h2><div class="cattiles">'+`<button class="cattile ${allOn?'on':''}" onclick="setCat('Tutti')"><span class="ic">✨</span>${t('all')}</button>`+cats.map(c=>`<button class="cattile ${category===c?'on':''}" onclick="setCat('${esc(c)}')"><span class="ic">${catIcons[c]||'🛍️'}</span>${esc(c)}</button>`).join('')+'</div>':'';}
 function setCat(c){category=category===c?'Tutti':c; renderCats(); renderGrid(); renderCatTiles(); renderHomeCards(); renderCatTiles();}
 async function renderHomeCards(){const box=document.getElementById('homeCards'); if(!box)return;
  const d=await refreshProfile(); if(!d){box.innerHTML=''; return;}
@@ -323,7 +335,7 @@ let _pubCoupons=null;
 async function loadCouponChips(){const box=document.getElementById('couponChips'); if(!box)return; try{if(_pubCoupons===null){const d=await api('/api/coupons/public'); _pubCoupons=d.coupons||[];}
  box.innerHTML=_pubCoupons.length?('<div class="mut" style="margin-top:6px">🎟️ '+t('couponsavail')+' ('+t('taptoapply')+'):</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">'+_pubCoupons.map(c=>'<button class="sec" onclick="useCoupon(\''+esc(c.code)+'\')">'+esc(c.code)+' · '+(c.kind==='percent'?c.value+'%':'-'+eur(c.value))+'</button>').join('')+'</div>'):'';}catch(e){}}
 function useCoupon(code){document.getElementById('cCoupon').value=code; applyCoupon();}
-function renderCart(){try{localStorage.setItem('rainbow_cart',JSON.stringify(cart));}catch(e){} loadCouponChips(); const n=Object.values(cart).reduce((a,b)=>a+b,0);
+function renderCart(){try{localStorage.setItem('rainbow_cart',JSON.stringify(cart));}catch(e){} loadCouponChips(); const _n0=Object.values(cart).reduce((a,b)=>a+b,0); const _bar=document.getElementById('cartBar'); if(_bar)_bar.style.display=_n0?'':'none'; const n=Object.values(cart).reduce((a,b)=>a+b,0);
  const bdg=document.getElementById('cartBadge'); if(bdg){bdg.textContent=n; bdg.classList.toggle('hidden',!n);}
  document.getElementById('cartInfo').textContent=n?`${n} ${t('items')} · ${eur(cartTotal())}`:t('cartempty');
  document.getElementById('cartPillTotal').textContent=eur(cartTotal());
@@ -483,6 +495,7 @@ async function renderSettings(){const s=await api('/api/settings');
  <label>Nome negozio</label><input id="stName" value="${esc(s.shop_name||'Rainbow Service Shop')}">
  <label>Username Telegram</label><input id="stUser" value="${esc(s.telegram_username||'RainbowServiceShopBot')}">
  <label>Nota consegna/pagamento</label><textarea id="stNote">${esc(s.delivery_note||'')}</textarea>
+ <label>🇬🇧 Nota consegna (inglese)</label><textarea id="stNoteEn">${esc(s.delivery_note_en||'')}</textarea>
  <h2>🛠 Manutenzione</h2><label><input type="checkbox" id="stMaint" ${s.maintenance==='1'?'checked':''} style="width:auto"> Modalità manutenzione attiva</label>
  <label>Messaggio manutenzione</label><input id="stMaintMsg" value="${esc(s.maintenance_msg||'')}">
  <h2>👑 VIP</h2><label>Soglia Silver €</label><input id="stVipS" type="number" step="0.01" value="${(s.vip_silver_cents||15000)/100}">
@@ -510,7 +523,7 @@ async function renderSettings(){const s=await api('/api/settings');
  <p class="mut">Bot: <a href="https://t.me/RainbowServiceShopBot" target="_blank">https://t.me/RainbowServiceShopBot</a></p>`;}
 async function setMyPin(){try{await api('/api/me/pin',{method:'PATCH',body:JSON.stringify({pin:document.getElementById('myPin').value})}); toast('PIN di riserva impostato'); await load(); renderSettings();}catch(e){toast(e.message);}}
 async function removeMyPin(){try{await api('/api/me/pin',{method:'PATCH',body:JSON.stringify({pin:''})}); toast('PIN rimosso'); await load(); renderSettings();}catch(e){toast(e.message);}}
-async function saveSettings(){if(!await askConfirm('Salvare le impostazioni del negozio? Le modifiche saranno subito attive per i clienti.','💾 Salva'))return; await api('/api/settings',{method:'PUT',body:JSON.stringify({shop_name:document.getElementById('stName').value,telegram_username:document.getElementById('stUser').value,delivery_note:document.getElementById('stNote').value,
+async function saveSettings(){if(!await askConfirm('Salvare le impostazioni del negozio? Le modifiche saranno subito attive per i clienti.','💾 Salva'))return; await api('/api/settings',{method:'PUT',body:JSON.stringify({shop_name:document.getElementById('stName').value,telegram_username:document.getElementById('stUser').value,delivery_note:document.getElementById('stNote').value,delivery_note_en:document.getElementById('stNoteEn').value,
  maintenance:document.getElementById('stMaint').checked?'1':'0',maintenance_msg:document.getElementById('stMaintMsg').value,
  vip_silver_cents:String(Math.round(parseFloat(document.getElementById('stVipS').value||'150')*100)),vip_silver_pct:document.getElementById('stVipSP').value,
  vip_gold_cents:String(Math.round(parseFloat(document.getElementById('stVipG').value||'300')*100)),vip_gold_pct:document.getElementById('stVipGP').value,vip_reseller_pct:document.getElementById('stVipRP').value,

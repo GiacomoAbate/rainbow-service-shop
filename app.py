@@ -171,6 +171,7 @@ def init_db():
         c.execute("INSERT INTO settings(key,value) VALUES('v3_migrated','1')")
     defaults = {"shop_name": "Rainbow Service Shop", "telegram_username": "RainbowServiceShopBot",
                 "delivery_note": "Dopo l'ordine ti scriviamo su Telegram per attivazione e credenziali.",
+                "delivery_note_en": "After ordering we will message you on Telegram for activation and credentials.",
                 "maintenance": "0", "maintenance_msg": "Negozio in manutenzione, torniamo presto!",
                 "referral_enabled": "1", "referral_amount_cents": "100",
                 "bonus_daily_enabled": "0", "bonus_daily_cents": "10",
@@ -662,7 +663,7 @@ class BonusIn(BaseModel):
 class OrderPatch(BaseModel):
     status: Optional[str] = None; seller_admin_id: Optional[int] = None
 class SettingsIn(BaseModel):
-    shop_name: Optional[str] = None; telegram_username: Optional[str] = None; delivery_note: Optional[str] = None
+    shop_name: Optional[str] = None; telegram_username: Optional[str] = None; delivery_note: Optional[str] = None; delivery_note_en: Optional[str] = None
     maintenance: Optional[str] = None; maintenance_msg: Optional[str] = None
     referral_enabled: Optional[str] = None; referral_amount_cents: Optional[str] = None
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
