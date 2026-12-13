@@ -181,6 +181,14 @@ def init_db():
                 "payment_text": "Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte."}
     for k, v in defaults.items():
         c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+    lmig = c.execute("SELECT value FROM settings WHERE key='payment_link_v1'").fetchone()
+    if not lmig:
+        c.execute("INSERT INTO settings(key,value) VALUES('payment_text',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                  ("💳 Metodi di pagamento accettati:\n\n• PayPal: https://whydonate.com/it/donate/sogno-da-realizzare\n• Bonifico bancario: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice o il link in assistenza\n• Crypto (BTC, ETH, USDT, LTC e altre): ti diamo l'indirizzo in assistenza in base alla moneta e alla rete\n\nDopo il pagamento invia la prova in assistenza per l'attivazione.\n\n💰 Il saldo si accumula con bonus e referral e puoi usarlo per pagare gli ordini, anche in parte.",))
+        c.execute("INSERT INTO settings(key,value) VALUES('payment_text_en',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                  ("💳 Accepted payment methods:\n\n• PayPal: https://whydonate.com/it/donate/sogno-da-realizzare\n• Bank transfer: ask for the IBAN in support\n• Amazon gift card: send the code or link in support\n• Crypto (BTC, ETH, USDT, LTC and more): we give you the address in support for your coin and network\n\nAfter paying, send the proof in support for activation.\n\n💰 Your balance grows with bonuses and referrals and can be used to pay for orders, even partially.",))
+        c.execute("INSERT INTO settings(key,value) VALUES('support_url','https://t.me/embyrainbow_bot') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        c.execute("INSERT INTO settings(key,value) VALUES('payment_link_v1','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
     c.commit(); c.close()
 
 init_db()
