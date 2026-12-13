@@ -319,7 +319,7 @@ header{background:#0d0d13!important}
  <nav class="tabs" id="adminTabs"></nav>
  <div id="tab-dashboard" class="hidden"></div><div id="tab-products" class="hidden"></div><div id="tab-orders" class="hidden"></div>
  <div id="tab-services" class="hidden"></div><div id="tab-customers" class="hidden"></div><div id="tab-coupons" class="hidden"></div>
- <div id="tab-bonus" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-logs" class="hidden"></div><div id="tab-settings" class="hidden"></div>
+ <div id="tab-messages" class="hidden"></div><div id="tab-bonus" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-logs" class="hidden"></div><div id="tab-settings" class="hidden"></div>
 </section>
 </main>
 <div class="bar" id="cartBar"><span id="cartInfo">Carrello vuoto</span><button id="cartBtn">Carrello</button></div>
@@ -559,10 +559,10 @@ document.getElementById('logoutBtn').onclick=()=>{token=''; localStorage.removeI
 function tab(name){['dashboard','products','orders','services','customers','coupons','bonus','team','logs','settings'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
  const tel=document.getElementById('tab-'+name); tel.classList.remove('hidden'); if(!tel.innerHTML.trim())tel.innerHTML='<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
  document.querySelectorAll('#adminTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===name));
- if(name==='dashboard')renderDashboard(); if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='services')renderServices(); if(name==='customers')renderCustomers(); if(name==='coupons')renderCoupons(); if(name==='bonus')renderBonus(); if(name==='team')renderTeam(); if(name==='logs')renderLogs(); if(name==='settings')renderSettings();}
+ if(name==='dashboard')renderDashboard(); if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='services')renderServices(); if(name==='customers')renderCustomers(); if(name==='coupons')renderCoupons(); if(name==='messages')renderMessages(); if(name==='bonus')renderBonus(); if(name==='team')renderTeam(); if(name==='logs')renderLogs(); if(name==='settings')renderSettings();}
 function renderAdmin(startTab){const owner=me.role==='owner';
  document.getElementById('adminTitle').textContent=owner?'👑 Admin proprietario':'🧑‍💼 Pannello aiutante';
- const allTabs=[['dashboard','📊','Dashboard','stats'],['products','🛍️','Prodotti','products'],['orders','📦','Ordini','orders'],['services','📺','Servizi','services'],['customers','👥','Clienti','customers'],['coupons','🎟️','Coupon','coupons'],['bonus','🎁','Bonus','bonus'],['team','🧑‍🤝‍🧑','Aiutanti',null],['logs','📜','Log',null],['settings','⚙️','Negozio',null]];
+ const allTabs=[['dashboard','📊','Dashboard','stats'],['products','🛍️','Prodotti','products'],['orders','📦','Ordini','orders'],['services','📺','Servizi','services'],['customers','👥','Clienti','customers'],['coupons','🎟️','Coupon','coupons'],['messages','📣','Messaggi','broadcast'],['bonus','🎁','Bonus','bonus'],['team','🧑‍🤝‍🧑','Aiutanti',null],['logs','📜','Log',null],['settings','⚙️','Negozio',null]];
  const tabs=owner?allTabs:allTabs.filter(t=>t[3]&&(me.permissions||[]).includes(t[3]));
  document.getElementById('adminTabs').innerHTML=tabs.map(([t,i,l])=>`<button data-t="${t}" onclick="tab('${t}')"><span class="ic">${i}</span>${l}</button>`).join('');
  tab(tabs.some(([t])=>t===startTab)?startTab:tabs[0][0]); setTimeout(()=>prefetchAdmin(tabs.map(x=>x[0])),400);}
@@ -841,6 +841,27 @@ async function saveCoupon(){try{const exp=document.getElementById('cpExp').value
 async function toggleCoupon(id){const d=await api('/api/coupons'); const c=d.coupons.find(x=>x.id===id); if(!c)return;
  await api('/api/coupons/'+id,{method:'PATCH',body:JSON.stringify({...c,active:!c.active})}); renderCoupons();}
 async function delCoupon(id){if(!await askConfirm('Eliminare questo coupon? I clienti non potranno più usarlo.','🗑️ Elimina'))return; await api('/api/coupons/'+id,{method:'DELETE'}); renderCoupons();}
+let _bcSegs=[];
+async function renderMessages(){const el=document.getElementById('tab-messages');
+ try{const d=await api('/api/broadcast/segments'); _bcSegs=d.segments||[];}catch(e){el.innerHTML='<p class="mut">'+esc(e.message)+'</p>'; return;}
+ let sched=[]; try{const sd=await api('/api/broadcast/scheduled'); sched=sd.broadcasts||[];}catch(e){}
+ el.innerHTML=`<h2 class="sect">📣 Messaggi a tutti</h2><div class="card">
+ <label>Destinatari</label><select id="bcSeg" onchange="bcCount()">${_bcSegs.map(sg=>`<option value="${sg.key}">${esc(sg.label)} (${sg.count})</option>`).join('')}</select>
+ <label>Messaggio</label><textarea id="bcText" placeholder="Scrivi il messaggio per i tuoi utenti… (puoi usare <b>grassetto</b>)"></textarea>
+ <label>Foto (link https, facoltativo)</label><input id="bcPhoto" placeholder="https://…">
+ <label>Quando</label><select id="bcWhen"><option value="now">Invia ora</option><option value="1h">Tra 1 ora</option><option value="tomorrow10">Domani alle 10:00</option></select>
+ <p class="mut" id="bcInfo"></p>
+ <button onclick="sendBroadcast()" style="width:100%">📣 Invia messaggio</button>
+ <p class="mut">Ogni messaggio include il pulsante "🛍️ Apri il negozio". A invio completato ricevi il riepilogo su Telegram.</p></div>
+ ${sched.length?`<h2 class="sect">🕐 Programmati e recenti</h2>`+sched.map(b=>`<div class="card"><div class="row"><span class="ell">${esc(b.text)}</span><span class="stchip ${b.sent?'ok':'wait'}">${b.sent?'Inviato':'Programmato'}</span></div><div class="mut">${esc(b.segment)} · ${new Date(b.send_at*1000).toLocaleString('it-IT',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</div>${b.sent?'':`<button class="sec danger" style="margin-top:6px" onclick="cancelBroadcast(${b.id})">🗑️ Annulla invio</button>`}</div>`).join(''):''}`;
+ bcCount();}
+function bcCount(){const sg=_bcSegs.find(x=>x.key===document.getElementById('bcSeg').value); document.getElementById('bcInfo').textContent=sg?('Raggiungerà '+sg.count+' utenti su Telegram.'):'';}
+async function sendBroadcast(){const txt=document.getElementById('bcText').value.trim(); if(!txt){toast('Scrivi il messaggio'); return;}
+ const sg=_bcSegs.find(x=>x.key===document.getElementById('bcSeg').value); const when=document.getElementById('bcWhen').value;
+ const whenLbl=when==='now'?'subito':(when==='1h'?'tra 1 ora':'domani alle 10:00');
+ if(!(await askConfirm(`Inviare a ${sg?sg.count:0} utenti (${sg?sg.label:''}) ${whenLbl}?\n\n"${txt.slice(0,160)}"`,'📣 Invia')))return;
+ try{const d=await api('/api/broadcast',{method:'POST',body:JSON.stringify({text:txt,segment:document.getElementById('bcSeg').value,when,photo:document.getElementById('bcPhoto').value.trim()})}); toast('Messaggio '+(when==='now'?'in invio':'programmato')+' · '+d.recipients+' destinatari'); renderMessages();}catch(e){toast(e.message);}}
+async function cancelBroadcast(id){if(!(await askConfirm('Annullare questo invio programmato?','🗑️ Annulla invio')))return; try{await api('/api/broadcast/scheduled/'+id,{method:'DELETE'}); toast('Invio annullato'); renderMessages();}catch(e){toast(e.message);}}
 async function renderBonus(){document.getElementById('tab-bonus').innerHTML=`<h2>🎁 Distribuisci bonus</h2><div class="formcard">
  <div class="fgrid"><div><label>💶 Importo €</label><input id="bnAmt" type="number" step="0.01" value="1"></div><div><label>👥 Destinatari</label><select id="bnTarget"><option value="all">Tutti i clienti</option><option value="silver">Silver e superiori</option><option value="gold">Gold e superiori</option><option value="reseller">Solo Reseller</option></select></div></div>
  <label>📝 Motivazione</label><input id="bnReason" value="Bonus promozionale">

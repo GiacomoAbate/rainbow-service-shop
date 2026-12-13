@@ -597,8 +597,9 @@ def broadcast_job():
                     ok = 0
                     for tid in recips:
                         try:
-                            if b["photo"]: _bot.api_call("sendPhoto", {"chat_id": tid, "photo": b["photo"], "caption": (b["text"] or "")[:1024], "parse_mode": "HTML"})
-                            else: _bot.send(tid, b["text"] or "")
+                            _kb = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?view=shop"}}]]} if PUBLIC_URL else None
+                            if b["photo"]: _bot.api_call("sendPhoto", {"chat_id": tid, "photo": b["photo"], "caption": (b["text"] or "")[:1024], "parse_mode": "HTML", "reply_markup": _kb})
+                            else: _bot.send(tid, b["text"] or "", _kb)
                             ok += 1
                         except Exception: pass
                     c.execute("UPDATE scheduled_broadcasts SET sent=1 WHERE id=?", (b["id"],)); c.commit()
@@ -1552,6 +1553,62 @@ class ManualOrderIn(BaseModel):
     status: str = "Completato"
     note: str = ""
     total_override_cents: Optional[int] = None
+
+SEGMENT_LABELS = {"all": "Tutti gli utenti", "customers": "Clienti (hanno comprato)", "silver": "Silver e superiori", "gold": "Gold e Reseller", "expiring": "Scadenza entro 7 giorni", "expired": "Scaduti", "inactive": "Inattivi da 30 giorni"}
+
+@app.get("/api/broadcast/segments")
+def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    import bot as _bot
+    return {"segments": [{"key": k, "label": v, "count": len(_bot.segment_recipients(k))} for k, v in SEGMENT_LABELS.items()]}
+
+class BroadcastIn(BaseModel):
+    text: str
+    segment: str = "all"
+    when: str = "now"
+    photo: str = ""
+
+@app.post("/api/broadcast")
+def admin_broadcast(body: BroadcastIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    txt = (body.text or "").strip()
+    if not txt: raise HTTPException(400, "Scrivi il messaggio")
+    if body.segment not in SEGMENT_LABELS: raise HTTPException(400, "Segmento non valido")
+    import bot as _bot
+    recips = _bot.segment_recipients(body.segment)
+    if not recips: raise HTTPException(400, "Nessun destinatario in questo segmento")
+    photo = (body.photo or "").strip()
+    if photo and not photo.startswith("https://"): raise HTTPException(400, "Il link foto deve iniziare con https://")
+    if body.when == "now":
+        send_at = int(time.time())
+    elif body.when == "1h":
+        send_at = int(time.time()) + 3600
+    elif body.when == "tomorrow10":
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        _now = datetime.now(ZoneInfo("Europe/Rome"))
+        _t = (_now + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+        send_at = int(_t.timestamp())
+    else:
+        raise HTTPException(400, "Orario non valido")
+    c = db()
+    cur = c.execute("INSERT INTO scheduled_broadcasts(text,photo,segment,send_at,sent,created_by,created_at) VALUES(?,?,?,?,0,?,?)", (txt, photo, body.segment, send_at, admin["username"], int(time.time())))
+    bid = cur.lastrowid
+    log_admin(c, admin["username"], "broadcast", f"segmento {body.segment} destinatari {len(recips)} {'ora' if body.when=='now' else body.when}")
+    c.commit(); c.close()
+    return {"ok": True, "id": bid, "recipients": len(recips), "send_at": send_at}
+
+@app.get("/api/broadcast/scheduled")
+def broadcast_scheduled(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    c = db(); rows = c.execute("SELECT id,text,segment,send_at,sent,created_by FROM scheduled_broadcasts ORDER BY send_at DESC LIMIT 10").fetchall(); c.close()
+    return {"broadcasts": [{"id": r["id"], "text": r["text"][:120], "segment": SEGMENT_LABELS.get(r["segment"], r["segment"]), "send_at": r["send_at"], "sent": r["sent"], "created_by": r["created_by"]} for r in rows]}
+
+@app.delete("/api/broadcast/scheduled/{bid}")
+def broadcast_cancel(bid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    c = db(); c.execute("DELETE FROM scheduled_broadcasts WHERE id=? AND sent=0", (bid,)); c.commit(); c.close()
+    return {"ok": True}
 
 @app.post("/api/orders/manual")
 def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
