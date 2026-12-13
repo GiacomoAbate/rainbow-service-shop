@@ -201,7 +201,7 @@ def stats_alert_text():
     except Exception:
         return "Statistiche non disponibili."
 
-def do_broadcast(chat_id, pending):
+def do_broadcast(chat_id, pending, mid=None, has_photo=False):
     targets = segment_recipients(pending.get("segment", "all"))
     ok = fail = 0
     for tid in targets:
@@ -212,7 +212,9 @@ def do_broadcast(chat_id, pending):
         if r and r.get("ok"): ok += 1
         else: fail += 1
         time.sleep(0.05)
-    send(chat_id, f"📣 <b>Broadcast completato</b>\n\n✅ Inviati: {ok}\n❌ Non recapitati: {fail}\n👥 Totale destinatari: {len(targets)}", welcome_keyboard("owner"))
+    report = f"📣 <b>Broadcast completato</b>\n\n✅ Inviati: {ok}\n❌ Non recapitati: {fail}\n👥 Totale destinatari: {len(targets)}"
+    if mid: edit_msg(chat_id, mid, report, welcome_keyboard("owner"), has_photo)
+    else: send(chat_id, report, welcome_keyboard("owner"))
 
 def send(chat_id, text, reply_markup=None):
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
@@ -271,9 +273,8 @@ def welcome_keyboard(role):
                  {"text": "🆔 Il Mio ID", "callback_data": "myid"}])
     return {"inline_keyboard": rows}
 
-def send_welcome(chat_id, user):
-    role = admin_role(user.get("id"))
-    caption = (
+def welcome_caption(user):
+    return (
         "🌐 <b>RAINBOW SERVICE</b> 🌈\n"
         "━━━━━━━━━━━━━━━\n\n"
         f"👋 Benvenuto {mention(user)} ⚽ nel nostro <b>ShopBot Automatizzato</b> 🛍️\n\n"
@@ -284,6 +285,10 @@ def send_welcome(chat_id, user):
         "━━━━━━━━━━━━━━━\n\n"
         "👇 <b>Seleziona un'opzione:</b>"
     )
+
+def send_welcome(chat_id, user):
+    role = admin_role(user.get("id"))
+    caption = welcome_caption(user)
     kb = welcome_keyboard(role)
     if PUBLIC_URL:
         api_call("sendPhoto", {"chat_id": chat_id, "photo": PUBLIC_URL + "/welcome.jpg",
@@ -324,10 +329,32 @@ def payments_text(telegram_id):
             f"{note}\n\n"
 "Dopo l'ordine ti scriviamo qui su Telegram per l'attivazione e le credenziali.")
 
+def with_back(kb):
+    rows = list(kb["inline_keyboard"]) + [[{"text": "⬅️ Indietro", "callback_data": "welcome"}]]
+    return {"inline_keyboard": rows}
+
+def edit_msg(chat_id, message_id, text, kb=None, has_photo=False):
+    payload = {"chat_id": chat_id, "message_id": message_id, "parse_mode": "HTML"}
+    if kb: payload["reply_markup"] = kb
+    if has_photo:
+        payload["caption"] = text[:1024]
+        r = api_call("editMessageCaption", payload)
+    else:
+        payload["text"] = text
+        r = api_call("editMessageText", payload)
+    if r and r.get("ok"): return True
+    desc = (r or {}).get("description", "")
+    if "not modified" in desc: return True
+    send(chat_id, text, kb)
+    return False
+
 def handle_callback(cq):
     data = cq.get("data") or ""
     user = cq.get("from") or {}
-    chat = (cq.get("message") or {}).get("chat", {}).get("id")
+    msg0 = cq.get("message") or {}
+    chat = (msg0.get("chat") or {}).get("id")
+    mid = msg0.get("message_id")
+    has_photo = bool(msg0.get("photo"))
     role = admin_role(user.get("id"))
     if data == "stats" and role == "owner":
         api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": stats_alert_text(), "show_alert": True})
@@ -336,13 +363,13 @@ def handle_callback(cq):
     if not chat: return
     record_user(user)
     if data == "orders":
-        send(chat, my_orders(user.get("id")), welcome_keyboard(role))
+        edit_msg(chat, mid, my_orders(user.get("id")), with_back(welcome_keyboard(role)), has_photo)
     elif data == "myid":
-        send(chat, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>", welcome_keyboard(role))
+        edit_msg(chat, mid, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>", with_back(welcome_keyboard(role)), has_photo)
     elif data == "payments":
-        send(chat, payments_text(user.get("id")), welcome_keyboard(role))
+        edit_msg(chat, mid, payments_text(user.get("id")), with_back(welcome_keyboard(role)), has_photo)
     elif data == "stats" and role == "owner":
-        send(chat, stats_text(), welcome_keyboard(role))
+        edit_msg(chat, mid, stats_text(), with_back(welcome_keyboard(role)), has_photo)
     elif data == "broadcast" and role == "owner":
         kb = {"inline_keyboard": [
             [{"text": "👥 Tutti", "callback_data": "bcseg_all"}, {"text": "🛒 Clienti", "callback_data": "bcseg_customers"}],
@@ -350,38 +377,39 @@ def handle_callback(cq):
             [{"text": "⏳ Scadenza vicina", "callback_data": "bcseg_expiring"}, {"text": "⏰ Scaduti", "callback_data": "bcseg_expired"}],
             [{"text": "😴 Inattivi 30gg", "callback_data": "bcseg_inactive"}],
             [{"text": "❌ Annulla", "callback_data": "broadcast_cancel"}]]}
-        send(chat, "📣 <b>Nuovo broadcast</b>\n\nA chi vuoi inviarlo?", kb)
+        edit_msg(chat, mid, "📣 <b>Nuovo broadcast</b>\n\nA chi vuoi inviarlo?", kb, has_photo)
     elif data.startswith("bcseg_") and role == "owner":
         segment = data[6:]
-        PENDING_BROADCAST[chat] = {"step": "await_content", "segment": segment}
-        send(chat, f"📣 Destinatari: <b>{len(segment_recipients(segment))}</b>\n\nInvia ora il messaggio: testo, oppure foto con didascalia.\n\nScrivi /annulla per annullare.")
+        PENDING_BROADCAST[chat] = {"step": "await_content", "segment": segment, "mid": mid, "photo": has_photo}
+        edit_msg(chat, mid, f"📣 Destinatari: <b>{len(segment_recipients(segment))}</b>\n\nInvia ora il messaggio: testo, oppure foto con didascalia.\n\nScrivi /annulla per annullare.", {"inline_keyboard": [[{"text": "❌ Annulla", "callback_data": "broadcast_cancel"}]]}, has_photo)
     elif data == "broadcast_confirm" and role == "owner":
         pending = PENDING_BROADCAST.pop(chat, None)
         if pending and pending.get("step") == "await_confirm":
-            send(chat, "⏳ Invio in corso…")
-            do_broadcast(chat, pending)
+            edit_msg(chat, mid, "⏳ Invio in corso…", None, has_photo)
+            do_broadcast(chat, pending, mid, has_photo)
     elif data == "broadcast_cancel" and role == "owner":
         PENDING_BROADCAST.pop(chat, None)
-        send(chat, "❌ Broadcast annullato.", welcome_keyboard(role))
+        edit_msg(chat, mid, "❌ Broadcast annullato.", welcome_keyboard(role), has_photo)
     elif data == "users" and role == "owner":
-        send(chat, users_text(), welcome_keyboard(role))
+        edit_msg(chat, mid, users_text(), with_back(welcome_keyboard(role)), has_photo)
     elif data == "export" and role == "owner":
+        edit_msg(chat, mid, "📋 <b>Esportazione in corso…</b>\n\nTi invio qui sotto i file con clienti e ordini.", with_back(welcome_keyboard(role)), has_photo)
         export_csv(chat)
     elif data == "welcome":
-        send_welcome(chat, user)
+        edit_msg(chat, mid, welcome_caption(user), welcome_keyboard(role), has_photo)
     elif data == "profile":
-        send(chat, profile_text(user), welcome_keyboard(role))
+        edit_msg(chat, mid, profile_text(user), with_back(welcome_keyboard(role)), has_photo)
     elif data == "balance":
-        send(chat, balance_text(user), welcome_keyboard(role))
+        edit_msg(chat, mid, balance_text(user), with_back(welcome_keyboard(role)), has_photo)
     elif data == "services":
-        send(chat, services_text(user), welcome_keyboard(role))
+        edit_msg(chat, mid, services_text(user), with_back(welcome_keyboard(role)), has_photo)
     elif data == "referral":
-        send(chat, referral_text(user), welcome_keyboard(role))
+        edit_msg(chat, mid, referral_text(user), with_back(welcome_keyboard(role)), has_photo)
     elif data == "faq":
-        send(chat, "❓ <b>Domande frequenti</b>\n\n" + html.escape(settings().get("faq_text") or ""), welcome_keyboard(role))
+        edit_msg(chat, mid, "❓ <b>Domande frequenti</b>\n\n" + html.escape(settings().get("faq_text") or ""), with_back(welcome_keyboard(role)), has_photo)
     elif data == "support":
         PENDING_SUPPORT[chat] = True
-        send(chat, "🆘 <b>Assistenza</b>\n\n" + html.escape(settings().get("support_text") or "") + "\n\nScrivi qui il tuo messaggio: lo inoltriamo subito al team.")
+        edit_msg(chat, mid, "🆘 <b>Assistenza</b>\n\n" + html.escape(settings().get("support_text") or "") + "\n\nScrivi qui il tuo messaggio: lo inoltriamo subito al team.", with_back(welcome_keyboard(role)), has_photo)
 
 def run_bot():
     if not TOKEN:
@@ -424,11 +452,14 @@ def run_bot():
                     content = text or (msg.get("caption") or "").strip()
                     if not content and not photo:
                         send(chat, "Invia un testo oppure una foto con didascalia, o /annulla."); continue
-                    PENDING_BROADCAST[chat] = {"step": "await_confirm", "text": html.escape(content), "photo": photo}
+                    prev = PENDING_BROADCAST[chat]
+                    PENDING_BROADCAST[chat] = {"step": "await_confirm", "text": html.escape(content), "photo": photo, "segment": prev.get("segment", "all")}
                     kb = {"inline_keyboard": [[{"text": "✅ Invia a tutti", "callback_data": "broadcast_confirm"}, {"text": "❌ Annulla", "callback_data": "broadcast_cancel"}]]}
-                    n = len(segment_recipients(PENDING_BROADCAST[chat].get("segment", "all")))
+                    n = len(segment_recipients(prev.get("segment", "all")))
                     if photo:
                         api_call("sendPhoto", {"chat_id": chat, "photo": photo, "caption": f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", "parse_mode": "HTML", "reply_markup": kb})
+                    elif prev.get("mid"):
+                        edit_msg(chat, prev["mid"], f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", kb, prev.get("photo", False))
                     else:
                         send(chat, f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", kb)
                     continue
