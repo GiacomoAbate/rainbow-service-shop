@@ -365,7 +365,7 @@ function renderGreeting(){const u=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user
   if(u.photo_url){const img=document.getElementById('uAvatar'); img.src=u.photo_url; img.classList.remove('hidden'); document.getElementById('uAvatarFb').classList.add('hidden');}
   else document.getElementById('uAvatarFb').textContent=(u.first_name||'R').charAt(0).toUpperCase();}}
 async function load(){renderGreeting();
- const [s,m,p]=await Promise.all([api('/api/settings'),api('/api/me'),api('/api/products')]);
+ const [s,m,p]=await Promise.all([api('/api/settings'),api('/api/me').catch(()=>({admin:null,has_owner:true})),api('/api/products')]);
  document.getElementById('shopName').textContent=s.shop_name||'Negozio';
  document.getElementById('shopNote').textContent=(LANG==='en'&&(s.delivery_note_en||'').trim())?s.delivery_note_en:(s.delivery_note||''); window._shopSettings=s;
  const mb=document.getElementById('maintBanner'); if(mb){mb.classList.toggle('hidden', s.maintenance!=='1'); mb.textContent='🛠 '+(s.maintenance_msg||'Negozio in manutenzione');}
@@ -789,6 +789,6 @@ async function boot(){const q=new URLSearchParams(location.search);
  let welcomed=false; try{welcomed=localStorage.getItem('rainbow_welcomed')==='1';}catch(e){}
  const sp=document.getElementById('splash'); if(!welcomed && !me && sp){sp.classList.remove('hidden'); sp.style.display='flex';}
 }
-boot().then(()=>{_booted=true;}).catch(e=>{loaderRetry('Qualcosa è andato storto nel caricamento.');});
+boot().then(()=>{_booted=true;}).catch(e=>{loaderRetry('Caricamento non riuscito: '+e.message);});
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3>⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 </body></html>
