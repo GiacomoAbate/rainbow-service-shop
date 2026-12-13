@@ -24,16 +24,134 @@ def send_document(chat_id, filename, content, caption=""):
         return None
 
 PENDING_BROADCAST = {}
+PENDING_SUPPORT = {}
 
-def record_user(user):
+def record_user(user, start_payload=""):
     try:
         c = db()
-        c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)")
-        c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen) VALUES(?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name, last_seen=excluded.last_seen",
-                  (str(user.get("id")), user.get("username"), user.get("first_name"), int(time.time())))
+        c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
+        tid = str(user.get("id"))
+        existing = c.execute("SELECT referral_code FROM bot_users WHERE telegram_id=?", (tid,)).fetchone()
+        is_new = existing is None
+        code = (existing["referral_code"] if existing else None) or ("r" + format(int(tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(tid) % 1296, "x").rjust(2, "0"))
+        c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name, last_seen=excluded.last_seen",
+                  (tid, user.get("username"), user.get("first_name"), int(time.time()), code))
+        if is_new and start_payload.startswith("ref_"):
+            ref_code = start_payload[4:]
+            referrer = c.execute("SELECT telegram_id FROM bot_users WHERE referral_code=?", (ref_code,)).fetchone()
+            if referrer and referrer["telegram_id"] != tid:
+                c.execute("CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)")
+                c.execute("INSERT OR IGNORE INTO referrals(referrer_telegram_id,referred_telegram_id,created_at) VALUES(?,?,?)", (referrer["telegram_id"], tid, int(time.time())))
         c.commit(); c.close()
     except Exception:
         pass
+
+def customer_of(tid):
+    try:
+        c = db()
+        r = c.execute("SELECT * FROM customers WHERE telegram_id=?", (str(tid),)).fetchone()
+        c.close(); return r
+    except Exception:
+        return None
+
+def vip_of(cust):
+    try:
+        c = db()
+        st = settings()
+        spent = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione')", (cust["id"],)).fetchone()["s"]
+        c.close()
+        if cust["vip_override"]: return cust["vip_override"], spent
+        if spent >= int(st.get("vip_gold_cents", 30000)): return "Gold", spent
+        if spent >= int(st.get("vip_silver_cents", 15000)): return "Silver", spent
+        return "Bronze", spent
+    except Exception:
+        return "Bronze", 0
+
+def profile_text(user):
+    cust = customer_of(user.get("id"))
+    if not cust:
+        return f"👤 <b>Il tuo profilo</b>\n\nCiao {html.escape(user.get('first_name') or '')}! Non hai ancora effettuato acquisti.\nApri il catalogo per iniziare."
+    lvl, spent = vip_of(cust)
+    try:
+        c = db()
+        subs = c.execute("SELECT product_name, expires_at FROM subscriptions WHERE customer_id=? AND status='active' ORDER BY expires_at", (cust["id"],)).fetchall()
+        n_orders = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=?", (cust["id"],)).fetchone()["n"]
+        c.close()
+    except Exception:
+        subs, n_orders = [], 0
+    sub_txt = "\n".join(f"📺 {html.escape(r['product_name'])} — scade {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))}" for r in subs) or "Nessun servizio attivo."
+    return (f"👤 <b>Il tuo profilo</b>\n\n👑 Livello VIP: <b>{lvl}</b>\n💰 Saldo: <b>{eur(cust['balance_cents'])}</b>\n🛒 Totale speso: {eur(spent)}\n📦 Ordini: {n_orders}\n\n<b>I tuoi servizi:</b>\n{sub_txt}")
+
+def balance_text(user):
+    cust = customer_of(user.get("id"))
+    if not cust: return "👑 <b>Saldo</b>\n\nSaldo: <b>€0,00</b>\nPer ricaricare, scrivici qui in assistenza."
+    try:
+        c = db()
+        moves = c.execute("SELECT * FROM balance_movements WHERE customer_id=? ORDER BY id DESC LIMIT 8", (cust["id"],)).fetchall()
+        c.close()
+    except Exception:
+        moves = []
+    lines = "\n".join(f"{'➕' if m['delta_cents']>=0 else '➖'} {eur(abs(m['delta_cents']))} — {html.escape(m['reason'] or m['type'])} ({time.strftime('%d/%m', time.localtime(m['created_at']))})" for m in moves) or "Nessun movimento."
+    return f"👑 <b>Il tuo saldo: {eur(cust['balance_cents'])}</b>\n\n<b>Ultimi movimenti:</b>\n{lines}\n\nPer ricaricare il saldo scrivici in assistenza."
+
+def services_text(user):
+    cust = customer_of(user.get("id"))
+    if not cust: return "📺 <b>I miei servizi</b>\n\nNessun servizio attivo. Apri il catalogo per acquistare."
+    try:
+        c = db()
+        subs = c.execute("SELECT * FROM subscriptions WHERE customer_id=? ORDER BY expires_at DESC", (cust["id"],)).fetchall()
+        c.close()
+    except Exception:
+        subs = []
+    if not subs: return "📺 <b>I miei servizi</b>\n\nNessun servizio attivo. Apri il catalogo per acquistare."
+    now = int(time.time()); out = []
+    for r in subs:
+        days = max(0, (int(r["expires_at"]) - now) // 86400)
+        state = "✅ Attivo" if r["status"] == "active" and int(r["expires_at"]) > now else "⏰ Scaduto"
+        cred = f"\n🔑 Credenziali: <code>{html.escape(r['credentials'])}</code>" if r["credentials"] else "\n🔑 Credenziali in arrivo dall'assistenza"
+        out.append(f"{state} <b>{html.escape(r['product_name'])}</b>\nScadenza: {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))} ({days} giorni){cred}")
+    return "📺 <b>I miei servizi</b>\n\n" + "\n\n".join(out) + "\n\nPer rinnovare apri il catalogo: i giorni residui vengono conservati."
+
+def referral_text(user):
+    try:
+        c = db()
+        bu = c.execute("SELECT referral_code FROM bot_users WHERE telegram_id=?", (str(user.get("id")),)).fetchone()
+        st = settings()
+        stats = c.execute("SELECT COUNT(*) total, COALESCE(SUM(bonus_paid),0) valid FROM referrals WHERE referrer_telegram_id=?", (str(user.get("id")),)).fetchone()
+        c.close()
+        code = bu["referral_code"] if bu else ""
+        amount = eur(int(st.get("referral_amount_cents", 100)))
+        return (f"🎁 <b>Programma referral</b>\n\nInvita i tuoi amici: al loro primo acquisto ricevete <b>{amount} a testa</b> di saldo!\n\n🔗 Il tuo link:\n<code>https://t.me/RainbowServiceShopBot?start=ref_{code}</code>\n\n👥 Invitati: {stats['total']} · ✅ Validi: {stats['valid']}")
+    except Exception:
+        return "Programma referral non disponibile."
+
+def segment_recipients(segment):
+    try:
+        c = db(); now = int(time.time())
+        if segment == "all":
+            rows = c.execute("SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>''").fetchall()
+        elif segment == "customers":
+            rows = c.execute("SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'' AND blocked=0").fetchall()
+        elif segment == "expiring":
+            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at BETWEEN ? AND ?", (now, now + 7 * 86400)).fetchall()
+        elif segment == "expired":
+            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='expired' OR s.expires_at<?", (now,)).fetchall()
+        elif segment == "inactive":
+            rows = c.execute("SELECT cu.telegram_id FROM customers cu LEFT JOIN orders o ON o.customer_id=cu.id WHERE cu.telegram_id IS NOT NULL GROUP BY cu.id HAVING MAX(o.created_at) IS NULL OR MAX(o.created_at)<?", (now - 30 * 86400,)).fetchall()
+        elif segment in ("silver", "gold"):
+            rows_all = c.execute("SELECT * FROM customers WHERE telegram_id IS NOT NULL AND blocked=0").fetchall()
+            keep = []
+            for r in rows_all:
+                lvl, _ = vip_of(r)
+                if segment == "silver" and lvl in ("Silver", "Gold", "Reseller"): keep.append(r["telegram_id"])
+                if segment == "gold" and lvl in ("Gold", "Reseller"): keep.append(r["telegram_id"])
+            c.close(); return keep
+        else:
+            rows = []
+        c.close()
+        return [r["telegram_id"] for r in rows if r["telegram_id"]]
+    except Exception:
+        return []
 
 def recipients():
     try:
@@ -83,7 +201,7 @@ def stats_alert_text():
         return "Statistiche non disponibili."
 
 def do_broadcast(chat_id, pending):
-    targets = recipients()
+    targets = segment_recipients(pending.get("segment", "all"))
     ok = fail = 0
     for tid in targets:
         if pending.get("photo"):
@@ -143,6 +261,12 @@ def welcome_keyboard(role):
         rows.append([{"text": "⚙️ I Miei Clienti", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=customers"}},
                      {"text": "📦 I Miei Ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}])
     rows.append([{"text": "📦 I Miei Ordini", "callback_data": "orders"},
+                 {"text": "📺 I Miei Servizi", "callback_data": "services"}])
+    rows.append([{"text": "👤 Profilo", "callback_data": "profile"},
+                 {"text": "👑 Saldo", "callback_data": "balance"}])
+    rows.append([{"text": "🎁 Referral", "callback_data": "referral"},
+                 {"text": "❓ FAQ", "callback_data": "faq"}])
+    rows.append([{"text": "🆘 Assistenza", "callback_data": "support"},
                  {"text": "🆔 Il Mio ID", "callback_data": "myid"}])
     return {"inline_keyboard": rows}
 
@@ -154,7 +278,8 @@ def send_welcome(chat_id, user):
         f"👋 Benvenuto {mention(user)} ⚽ nel nostro <b>ShopBot Automatizzato</b> 🛍️\n\n"
         "✨ <i>Un'esperienza streaming definitiva.</i>\n"
         "✅ Qualità premium, catalogo esclusivo.\n"
-        "🛒 Ordina in pochi tocchi, direttamente da Telegram.\n\n"
+        "🛒 Ordina in pochi tocchi, direttamente da Telegram.\n"
+        f"👑 <b>Il tuo saldo: {eur((customer_of(user.get('id')) or {'balance_cents':0})['balance_cents'])}</b>\n\n"
         "━━━━━━━━━━━━━━━\n\n"
         "👇 <b>Seleziona un'opzione:</b>"
     )
@@ -218,8 +343,17 @@ def handle_callback(cq):
     elif data == "stats" and role == "owner":
         send(chat, stats_text(), welcome_keyboard(role))
     elif data == "broadcast" and role == "owner":
-        PENDING_BROADCAST[chat] = {"step": "await_content"}
-        send(chat, "📣 <b>Nuovo broadcast</b>\n\nInvia ora il messaggio da trasmettere a tutti gli utenti del bot: testo, oppure foto con didascalia.\n\nScrivi /annulla per annullare.")
+        kb = {"inline_keyboard": [
+            [{"text": "👥 Tutti", "callback_data": "bcseg_all"}, {"text": "🛒 Clienti", "callback_data": "bcseg_customers"}],
+            [{"text": "🥈 Silver+", "callback_data": "bcseg_silver"}, {"text": "🥇 Gold+", "callback_data": "bcseg_gold"}],
+            [{"text": "⏳ Scadenza vicina", "callback_data": "bcseg_expiring"}, {"text": "⏰ Scaduti", "callback_data": "bcseg_expired"}],
+            [{"text": "😴 Inattivi 30gg", "callback_data": "bcseg_inactive"}],
+            [{"text": "❌ Annulla", "callback_data": "broadcast_cancel"}]]}
+        send(chat, "📣 <b>Nuovo broadcast</b>\n\nA chi vuoi inviarlo?", kb)
+    elif data.startswith("bcseg_") and role == "owner":
+        segment = data[6:]
+        PENDING_BROADCAST[chat] = {"step": "await_content", "segment": segment}
+        send(chat, f"📣 Destinatari: <b>{len(segment_recipients(segment))}</b>\n\nInvia ora il messaggio: testo, oppure foto con didascalia.\n\nScrivi /annulla per annullare.")
     elif data == "broadcast_confirm" and role == "owner":
         pending = PENDING_BROADCAST.pop(chat, None)
         if pending and pending.get("step") == "await_confirm":
@@ -234,6 +368,19 @@ def handle_callback(cq):
         export_csv(chat)
     elif data == "welcome":
         send_welcome(chat, user)
+    elif data == "profile":
+        send(chat, profile_text(user), welcome_keyboard(role))
+    elif data == "balance":
+        send(chat, balance_text(user), welcome_keyboard(role))
+    elif data == "services":
+        send(chat, services_text(user), welcome_keyboard(role))
+    elif data == "referral":
+        send(chat, referral_text(user), welcome_keyboard(role))
+    elif data == "faq":
+        send(chat, "❓ <b>Domande frequenti</b>\n\n" + html.escape(settings().get("faq_text") or ""), welcome_keyboard(role))
+    elif data == "support":
+        PENDING_SUPPORT[chat] = True
+        send(chat, "🆘 <b>Assistenza</b>\n\n" + html.escape(settings().get("support_text") or "") + "\n\nScrivi qui il tuo messaggio: lo inoltriamo subito al team.")
 
 def run_bot():
     if not TOKEN:
@@ -253,7 +400,21 @@ def run_bot():
                 user = msg.get("from") or {}
                 text = (msg.get("text") or "").strip()
                 if not chat: continue
-                record_user(user)
+                payload = text[7:].strip() if text.startswith("/start ") else ""
+                record_user(user, payload)
+                if chat in PENDING_SUPPORT and text and not text.startswith("/"):
+                    PENDING_SUPPORT.pop(chat, None)
+                    cust = customer_of(user.get("id"))
+                    owner_chat = None
+                    try:
+                        c = db(); o = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone(); c.close()
+                        owner_chat = (o["chat_id"] or o["telegram_id"]) if o else None
+                    except Exception:
+                        pass
+                    uname = ("@" + user["username"]) if user.get("username") else f"ID {user.get('id')}"
+                    if owner_chat: send(owner_chat, f"🆘 <b>Richiesta assistenza</b> da {html.escape(user.get('first_name') or '')} ({html.escape(uname)})\n\n{html.escape(text)}")
+                    send(chat, "✅ Messaggio inviato al team. Ti rispondiamo qui su Telegram il prima possibile.", welcome_keyboard(admin_role(user.get("id"))))
+                    continue
                 if chat in PENDING_BROADCAST and admin_role(user.get("id")) == "owner":
                     if text.startswith("/annulla"):
                         PENDING_BROADCAST.pop(chat, None)
@@ -264,7 +425,7 @@ def run_bot():
                         send(chat, "Invia un testo oppure una foto con didascalia, o /annulla."); continue
                     PENDING_BROADCAST[chat] = {"step": "await_confirm", "text": html.escape(content), "photo": photo}
                     kb = {"inline_keyboard": [[{"text": "✅ Invia a tutti", "callback_data": "broadcast_confirm"}, {"text": "❌ Annulla", "callback_data": "broadcast_cancel"}]]}
-                    n = len(recipients())
+                    n = len(segment_recipients(PENDING_BROADCAST[chat].get("segment", "all")))
                     if photo:
                         api_call("sendPhoto", {"chat_id": chat, "photo": photo, "caption": f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", "parse_mode": "HTML", "reply_markup": kb})
                     else:
