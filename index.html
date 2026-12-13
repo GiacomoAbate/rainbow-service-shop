@@ -47,18 +47,19 @@ label{font-size:13px;color:var(--mut)}
  <label>Codice di setup</label><input id="sCode"><label>Nome</label><input id="sName" value="Giacomo">
  <div id="sCredBox" class="hidden"><label>Nome utente</label><input id="sUser"><label>PIN di riserva (min. 6 cifre)</label><input id="sPin" type="password"></div>
  <button id="setupBtn" style="width:100%">Collega il mio ID e crea l'accesso</button></div>
- <div id="loginBox"><p class="mut">Da Telegram entri in Admin automaticamente con il tuo ID. Le credenziali servono solo come riserva dal browser.</p>
- <details><summary>Accesso con credenziali (riserva)</summary>
+ <div id="loginBox"><p class="mut">Se il proprietario ti ha registrato con il tuo ID Telegram, apri il negozio dal bot @RainbowServiceShopBot e sei già dentro. Altrimenti accedi con le credenziali che ti ha dato il proprietario:</p>
+ <h2>Accesso con credenziali</h2>
  <label>Nome utente</label><input id="lUser"><label>PIN</label><input id="lPin" type="password">
- <button id="loginBtn" style="width:100%">Accedi</button></details>
- <div id="bindBox" class="hidden"><h2>Collega il tuo ID Telegram</h2>
+ <button id="loginBtn" style="width:100%">Accedi</button>
+ <div id="bindBox" class="hidden"><h2>Solo proprietario: collega il tuo ID Telegram</h2>
+ <p class="mut">Questa sezione serve solo al proprietario del negozio, non ai sotto-admin.</p>
  <p class="mut" id="bindInfo"></p>
  <label>Codice di setup</label><input id="bCode">
  <button id="bindBtn" style="width:100%">Collega il mio ID Telegram</button></div></div>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al negozio</button>
 </section>
 <section id="adminView" class="hidden">
- <div class="row"><h2 id="adminTitle">Admin</h2><button class="sec" id="logoutBtn">Esci</button></div>
+ <div class="row"><h2 id="adminTitle">Admin</h2><span><button class="sec" onclick="show('catalog')">👁 Visione cliente</button> <button class="sec" id="logoutBtn">Esci</button></span></div>
  <nav class="tabs" id="adminTabs"></nav>
  <div id="tab-products"></div><div id="tab-orders" class="hidden"></div>
  <div id="tab-customers" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-settings" class="hidden"></div>
@@ -201,5 +202,6 @@ async function setMyPin(){try{await api('/api/me/pin',{method:'PATCH',body:JSON.
 async function removeMyPin(){try{await api('/api/me/pin',{method:'PATCH',body:JSON.stringify({pin:''})}); toast('PIN rimosso'); await load(); renderSettings();}catch(e){toast(e.message);}}
 async function saveSettings(){await api('/api/settings',{method:'PUT',body:JSON.stringify({shop_name:document.getElementById('stName').value,telegram_username:document.getElementById('stUser').value,delivery_note:document.getElementById('stNote').value})}); toast('Salvato'); load();}
 load().then(()=>{const q=new URLSearchParams(location.search);
- if(q.get('admin')){if(me){renderAdmin(q.get('tab')||undefined); show('admin');} else show('login');}}).catch(e=>toast(e.message));
+ if(q.get('admin')){if(me){renderAdmin(q.get('tab')||undefined); show('admin');} else show('login');}
+ else if(me&&q.get('view')!=='shop'){renderAdmin(); show('admin');}}).catch(e=>toast(e.message));
 </script></body></html>
