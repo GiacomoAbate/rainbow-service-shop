@@ -254,15 +254,12 @@ def welcome_keyboard(role):
         rows.append([{"text": "💎 APRI IL CATALOGO", "web_app": {"url": PUBLIC_URL}}])
     if role == "owner" and PUBLIC_URL:
         rows.append([{"text": "⚙️ Pannello Admin", "web_app": {"url": PUBLIC_URL + "/?admin=1"}},
-                     {"text": "👥 Gestione Utenti", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=team"}}])
+                     {"text": "👥 Gestione Utenti", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=customers"}}])
         rows.append([{"text": "💳 Pagamenti", "callback_data": "payments"},
                      {"text": "📊 Statistiche", "callback_data": "stats"}])
         rows.append([{"text": "📣 Broadcast", "callback_data": "broadcast"},
                      {"text": "👥 Utenti", "callback_data": "users"}])
         rows.append([{"text": "📋 Esporta liste", "callback_data": "export"}])
-    elif role == "subadmin" and PUBLIC_URL:
-        rows.append([{"text": "⚙️ I Miei Clienti", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=customers"}},
-                     {"text": "📦 I Miei Ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}])
     rows.append([{"text": "📦 I Miei Ordini", "callback_data": "orders"},
                  {"text": "📺 I Miei Servizi", "callback_data": "services"}])
     rows.append([{"text": "👤 Profilo", "callback_data": "profile"},
@@ -312,14 +309,12 @@ def stats_text():
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
         o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(total_cents),0) s FROM orders").fetchone()
         cu = c.execute("SELECT COUNT(*) n FROM customers").fetchone()["n"]
-        subs = c.execute("SELECT COUNT(*) n FROM admins WHERE role='subadmin' AND active=1").fetchone()["n"]
         c.close()
         return ("📊 <b>Statistiche negozio</b>\n\n"
                 f"🛍️ Prodotti attivi: {p}\n"
                 f"📦 Ordini totali: {o['n']}\n"
                 f"💶 Valore ordini: {eur(o['s'])}\n"
-                f"👥 Clienti: {cu}\n"
-                f"🧑‍💼 Sotto-admin attivi: {subs}")
+                f"👥 Clienti: {cu}")
     except Exception:
         return "Statistiche non disponibili in questo momento."
 

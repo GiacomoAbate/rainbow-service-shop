@@ -103,7 +103,6 @@ th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.03em
 <section id="cartView" class="hidden"><h2 class="sect">🛒 Carrello</h2><div id="cartList"></div>
  <h2 class="sect">🧾 Dati per l'ordine</h2>
  <label>Nome</label><input id="cName">
- <label>Venditore (facoltativo)</label><select id="cSeller"><option value="">Nessuno / diretto</option></select>
  <label>Nota</label><textarea id="cNote"></textarea>
  <label>Coupon (facoltativo)</label><div class="row"><input id="cCoupon" placeholder="Codice coupon"><button class="sec" onclick="applyCoupon()">Applica</button></div>
  <div id="cartTotals"></div>
@@ -163,7 +162,7 @@ function renderGreeting(){const u=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user
   if(u.photo_url){const img=document.getElementById('uAvatar'); img.src=u.photo_url; img.classList.remove('hidden'); document.getElementById('uAvatarFb').classList.add('hidden');}
   else document.getElementById('uAvatarFb').textContent=(u.first_name||'R').charAt(0).toUpperCase();}}
 async function load(){renderGreeting();
- const [s,m,p,sel]=await Promise.all([api('/api/settings'),api('/api/me'),api('/api/products'),api('/api/sellers')]);
+ const [s,m,p]=await Promise.all([api('/api/settings'),api('/api/me'),api('/api/products')]);
  document.getElementById('shopName').textContent=s.shop_name||'Negozio';
  document.getElementById('shopNote').textContent=s.delivery_note||'';
  const mb=document.getElementById('maintBanner'); if(mb){mb.classList.toggle('hidden', s.maintenance!=='1'); mb.textContent='🛠 '+(s.maintenance_msg||'Negozio in manutenzione');}
@@ -177,8 +176,6 @@ async function load(){renderGreeting();
  document.getElementById('bindBox').classList.toggle('hidden', !(tgu&&tgu.id&&m.has_owner&&!me));
  if(tgu&&tgu.id)document.getElementById('bindInfo').textContent='ID Telegram rilevato: '+tgu.id+'. Inserisci il codice di setup per collegarlo all\'accesso proprietario ed entrare in Admin senza PIN.';
  products=p.products; renderCats(); renderGrid(); renderCatTiles(); renderHomeCards();
- const cs=document.getElementById('cSeller');
- cs.innerHTML='<option value="">Nessuno / diretto</option>'+sel.sellers.map(x=>`<option value="${esc(x.seller_code)}">${esc(x.name)}</option>`).join('');
  if(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user){document.getElementById('cName').value=[tg.initDataUnsafe.user.first_name,tg.initDataUnsafe.user.last_name].filter(Boolean).join(' ');}
 }
 function renderCats(){const cats=['Tutti',...new Set(products.map(p=>p.category||'Generale'))];
@@ -207,7 +204,7 @@ function navGo(v){document.querySelectorAll('#bottomNav button').forEach(b=>b.cl
  if(v==='cart'){refreshProfile().then(renderCart);} if(v==='profile'){openProfile(); return;} if(v==='support'){renderSupport();} show(v);}
 function openSupport(){const u='https://t.me/RainbowServiceShopBot'; if(tg&&tg.openTelegramLink)tg.openTelegramLink(u); else window.open(u,'_blank');}
 async function renderSupport(){try{const s=await api('/api/settings'); document.getElementById('faqBox').innerHTML=esc(s.faq_text||'').replace(/\n/g,'<br>');}catch(e){}}
-const catIcons={'Abbonamenti':'👑','Servizi':'⚡','Bundle':'🎁','Altro':'⚙️','Streaming':'📺','Generale':'🛍️'};
+const catIcons={'Abbonamenti':'👑','Servizi':'⚡','Bundle':'🎁','Altro':'⚙️','Streaming':'📺','Generale':'🛍️','Pannelli':'🖥️','Reseller':'🤝','Master':'👑','Crediti':'💳'};
 function renderCatTiles(){const cats=[...new Set(products.map(p=>p.category||'Generale'))];
  document.getElementById('catTiles').innerHTML=cats.length?'<h2 style="margin:8px 0 0">Categorie</h2><div class="cattiles">'+cats.map(c=>`<button class="cattile ${category===c?'on':''}" onclick="setCat('${esc(c)}')"><span class="ic">${catIcons[c]||'🛍️'}</span>${esc(c)}</button>`).join('')+'</div>':'';}
 function setCat(c){category=category===c?'Tutti':c; renderCats(); renderGrid(); renderCatTiles(); renderHomeCards(); renderCatTiles();}
@@ -228,7 +225,7 @@ document.getElementById('cartBtn').onclick=async()=>{await refreshProfile(); ren
 async function sendOrder(){try{const items=Object.entries(cart).map(([id,q])=>({product_id:+id,qty:q}));
  if(!items.length)return toast('Carrello vuoto');
  const name=document.getElementById('cName').value.trim(); if(!name)return toast('Inserisci il nome');
- const d=await api('/api/orders',{method:'POST',body:JSON.stringify({customer_name:name,note:document.getElementById('cNote').value,seller_code:document.getElementById('cSeller').value,items,coupon_code:appliedCoupon?appliedCoupon.code:'',pay_with_balance:document.getElementById('cPay').value==='saldo'})});
+ const d=await api('/api/orders',{method:'POST',body:JSON.stringify({customer_name:name,note:document.getElementById('cNote').value,seller_code:'',items,coupon_code:appliedCoupon?appliedCoupon.code:'',pay_with_balance:document.getElementById('cPay').value==='saldo'})});
  cart={}; appliedCoupon=null; renderCart(); toast('Ordine #'+d.order.id+(d.paid?' pagato con saldo!':' inviato!')+' Totale '+eur(d.order.total_cents)); show('catalog');
  if(tg&&tg.sendData)try{tg.sendData(JSON.stringify({order_id:d.order.id}));}catch(e){}
 }catch(e){toast(e.message);}}
@@ -244,13 +241,13 @@ document.getElementById('bindBtn').onclick=async()=>{try{const d=await api('/api
 document.getElementById('loginBtn').onclick=async()=>{try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({username:document.getElementById('lUser').value,pin:document.getElementById('lPin').value})});
  token=d.token; localStorage.setItem('shop_token',token); await load(); renderAdmin(); show('admin');}catch(e){toast(e.message);}};
 document.getElementById('logoutBtn').onclick=()=>{token=''; localStorage.removeItem('shop_token'); me=null; show('catalog');};
-function tab(name){['dashboard','products','orders','services','customers','coupons','bonus','team','logs','settings'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
+function tab(name){['dashboard','products','orders','services','customers','coupons','bonus','logs','settings'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
  const tel=document.getElementById('tab-'+name); tel.classList.remove('hidden'); if(!tel.innerHTML.trim())tel.innerHTML='<p class="mut">⏳ Caricamento…</p>';
  document.querySelectorAll('#adminTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===name));
- if(name==='dashboard')renderDashboard(); if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='services')renderServices(); if(name==='customers')renderCustomers(); if(name==='coupons')renderCoupons(); if(name==='bonus')renderBonus(); if(name==='team')renderTeam(); if(name==='logs')renderLogs(); if(name==='settings')renderSettings();}
+ if(name==='dashboard')renderDashboard(); if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='services')renderServices(); if(name==='customers')renderCustomers(); if(name==='coupons')renderCoupons(); if(name==='bonus')renderBonus(); if(name==='logs')renderLogs(); if(name==='settings')renderSettings();}
 function renderAdmin(startTab){const owner=me.role==='owner';
  document.getElementById('adminTitle').textContent=owner?'👑 Admin proprietario':'🧑‍💼 I miei clienti';
- const tabs=owner?[['dashboard','📊','Dashboard'],['products','🛍️','Prodotti'],['orders','📦','Ordini'],['services','📺','Servizi'],['customers','👥','Clienti'],['coupons','🎟️','Coupon'],['bonus','🎁','Bonus'],['team','🧑‍🤝‍🧑','Team'],['logs','📜','Log'],['settings','⚙️','Negozio']]:[['orders','📦','Ordini'],['services','📺','Servizi'],['customers','👥','Clienti']];
+ const tabs=[['dashboard','📊','Dashboard'],['products','🛍️','Prodotti'],['orders','📦','Ordini'],['services','📺','Servizi'],['customers','👥','Clienti'],['coupons','🎟️','Coupon'],['bonus','🎁','Bonus'],['logs','📜','Log'],['settings','⚙️','Negozio']];
  document.getElementById('adminTabs').innerHTML=tabs.map(([t,i,l])=>`<button data-t="${t}" onclick="tab('${t}')"><span class="ic">${i}</span>${l}</button>`).join('');
  tab(tabs.some(([t])=>t===startTab)?startTab:tabs[0][0]);}
 async function renderProducts(){const d=await api('/api/products'); products=d.products; setTimeout(loadCategories,0);
@@ -280,20 +277,13 @@ async function loadCategories(){try{const d=await api('/api/categories'); const 
 async function delP(id){await api('/api/products/'+id,{method:'DELETE'}); renderProducts();}
 async function toggleP(id){const p=products.find(x=>x.id===id); await api('/api/products/'+id,{method:'PATCH',body:JSON.stringify({...p,visible:!p.visible})}); renderProducts();}
 let orderFilter='all';
-async function renderOrders(){const d=await api('/api/orders'); const sellers=me.role==='owner'?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
- const sName=id=>{const x=sellers.find(a=>a.id===id); return x?x.name:null;};
- const shown=me.role==='owner'&&orderFilter!=='all'?d.orders.filter(o=>orderFilter==='direct'?!o.seller_admin_id:o.seller_admin_id===+orderFilter):d.orders;
- document.getElementById('tab-orders').innerHTML='<h2 class="sect">📦 Ordini</h2>'+(me.role==='owner'?`<label>Mostra ordini di</label><select onchange="orderFilter=this.value;renderOrders()"><option value="all" ${orderFilter==='all'?'selected':''}>Tutti (anche sotto-admin)</option><option value="direct" ${orderFilter==='direct'?'selected':''}>Diretti</option>${sellers.map(x=>`<option value="${x.id}" ${orderFilter==x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`:'')+(shown.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${eur(o.total_cents)} · ${esc(o.status)}${me.role==='owner'?` · <span style="color:var(--gold)">${o.seller_admin_id?('Venditore: '+esc(sName(o.seller_admin_id)||'')):'Diretto'}</span>`:''}
- <div class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}${o.discount_cents?` · sconto -${eur(o.discount_cents)}`:''} · ${o.payment_method==='saldo'?'pagato con saldo':'pagamento manuale'}</div>${o.note?`<div class="mut">📝 ${esc(o.note)}</div>`:''}
- <select onchange="setStatus(${o.id},this.value)">${['In attesa','Da verificare','Confermato','In lavorazione','Completato','Rifiutato','Annullato','Rimborsato'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
- ${me.role==='owner'?`<label>Assegna venditore</label><select onchange="assignSeller(${o.id},this.value)"><option value="0">Nessuno</option>${sellers.map(s=>`<option value="${s.id}" ${s.id===o.seller_admin_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select>`:''}
- </div>`).join('')||'<p class="mut">Nessun ordine</p>');}
+async function renderOrders(){const d=await api('/api/orders'); const orders=d.orders;
+ document.getElementById('tab-orders').innerHTML='<h2 class="sect">📦 Ordini</h2>'+(orders.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${eur(o.total_cents)} · ${esc(o.status)}${o.discount_cents?` · sconto -${eur(o.discount_cents)}`:''}${o.payment_method==='saldo'?' · 💰 pagato con saldo':(o.payment_method==='saldo_parziale'?` · 💰 saldo ${eur(o.balance_used_cents||0)} + resto in assistenza`:' · pagamento manuale')}<br><span class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}</span>${o.note?`<br><span class="mut">📝 ${esc(o.note)}</span>`:''}<div style="margin-top:6px"><select onchange="setStatus(${o.id},this.value)">${['In attesa','Da verificare','Confermato','In lavorazione','Completato','Rifiutato','Annullato','Rimborsato'].map(st=>`<option ${st===o.status?'selected':''}>${st}</option>`).join('')}</select></div></div>`).join('')||'<p class="mut">Nessun ordine</p>');}
 async function setStatus(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({status:v})}); renderOrders();}
-async function assignSeller(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({seller_admin_id:+v})}); renderOrders();}
 async function renderCustomers(){const d=await api('/api/customers'); const owner=me.role==='owner';
  const sellers=owner?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
  const sName=id=>{const x=sellers.find(a=>a.id===id); return x?x.name:'Diretto';};
- document.getElementById('tab-customers').innerHTML='<h2>👥 Clienti</h2><table><tr><th>Nome</th>'+(owner?'<th>Venditore</th><th>Stato</th>':'')+'</tr>'+
+ document.getElementById('tab-customers').innerHTML='<h2>👥 Clienti</h2><table><tr><th>Nome</th>'+(owner?'<th>Stato</th>':'')+'</tr>'+
  d.customers.map(c=>`<tr><td><b>${esc(c.name)}</b>${c.blocked?' 🚫':''}<br><span class="mut">👑 ${esc(c.vip_level||'Bronze')} · speso ${eur(c.spent_cents||0)} · ${c.orders_count||0} ordini</span></td>${owner?`<td>${esc(sName(c.seller_admin_id))}</td><td>Saldo <b>${eur(c.balance_cents||0)}</b><br><button class="sec" onclick="adjustBalance(${c.id})">Saldo ±</button> <button class="sec" onclick="setVip(${c.id})">VIP</button> <button class="sec" onclick="toggleBlock(${c.id})">${c.blocked?'Sblocca':'Blocca'}</button></td>`:''}</tr>`).join('')+'</table>';}
 async function adjustBalance(id){const v=prompt('Importo in € da aggiungere (negativo per sottrarre), es. 10 oppure -5'); if(v===null)return; const cents=Math.round(parseFloat(v.replace(',','.'))*100); if(!cents)return toast('Importo non valido');
  const reason=prompt('Motivazione (facoltativa)','')||''; try{await api('/api/customers/'+id+'/balance-adjust',{method:'PATCH',body:JSON.stringify({delta_cents:cents,reason})}); toast('Saldo aggiornato'); renderCustomers();}catch(e){toast(e.message);}}
