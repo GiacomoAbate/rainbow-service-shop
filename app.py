@@ -1196,6 +1196,18 @@ def get_proof(oid: int, authorization: Optional[str] = Header(None), x_telegram_
 class NoteIn(BaseModel):
     note: str = ""
 
+@app.get("/api/customers/{cid}/identities")
+def customer_identities(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "customers")
+    c = db(); cu = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+    if not cu: c.close(); raise HTTPException(404, "Cliente non trovato")
+    tid = cu["telegram_id"]
+    rows = c.execute("SELECT field, old_value, new_value, changed_at FROM identity_history WHERE telegram_id=? ORDER BY id ASC", (str(tid),)).fetchall() if tid else []
+    bu = c.execute("SELECT username FROM bot_users WHERE telegram_id=?", (str(tid),)).fetchone() if tid else None
+    out = {"name": cu["name"], "username": (bu["username"] if bu else ""), "telegram_id": tid, "created_at": cu["created_at"],
+           "history": [{"field": r["field"], "old": r["old_value"] or "", "new": r["new_value"] or "", "at": r["changed_at"]} for r in rows]}
+    c.close(); return out
+
 @app.patch("/api/customers/{cid}/note")
 def set_customer_note(cid: int, body: NoteIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "customers")
