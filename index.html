@@ -34,6 +34,12 @@ table{width:100%;border-collapse:collapse;background:var(--card);border:1px soli
 label{font-size:13px;color:var(--mut)}
 details summary{cursor:pointer;padding:6px 0}
 </style></head><body>
+<div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
+ <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
+ <h1 style="font-size:30px;margin:14px 0 6px">Benvenuto!</h1>
+ <p class="mut" style="max-width:300px">Il tuo shop di servizi streaming, veloce e sicuro. Scopri i nostri servizi e inizia subito!</p>
+ <button onclick="enterShop()" style="width:min(320px,90%);margin-top:18px;padding:15px;font-size:16px">Entra nello Shop 🚀</button>
+</div>
 <header>
 <div class="greet"><img class="avatar hidden" id="uAvatar" alt=""><div class="avatar-fallback" id="uAvatarFb">R</div>
 <div><div class="greet-name" id="greetName">Ciao!</div><div class="greet-sub"><span id="shopName">Rainbow Service Shop</span></div></div>
@@ -381,10 +387,10 @@ async function openProfile(){show('profile'); const box=document.getElementById(
 async function claimBonus(){try{const d=await api('/api/profile/bonus',{method:'POST',body:'{}'}); toast('Bonus ricevuto: +'+eur(d.amount_cents)); openProfile();}catch(e){toast(e.message);}}
 function renewSub(pid){if(pid){cart[pid]=(cart[pid]||0)+1; renderCart(); show('cart'); toast('Servizio aggiunto al carrello per il rinnovo');}}
 
-function enterShop(){document.getElementById('splash').classList.add('hidden'); try{localStorage.setItem('rainbow_welcomed','1');}catch(e){}}
+function enterShop(){const sp=document.getElementById('splash'); if(sp)sp.classList.add('hidden'); try{localStorage.setItem('rainbow_welcomed','1');}catch(e){}}
 load().then(()=>{const q=new URLSearchParams(location.search);
  let welcomed=false; try{welcomed=localStorage.getItem('rainbow_welcomed')==='1';}catch(e){}
- if(!welcomed && !me) document.getElementById('splash').classList.remove('hidden');
+ const sp=document.getElementById('splash'); if(!welcomed && !me && sp) sp.classList.remove('hidden');
  if(q.get('admin')){if(me){renderAdmin(q.get('tab')||undefined); show('admin');} else show('login');}
  else if(me&&q.get('view')!=='shop'){renderAdmin(); show('admin');}}).catch(e=>toast(e.message));
 </script></body></html>
