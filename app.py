@@ -734,7 +734,8 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
     else:
         # Public catalog: never show nameless or 0 € rows (e.g. leftover tests).
         rows = c.execute("SELECT * FROM products WHERE visible=1 AND TRIM(name)<>'' AND price_cents>0 ORDER BY category,name").fetchall()
-    c.close(); return {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r)} for r in rows]}
+    sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT product_id, SUM(qty) q FROM order_items GROUP BY product_id").fetchall()}
+    c.close(); return {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "sales": sales.get(r["id"], 0)} for r in rows]}
 
 @app.post("/api/products")
 def create_product(body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -939,6 +940,12 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         notify_telegram(tid, f"✅ <b>Ordine #{oid} pagato con saldo!</b>\nTotale: <b>{eur_fmt(total)}</b>{sub_txt}\n\nTi scriviamo qui per le credenziali.")
     elif balance_used and tid:
         notify_telegram(tid, f"🧾 <b>Ordine #{oid} ricevuto!</b>\nTotale: <b>{eur_fmt(total)}</b>\nSaldo usato: {eur_fmt(balance_used)}\n<b>Da pagare: {eur_fmt(total - balance_used)}</b>\n\nTi scriviamo qui per completare il pagamento.")
+    if tid:
+        _en = tg_lang(tg) == "en"
+        _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p*q)}</b>" for _, n, p, q, _d, _pl in items)
+        _pay = "" if paid else ("\n\n💳 To pay, open <b>Payments</b> in the bot or message support: we activate your service right after payment." if _en else "\n\n💳 Per pagare apri <b>Pagamenti</b> nel bot o scrivici in assistenza: attiviamo il servizio subito dopo il pagamento.")
+        _msg = (f"✅ <b>Order #{oid} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{_pay}" if _en else f"✅ <b>Ordine #{oid} ricevuto!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{_pay}")
+        notify_telegram(tid, _msg, {"inline_keyboard": [[{"text": "💬 Support" if _en else "💬 Assistenza", "url": st.get("support_url") or "https://t.me/RainbowServiceShopBot"}]]})
     return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q, _d, _pl in items], "discount_cents": discount, "paid": paid}
 
 def order_with_items(c, r):
@@ -1152,7 +1159,7 @@ def profile(x_telegram_init_data: Optional[str] = Header(None)):
     return {"customer": dict(cust), "vip_level": lvl, "vip_pct": pct, "spent_cents": spent,
             "suggestions": suggestions[:4], "recommended": recommended,
             "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400)} for r in subs],
-            "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT name, qty, price_cents FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
+            "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT product_id, name, qty, price_cents, duration_days FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
             "referral_code": ref_code, "referrals_total": ref_stats["total"], "referrals_valid": ref_stats["valid"],
             "bonus_daily_enabled": st.get("bonus_daily_enabled") == "1", "bonus_daily_cents": int(st.get("bonus_daily_cents", 10)),
             "vip_silver_cents": int(st.get("vip_silver_cents", 15000)), "vip_gold_cents": int(st.get("vip_gold_cents", 30000))}
