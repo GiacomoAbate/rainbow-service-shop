@@ -20,6 +20,50 @@ SETUP_CODE = os.environ.get("SETUP_CODE", "")
 
 app = FastAPI(title="Telegram Shop")
 
+# ---------- Sicurezza: limiti anti-abuso ----------
+import threading as _threading
+_rate_lock = _threading.Lock()
+_rate_buckets = {}
+def _rate_ok(key, limit, window=60):
+    now = time.time()
+    with _rate_lock:
+        hits = [t for t in _rate_buckets.get(key, []) if now - t < window]
+        if len(hits) >= limit:
+            _rate_buckets[key] = hits
+            return False
+        hits.append(now); _rate_buckets[key] = hits
+        return True
+
+@app.middleware("http")
+async def security_middleware(request, call_next):
+    from fastapi.responses import JSONResponse as _JR
+    ip = request.client.host if request.client else "?"
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd: ip = fwd.split(",")[0].strip()
+    clen = request.headers.get("content-length")
+    if clen and clen.isdigit() and int(clen) > 1_000_000:
+        return _JR({"detail": "Richiesta troppo grande"}, status_code=413)
+    path = request.url.path
+    if not _rate_ok(f"all:{ip}", 300):
+        return _JR({"detail": "Troppe richieste: riprova tra poco"}, status_code=429)
+    if path == "/api/orders" and request.method == "POST" and not _rate_ok(f"orders:{ip}", 15):
+        return _JR({"detail": "Troppi ordini ravvicinati: riprova tra poco"}, status_code=429)
+    if path.startswith("/api/setup") and not _rate_ok(f"setup:{ip}", 10):
+        return _JR({"detail": "Troppi tentativi: riprova tra poco"}, status_code=429)
+    if path == "/api/auth/login" and not _rate_ok(f"login:{ip}", 20):
+        return _JR({"detail": "Troppi tentativi di accesso: riprova tra poco"}, status_code=429)
+    resp = await call_next(request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+    resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    return resp
+
+@app.exception_handler(Exception)
+async def unhandled_error(request, exc):
+    from fastapi.responses import JSONResponse as _JR
+    return _JR({"detail": "Errore interno: riprova tra poco"}, status_code=500)
+
 def db():
     import dbconn
     return dbconn.connect(DB_PATH)
