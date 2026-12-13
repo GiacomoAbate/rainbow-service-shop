@@ -8,16 +8,18 @@ PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
+_http = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=20, max_keepalive_connections=10))
+
 def api_call(method, payload):
     try:
-        r = httpx.post(f"{API}/{method}", json=payload, timeout=15)
+        r = _http.post(f"{API}/{method}", json=payload)
         return r.json()
     except Exception:
         return None
 
 def send_document(chat_id, filename, content, caption=""):
     try:
-        r = httpx.post(f"{API}/sendDocument", data={"chat_id": chat_id, "caption": caption},
+        r = _http.post(f"{API}/sendDocument", data={"chat_id": chat_id, "caption": caption},
                        files={"document": (filename, content.encode("utf-8"), "text/csv")}, timeout=30)
         return r.json()
     except Exception:
@@ -235,34 +237,44 @@ def db():
     import dbconn
     return dbconn.connect(DB_PATH)
 
-def admin_perms(telegram_id):
+_adm_cache = {}
+def _admin_info(telegram_id):
+    key = str(telegram_id); now = time.time()
+    hit = _adm_cache.get(key)
+    if hit and now - hit[0] < 10: return hit[1], hit[2]
+    role, perms = None, []
     try:
         c = db()
-        r = c.execute("SELECT role, permissions FROM admins WHERE telegram_id=? AND active=1", (str(telegram_id),)).fetchone()
+        r = c.execute("SELECT role, permissions FROM admins WHERE telegram_id=? AND active=1", (key,)).fetchone()
         c.close()
-        if not r: return []
-        if r["role"] == "owner": return ["orders","services","customers","products","coupons","bonus","broadcast","stats"]
-        import json as _json
-        v = _json.loads(r["permissions"] or "[]")
-        return v if isinstance(v, list) else []
+        if r:
+            role = r["role"]
+            if role == "owner": perms = ["orders","services","customers","products","coupons","bonus","broadcast","stats"]
+            else:
+                import json as _json
+                v = _json.loads(r["permissions"] or "[]")
+                perms = v if isinstance(v, list) else []
     except Exception:
-        return []
+        pass
+    _adm_cache[key] = (now, role, perms)
+    return role, perms
+
+def admin_perms(telegram_id):
+    return _admin_info(telegram_id)[1]
 
 def admin_role(telegram_id):
-    try:
-        c = db()
-        r = c.execute("SELECT role FROM admins WHERE telegram_id=? AND active=1", (str(telegram_id),)).fetchone()
-        c.close(); return r["role"] if r else None
-    except Exception:
-        return None
+    return _admin_info(telegram_id)[0]
 
+_st_cache = {"t": 0, "d": {}}
 def settings():
+    now = time.time()
+    if now - _st_cache["t"] < 5: return _st_cache["d"]
     try:
         c = db()
         d = {r["key"]: r["value"] for r in c.execute("SELECT key,value FROM settings")}
-        c.close(); return d
+        c.close(); _st_cache.update(t=now, d=d); return d
     except Exception:
-        return {}
+        return _st_cache["d"]
 
 def eur(cents):
     return f"{cents/100:.2f}€".replace(".", ",")
@@ -545,40 +557,48 @@ def run_bot():
             print("Menu button attuale:", (chk.get("result") or {}).get("type"), (chk.get("result") or {}).get("text"))
         except Exception as e:
             print("Menu button errore:", e)
-    while True:
-        try:
-            r = httpx.get(f"{API}/getUpdates", params={"offset": offset, "timeout": 25}, timeout=35)
-            data = r.json()
-            for upd in data.get("result", []):
-                offset = upd["update_id"] + 1
+    from concurrent.futures import ThreadPoolExecutor
+    import threading as _th
+    _pool = ThreadPoolExecutor(max_workers=8)
+    _locks = {}; _locks_guard = _th.Lock()
+    def _chat_lock(cid):
+        with _locks_guard:
+            return _locks.setdefault(cid, _th.Lock())
+    def _dispatch(upd):
+        _msg = upd.get("message") or (upd.get("callback_query") or {}).get("message") or {}
+        _cid = (_msg.get("chat") or {}).get("id") or 0
+        with _chat_lock(_cid):
+            try: _handle_update(upd)
+            except Exception as e: print("Errore update:", e)
+    def _handle_update(upd):
                 if upd.get("callback_query"):
-                    handle_callback(upd["callback_query"]); continue
+                    handle_callback(upd["callback_query"]); return
                 msg = upd.get("message") or {}
                 chat = (msg.get("chat") or {}).get("id")
                 user = msg.get("from") or {}
                 text = (msg.get("text") or "").strip()
-                if not chat: continue
-                if not flood_ok(user.get("id")): continue
+                if not chat: return
+                if not flood_ok(user.get("id")): return
                 payload = text[7:].strip() if text.startswith("/start ") else ""
                 record_user(user, payload)
                 if payload.startswith("prod_") and PUBLIC_URL:
                     _pid = payload[5:].strip()
                     if _pid.isdigit():
                         send_welcome(chat, user, PUBLIC_URL + "/?add=" + _pid + "&view=shop")
-                        continue
+                        return
                 if chat in PENDING_SUPPORT and text and not text.startswith("/"):
                     PENDING_SUPPORT.pop(chat, None)
                     surl = settings().get("support_url") or "https://t.me/RainbowServiceShopBot"
                     send(chat, "🆘 Per l'assistenza scrivici qui: " + surl)
-                    continue
+                    return
                 if chat in PENDING_BROADCAST and admin_role(user.get("id")) == "owner":
                     if text.startswith("/annulla"):
                         PENDING_BROADCAST.pop(chat, None)
-                        send(chat, "❌ Broadcast annullato.", welcome_keyboard("owner")); continue
+                        send(chat, "❌ Broadcast annullato.", welcome_keyboard("owner")); return
                     photo = (msg.get("photo") or [{}])[-1].get("file_id")
                     content = text or (msg.get("caption") or "").strip()
                     if not content and not photo:
-                        send(chat, "Invia un testo oppure una foto con didascalia, o /annulla."); continue
+                        send(chat, "Invia un testo oppure una foto con didascalia, o /annulla."); return
                     prev = PENDING_BROADCAST[chat]
                     PENDING_BROADCAST[chat] = {"step": "await_confirm", "text": html.escape(content), "photo": photo, "segment": prev.get("segment", "all")}
                     kb = {"inline_keyboard": [[{"text": "✅ Invia ora", "callback_data": "broadcast_confirm"}, {"text": "❌ Annulla", "callback_data": "broadcast_cancel"}], [{"text": "🕐 Tra 1 ora", "callback_data": "broadcast_sched_1h"}, {"text": "🌅 Domani 10:00", "callback_data": "broadcast_sched_tom"}]]}
@@ -589,7 +609,7 @@ def run_bot():
                         edit_msg(chat, prev["mid"], f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", kb, prev.get("photo", False))
                     else:
                         send(chat, f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", kb)
-                    continue
+                    return
                 if text.startswith("/id"):
                     send(chat, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>\nSe fai parte del team del negozio, comunica questo numero al proprietario per essere aggiunto come sotto-admin.", welcome_keyboard(admin_role(user.get("id"))))
                 elif text.startswith("/ordini"):
@@ -603,8 +623,15 @@ def run_bot():
                     send(chat, "✅ Ordine ricevuto, grazie! Ti aggiorniamo qui sullo stato.", welcome_keyboard(admin_role(user.get("id"))))
                 else:
                     send_welcome(chat, user)
+    while True:
+        try:
+            r = _http.get(f"{API}/getUpdates", params={"offset": offset, "timeout": 25, "allowed_updates": '["message","callback_query"]'}, timeout=35)
+            data = r.json()
+            for upd in data.get("result", []):
+                offset = upd["update_id"] + 1
+                _pool.submit(_dispatch, upd)
         except Exception as e:
-            print("Errore bot:", e); time.sleep(3)
+            print("Errore bot:", e); time.sleep(1)
 
 if __name__ == "__main__":
     run_bot()
