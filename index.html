@@ -16,7 +16,7 @@ header{background:rgba(10,10,14,.92);backdrop-filter:blur(10px);padding:14px 16p
 .hrow input{margin:0;flex:1}
 h1{font-size:19px;margin:0}h2{font-size:16px;margin:18px 0 8px;display:flex;align-items:center;gap:6px}.mut{color:var(--mut);font-size:13px}
 main{padding:12px 14px 90px;max-width:760px;margin:auto}
-.banner{width:100%;border-radius:16px;display:block;margin:4px 0 12px;border:1px solid var(--line)}
+.banner{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:16px;display:block;margin:4px 0 12px;border:1px solid var(--line);background:#14141c}
 input,select,textarea{width:100%;padding:11px;border:1px solid var(--line);border-radius:12px;margin:4px 0 8px;background:var(--card2);color:var(--txt);font-size:15px}
 input::placeholder,textarea::placeholder{color:#6d6d82}
 button{background:linear-gradient(135deg,#f0c35c,#d99a2b);color:#171205;border:0;border-radius:12px;padding:12px 14px;font-weight:700;cursor:pointer;font-size:14px}button:active{transform:scale(.98)}
@@ -29,7 +29,7 @@ button.sec{background:var(--card2);color:var(--txt);border:1px solid var(--line)
 nav.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:10px 0 4px}nav.tabs button{background:var(--card2);color:var(--txt);border:1px solid var(--line);width:100%}nav.tabs button.on{background:linear-gradient(135deg,#f0c35c,#d99a2b);color:#171205;border-color:var(--gold)}
 .row{display:flex;gap:8px;align-items:center;justify-content:space-between}.hidden{display:none!important}
 .bar{position:fixed;bottom:0;left:0;right:0;background:rgba(16,16,23,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:10px 14px;display:flex;gap:8px;justify-content:space-between;align-items:center}
-table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;font-size:14px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;font-size:14px}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;z-index:80;padding:18px}.mbox{background:linear-gradient(180deg,#1d1d27,#15151d);border:1px solid #3a3a4d;border-radius:18px;padding:20px;max-width:360px;width:100%;text-align:center;box-shadow:0 14px 40px rgba(0,0,0,.5)}.mbox h3{margin:0 0 8px;font-size:18px}.mbox p{color:#b9b9c9;font-size:14px;margin:0 0 16px;line-height:1.45}.mrow{display:flex;gap:10px}.mrow button{flex:1}
 .toast{background:var(--card2);border:1px solid var(--line);color:var(--txt);padding:10px;border-radius:12px;margin:8px 0}
 label{display:block;font-size:12px;color:var(--mut);margin:8px 0 2px;font-weight:600;letter-spacing:.02em}
@@ -171,6 +171,12 @@ nav.tabs button.on .ic{background:rgba(23,18,5,.16);border-color:rgba(23,18,5,.2
 .faq details{border-bottom:1px solid var(--line);padding:10px 2px}
 .faq summary{font-weight:700;cursor:pointer;list-style:none}
 .faq summary::-webkit-details-marker{display:none}
+.faq summary{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0}
+.faq summary::after{content:'▾';color:var(--gold);font-size:16px;flex:none;transition:transform .2s ease}
+.faq details[open] summary::after{transform:rotate(180deg)}
+.faq details{border-bottom:1px solid var(--line)}
+.faq details:last-child{border-bottom:0}
+.faq details p{margin:0 0 10px}
 .faq p{color:#b9b9c9;font-size:14px;margin:6px 0 2px;line-height:1.5}
 .dclose{position:absolute;top:10px;right:10px;width:36px;height:36px;border-radius:50%;padding:0;z-index:2}
 #detailBox{position:relative;text-align:left}
@@ -219,10 +225,10 @@ input[readonly]{opacity:.85;border-style:dashed}
 <div id="msg"></div>
 <section id="catalogView">
  <div id="maintBanner" class="toast hidden"></div>
- <img class="banner" src="/welcome.jpg" alt="Rainbow Service">
+ <img class="banner" src="/welcome.jpg?v=20261213b" alt="Rainbow Service">
  <div id="promoBanner"></div><div id="homeCards"></div>
  <div id="catTiles"></div>
- <div class="grid" id="grid"></div>
+ <div class="grid" id="grid"><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div></div>
  <div id="detail"></div>
 </section>
 <section id="profileView" class="hidden"><h2 class="sect" id="profileTitle">👤 Il mio profilo</h2><div id="profileBox"></div>
@@ -369,7 +375,7 @@ function renderGrid(){const q=document.getElementById('search').value.toLowerCas
  const list=products.filter(p=>sellable(p)&&(category==='Tutti'||category===t('all')||p.category===category)&&(p.name+' '+(p.description||'')+' '+(p.category||'')).toLowerCase().includes(q));
  document.getElementById('grid').innerHTML=list.map(p=>{const po=planOf(p); const price=po?po.plan.price_cents:p.price_cents; const dur=po?po.plan.days:p.duration_days;
  const isTop=(p.sales||0)>=3&&p.sales===Math.max(...products.map(x=>x.sales||0)); const isNew=(Date.now()/1000-(p.created_at||0))<7*86400;
- return `<div class="card">${p.photo_url?`<img src="${esc(p.photo_url)}" onclick="openDetail(${p.id})" style="cursor:pointer">`:`<div class="ph" onclick="openDetail(${p.id})">${catIcons[p.category]||'🛍️'}</div>`}
+ return `<div class="card">${p.photo_url?`<img loading="lazy" src="${esc(p.photo_url)}" onclick="openDetail(${p.id})" style="cursor:pointer">`:`<div class="ph" onclick="openDetail(${p.id})">${catIcons[p.category]||'🛍️'}</div>`}
  <div><b>${esc(p.name)}</b> ${isTop?`<span class="pill2">🔥 ${t('bestseller')}</span>`:''}${isNew?`<span class="pill2 ok">🆕 ${t('newprod')}</span>`:''}</div><div class="mut">${esc(p.category)}</div>
  <div class="price">${(p.credit_tiers&&p.credit_tiers.length)?(eur(promoPrice(Math.min(...p.credit_tiers.map(x=>x.unit_cents))))+'<span class="mut" style="font-size:12px">'+t('percredit')+'</span>'):(po?('<span class="mut" style="font-size:12px">'+t('fromprice')+' </span>'):''+eur(promoPrice(price)))} ${promoPct()?`<span class="old">${eur((p.credit_tiers&&p.credit_tiers.length)?Math.min(...p.credit_tiers.map(x=>x.unit_cents)):price)}</span> <span class="pill2">-${promoPct()}%</span>`:(!po&&!(p.credit_tiers&&p.credit_tiers.length)&&p.compare_at_cents?`<span class="old">${eur(p.compare_at_cents)}</span>`:'')}</div>
  <div class="mut">${esc(p.description||'')}</div>
@@ -393,7 +399,7 @@ function renderCartTotals(){const sub=cartTotal(); const vipAmt=myProfile?Math.f
  const cpAmt=appliedCoupon?appliedCoupon.discount:0; const disc=Math.max(vipAmt,cpAmt); const tot=sub-disc;
  document.getElementById('cartTotals').innerHTML=`<div class="card"><div class="row"><span>${t('subtotal')}</span><b>${eur(sub)}</b></div>${disc?`<div class="row"><span>${t('discount')} ${vipAmt>=cpAmt?('VIP '+(myProfile?myProfile.vip_level:'')):('coupon '+appliedCoupon.code)}</span><b>-${eur(disc)}</b></div>`:''}<div class="row"><span>${t('total')}</span><b style="color:var(--gold)">${eur(tot)}</b></div></div>`;
  const bal=myProfile?myProfile.customer.balance_cents:0;
- document.getElementById('payInfo').textContent=myProfile?(t('yourbalance')+': '+eur(bal)+(tot>0&&bal>=tot?t('coversall'):(bal>0&&tot>0?t('coverspart').replace('{a}',eur(bal)).replace('{b}',eur(tot-bal)):t('earnbal')))):t('openfromtg'); const _cf=document.getElementById('checkoutForm'); if(_cf)_cf.style.display=Object.keys(cart).length?'':'none';}
+ const _ob2=document.getElementById('orderBtn'); if(_ob2&&!_ob2.disabled)_ob2.textContent=t('sendorder')+(tot>0?(' · '+eur(tot)):''); document.getElementById('payInfo').textContent=myProfile?(t('yourbalance')+': '+eur(bal)+(tot>0&&bal>=tot?t('coversall'):(bal>0&&tot>0?t('coverspart').replace('{a}',eur(bal)).replace('{b}',eur(tot-bal)):t('earnbal')))):t('openfromtg'); const _cf=document.getElementById('checkoutForm'); if(_cf)_cf.style.display=Object.keys(cart).length?'':'none';}
 function navGo(v){document.querySelectorAll('#bottomNav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
  if(v==='cart'){refreshProfile().then(renderCart);} if(v==='profile'){openProfile(); return;} if(v==='support'){renderSupport();} show(v);}
 window.addEventListener('scroll',()=>{const h=document.querySelector('header'); if(!h)return; const y=window.scrollY; if(y>70)h.classList.add('compact'); else if(y<25)h.classList.remove('compact');},{passive:true});
@@ -416,7 +422,7 @@ async function renderHomeCards(){const box=document.getElementById('homeCards');
  <div class="homecard"><div class="mut">${t('viplevel')}</div><div class="big">${esc(d.vip_level)} · ${d.vip_pct}%</div><div class="mut">${next}</div></div></div>`;}
 function openDetail(id){const p=products.find(x=>x.id===id); if(!p)return; const po=planOf(p); const price=po?po.plan.price_cents:p.price_cents; const dur=po?po.plan.days:p.duration_days;
  const m=document.getElementById('detailModal'); document.getElementById('detailBox').innerHTML=`<button class="sec dclose" onclick="closeDetail()">✕</button>
- ${p.photo_url?`<img src="${esc(p.photo_url)}" style="width:100%;border-radius:12px;margin-bottom:8px">`:''}
+ ${p.photo_url?`<img loading="lazy" src="${esc(p.photo_url)}" style="width:100%;border-radius:12px;margin-bottom:8px">`:''}
  <h3 style="margin:4px 0">${esc(p.name)}</h3><div class="mut">${esc(p.category)}</div>
  <div class="price" style="font-size:22px">${po?('<span class="mut" style="font-size:12px">'+t('fromprice')+' </span>'):''}${eur(price)}</div>
  <p>${esc(p.description||'')}</p>
@@ -449,13 +455,13 @@ function renderCart(){try{localStorage.setItem('rainbow_cart',JSON.stringify(car
  return `<div class="card citem">${p.photo_url?`<img src="${esc(p.photo_url)}">`:`<div class="phm">${catIcons[p.category]||'🛍️'}</div>`}<div style="flex:1;min-width:0"><b>${esc(nm)}</b><br><span class="mut">${eur(priceOf(id,q))}${isCr?t('percredit'):''} ${isCr?('· '+q+' '+t('creditsword')):''}${_bd?` · <span style="color:#7ddfa5">+${_bd} ${t('freedays')} 🎁</span>`:''}${_bc?` · <span style="color:#7ddfa5">+${_bc} ${t('freecredits')} 🎁</span>`:''}</span></div><div class="stepper"><button class="sec" onclick="cart['${id}']--;if(cart['${id}']<${isCr?p.credit_tiers[0].min:1})delete cart['${id}'];renderCart()">−</button><b>${q}</b><button class="sec" onclick="cart['${id}']++;renderCart()">+</button></div><b>${eur(priceOf(id,q)*q)}</b></div>`;}).join('')||`<div class="card" style="text-align:center"><div style="font-size:40px">🛒</div><p>${t('cartempty')}</p><button onclick="navGo('catalog')">${t('gocatalog')}</button></div>`;
  renderCartTotals();}
 document.getElementById('cartBtn').onclick=async()=>{await refreshProfile(); renderCart(); show('cart');};
-async function sendOrder(){try{const items=Object.entries(cart).map(([id,q])=>{const parts=String(id).split(':'); return {product_id:+parts[0],qty:q,plan:parts.length>1?parseInt(parts[1]):-1};});
+async function sendOrder(){const _ob=document.getElementById('orderBtn'); if(_ob&&_ob.disabled)return; if(_ob){_ob.disabled=true; _ob.textContent='⏳ Invio…';} try{const items=Object.entries(cart).map(([id,q])=>{const parts=String(id).split(':'); return {product_id:+parts[0],qty:q,plan:parts.length>1?parseInt(parts[1]):-1};});
  if(!items.length)return toast(t('cartempty'));
  const name=document.getElementById('cName').value.trim(); if(!name)return toast(t('entername'));
  const d=await api('/api/orders',{method:'POST',body:JSON.stringify({customer_name:name,note:document.getElementById('cNote').value,seller_code:'',items,coupon_code:appliedCoupon?appliedCoupon.code:'',pay_with_balance:document.getElementById('cPay').value==='saldo'})});
  cart={}; appliedCoupon=null; renderCart(); haptic('ok'); toast(t('orderword')+' #'+d.order.id+(d.paid?t('orderpaid'):t('ordersent'))+' '+t('totalword')+' '+eur(d.order.total_cents)); show('catalog');
  if(tg&&tg.sendData)try{tg.sendData(JSON.stringify({order_id:d.order.id}));}catch(e){}
-}catch(e){toast(e.message);}}
+}catch(e){toast(e.message);}finally{if(_ob){_ob.disabled=false; renderCartTotals();}}}
 document.getElementById('orderBtn').onclick=sendOrder;
 document.getElementById('adminBtn').onclick=async()=>{const b=document.getElementById('adminBtn'); b.disabled=true; b.textContent='Caricamento…';
  try{await load(); if(me){renderAdmin(); show('admin');} else show('login');}
