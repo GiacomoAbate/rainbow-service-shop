@@ -5,6 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+SHOP_URL = (PUBLIC_URL + "/?v=20261213d") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -75,11 +76,11 @@ def vip_of(cust):
     try:
         c = db()
         st = settings()
-        spent = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione')", (cust["id"],)).fetchone()["s"]
+        spent = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (cust["id"],)).fetchone()["s"]
         c.close()
         if cust["vip_override"]: return cust["vip_override"], spent
-        if spent >= int(st.get("vip_gold_cents", 30000)): return "Gold", spent
-        if spent >= int(st.get("vip_silver_cents", 15000)): return "Silver", spent
+        if spent >= int(st.get("vip_gold_cents", 15000)): return "Gold", spent
+        if spent >= int(st.get("vip_silver_cents", 5000)): return "Silver", spent
         return "Bronze", spent
     except Exception:
         return "Bronze", 0
@@ -225,12 +226,12 @@ def stats_alert_text():
     try:
         c = db()
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
-        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(total_cents),0) s FROM orders").fetchone()
-        nu = c.execute("SELECT COUNT(*) n FROM orders WHERE status='Nuovo'").fetchone()["n"]
+        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
+        nu = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
         cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')").fetchone()["n"]
         ut = c.execute("SELECT COUNT(*) n FROM customers").fetchone()["n"]
         c.close()
-        return f"📊 STATISTICHE\n\n👥 Clienti: {cu}\n📦 Ordini totali: {o['n']}\n🆕 Nuovi da gestire: {nu}\n💶 Valore ordini: {eur(o['s'])}\n🛍️ Prodotti attivi: {p}"
+        return f"📊 STATISTICHE\n\n👥 Clienti: {cu}\n📦 Ordini totali: {o['n']}\n🆕 Nuovi da gestire: {nu}\n💶 Incassi confermati: {eur(o['s'])}\n🛍️ Prodotti attivi: {p}"
     except Exception:
         return "Statistiche non disponibili."
 
@@ -323,7 +324,7 @@ def welcome_keyboard(role, perms=None, lang="it", shop_url=None):
     en = lang == "en"
     rows = []
     if PUBLIC_URL:
-        rows.append([{"text": "🛍️ OPEN THE SHOP" if en else "🛍️ APRI IL NEGOZIO", "web_app": {"url": shop_url or PUBLIC_URL}}])
+        rows.append([{"text": "🛍️ OPEN THE SHOP" if en else "🛍️ APRI IL NEGOZIO", "web_app": {"url": shop_url or SHOP_URL}}])
     rows.append([{"text": "📦 My Orders" if en else "📦 I Miei Ordini", "callback_data": "orders"},
                  {"text": "📺 My Services" if en else "📺 I Miei Servizi", "callback_data": "services"}])
     rows.append([{"text": "👤 Profile" if en else "👤 Profilo", "callback_data": "profile"},
@@ -420,13 +421,14 @@ def stats_text():
     try:
         c = db()
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
-        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(total_cents),0) s FROM orders").fetchone()
-        cu = c.execute("SELECT COUNT(*) n FROM customers").fetchone()["n"]
+        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
+        ut = c.execute("SELECT COUNT(*) n FROM customers").fetchone()["n"]
+        cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')").fetchone()["n"]
         c.close()
         return ("📊 <b>Statistiche negozio</b>\n\n"
                 f"🛍️ Prodotti attivi: {p}\n"
                 f"📦 Ordini totali: {o['n']}\n"
-                f"💶 Valore ordini: {eur(o['s'])}\n"
+                f"💶 Incassi (ordini confermati): {eur(o['s'])}\n"
                 f"🙋 Utenti: {ut}\n🛍️ Clienti: {cu}")
     except Exception:
         return "Statistiche non disponibili in questo momento."
@@ -635,8 +637,8 @@ def run_bot():
         try:
             cur = api_call("getChatMenuButton", {})
             btn = (cur.get("result") or {})
-            want = {"type": "web_app", "text": "Negozio", "web_app": {"url": PUBLIC_URL}}
-            if btn.get("type") != "web_app" or btn.get("text") != "Negozio" or (btn.get("web_app") or {}).get("url") != PUBLIC_URL:
+            want = {"type": "web_app", "text": "Negozio", "web_app": {"url": SHOP_URL}}
+            if btn.get("type") != "web_app" or btn.get("text") != "Negozio" or (btn.get("web_app") or {}).get("url") != SHOP_URL:
                 r2 = api_call("setChatMenuButton", {"menu_button": want})
                 print("Menu button impostato:", r2.get("ok"))
             else:
@@ -741,7 +743,7 @@ def run_bot():
                     send(chat, balance_text(user), welcome_keyboard(admin_role(user.get("id")), None, lang_of(user)))
                 elif text.startswith("/start") or text.startswith("/negozio") or text.startswith("/menu"):
                     if PUBLIC_URL:
-                        try: api_call("setChatMenuButton", {"chat_id": chat, "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": PUBLIC_URL}}})
+                        try: api_call("setChatMenuButton", {"chat_id": chat, "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": SHOP_URL}}})
                         except Exception: pass
                     send_welcome(chat, user)
                 elif msg.get("web_app_data"):
