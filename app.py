@@ -89,6 +89,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS coupon_uses(id INTEGER PRIMARY KEY, coupon_id INTEGER NOT NULL, customer_id INTEGER, order_id INTEGER, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS admin_logs(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT DEFAULT '', created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS backups(id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, size_bytes INTEGER NOT NULL, payload TEXT NOT NULL);
     """)
     pmig = c.execute("SELECT value FROM settings WHERE key='payment_text_v2'").fetchone()
     if not pmig:
@@ -333,6 +334,68 @@ def expiry_job():
 @app.on_event("startup")
 def _start_expiry_job():
     threading.Thread(target=expiry_job, daemon=True).start()
+
+# ---------- Backup automatico ----------
+BACKUP_TABLES = ("settings", "categories", "products", "admins", "customers", "orders",
+                 "order_items", "subscriptions", "balance_movements", "coupons",
+                 "coupon_uses", "referrals", "bot_users")
+BACKUP_KEEP = 14          # backup giornalieri conservati nel database
+BACKUP_SEND_EVERY = 7 * 86400  # invio del file al proprietario su Telegram
+
+def build_backup(c):
+    out = {"_meta": {"app": "Rainbow Service Shop", "kind": "full-backup",
+                     "exported_at": int(time.time()),
+                     "note": "Contiene dati sensibili (credenziali clienti, hash PIN): conservarlo in privato."}}
+    for t in BACKUP_TABLES:
+        out[t] = [dict(r) for r in c.execute(f"SELECT * FROM {t}")]
+    out["admin_logs"] = [dict(r) for r in c.execute("SELECT * FROM admin_logs ORDER BY id DESC LIMIT 1000")]
+    return out
+
+def send_backup_document(c, payload_text):
+    if not BOT_TOKEN: return False
+    owner = c.execute("SELECT telegram_id FROM admins WHERE role='owner'").fetchone()
+    chat_id = (owner["telegram_id"] if owner else "") or OWNER_CHAT_ID or OWNER_TELEGRAM_ID
+    if not chat_id: return False
+    try:
+        import httpx
+        stamp = time.strftime("%Y-%m-%d", time.localtime())
+        r = httpx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument",
+                       data={"chat_id": chat_id,
+                             "caption": "🗄 <b>Backup automatico del negozio</b>\nFile completo dei dati (prodotti, clienti, ordini, servizi, saldi, impostazioni). Contiene dati sensibili: conservalo in privato e non inoltrarlo.",
+                             "parse_mode": "HTML"},
+                       files={"document": (f"backup-negozio-{stamp}.json", payload_text.encode(), "application/json")},
+                       timeout=30)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+def make_backup(c):
+    payload = json.dumps(build_backup(c), ensure_ascii=False)
+    cur = c.execute("INSERT INTO backups(created_at,size_bytes,payload) VALUES(?,?,?)",
+                    (int(time.time()), len(payload.encode()), payload))
+    c.execute("DELETE FROM backups WHERE id NOT IN (SELECT id FROM backups ORDER BY id DESC LIMIT ?)", (BACKUP_KEEP,))
+    c.commit()
+    st = get_settings(c)
+    if int(time.time()) - int(st.get("last_backup_sent_at") or 0) >= BACKUP_SEND_EVERY:
+        if send_backup_document(c, payload):
+            set_setting(c, "last_backup_sent_at", str(int(time.time()))); c.commit()
+    return cur.lastrowid
+
+def backup_job():
+    while True:
+        try:
+            c = db()
+            row = c.execute("SELECT MAX(created_at) m FROM backups").fetchone()
+            if not row or not row["m"] or int(time.time()) - int(row["m"]) >= 86400:
+                make_backup(c)
+            c.close()
+        except Exception:
+            pass
+        time.sleep(3600)
+
+@app.on_event("startup")
+def _start_backup_job():
+    threading.Thread(target=backup_job, daemon=True).start()
 
 # ---------- Schemas ----------
 class SetupOwner(BaseModel):
@@ -1087,9 +1150,25 @@ def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Opti
 @app.get("/api/export.json")
 def export_json(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); out = build_backup(c); c.close(); return out
+
+@app.get("/api/backups")
+def list_backups(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db()
-    out = {}
-    for t in ("products", "customers", "orders", "order_items", "subscriptions", "balance_movements", "coupons", "referrals"):
-        out[t] = [dict(r) for r in c.execute(f"SELECT * FROM {t}")]
-    out["exported_at"] = int(time.time())
-    c.close(); return out
+    rows = c.execute("SELECT id,created_at,size_bytes FROM backups ORDER BY id DESC").fetchall()
+    c.close(); return {"backups": [dict(r) for r in rows]}
+
+@app.post("/api/backups")
+def create_backup(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); bid = make_backup(c)
+    log_admin(c, admin["username"], "backup_create", str(bid)); c.commit(); c.close()
+    return {"ok": True, "backup_id": bid}
+
+@app.get("/api/backups/{bid}")
+def download_backup(bid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); r = c.execute("SELECT payload FROM backups WHERE id=?", (bid,)).fetchone(); c.close()
+    if not r: raise HTTPException(404, "Backup non trovato")
+    return JSONResponse(content=json.loads(r["payload"]))
