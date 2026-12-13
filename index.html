@@ -342,7 +342,15 @@ async function renderDashboard(){const d=await api('/api/dashboard');
  '<h2>Prodotti più venduti</h2>'+(d.top_products.map(p=>`<div class="card row"><span>${esc(p.name)}</span><b>${p.q} venduti · ${eur(p.s)}</b></div>`).join('')||'<p class="mut">Nessuna vendita</p>')+
  '<h2>Suggerimenti</h2>'+(d.expiring.length?d.expiring.map(x=>`<div class="card">⏳ <b>${esc(x.cname)}</b> — ${esc(x.product_name)} scade il ${new Date(x.expires_at*1000).toLocaleDateString('it-IT')}</div>`).join(''):'')+
  (d.inactive.length?`<div class="card">😴 Clienti inattivi da ricontattare: ${d.inactive.map(x=>esc(x.name)).join(', ')}</div>`:'')+
- '<h2>Backup</h2><button onclick="exportBackup()">Scarica backup JSON</button>';}
+ '<h2>Backup</h2><div id="backupBox"><button onclick="exportBackup()">Scarica backup JSON</button></div>'; loadBackups();}
+async function loadBackups(){try{const d=await api('/api/backups'); const el=document.getElementById('backupBox'); if(!el)return;
+ const last=d.backups[0];
+ el.innerHTML='<p class="mut">Backup automatico giornaliero attivo (ultimi 14 conservati nel database; ogni settimana il file ti arriva anche qui su Telegram dal bot).'+(last?' Ultimo: <b>'+new Date(last.created_at*1000).toLocaleString('it-IT')+'</b> ('+Math.max(1,Math.round(last.size_bytes/1024))+' KB).':' Nessun backup ancora.')+' Il file contiene dati sensibili: conservalo in privato. Per un ripristino, chiedi a Muse: lo facciamo insieme in sicurezza.</p>'
+ +'<button onclick="exportBackup()">Scarica backup JSON</button> <button class="sec" onclick="createBackupNow()">Crea backup ora</button>'
+ +(d.backups.length?'<div style="margin-top:8px">'+d.backups.map(b=>'<div class="card row"><span>'+new Date(b.created_at*1000).toLocaleString('it-IT')+' · '+Math.max(1,Math.round(b.size_bytes/1024))+' KB</span><button class="sec" onclick="downloadBackup('+b.id+')">Scarica</button></div>').join('')+'</div>':'');}catch(e){}}
+async function createBackupNow(){try{await api('/api/backups',{method:'POST'}); toast('Backup creato'); loadBackups();}catch(e){toast(e.message);}}
+async function downloadBackup(id){try{const d=await api('/api/backups/'+id); const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
+ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='backup-negozio-'+id+'.json'; a.click(); toast('Backup scaricato');}catch(e){toast(e.message);}}
 async function exportBackup(){try{const d=await api('/api/export.json'); const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='backup-negozio.json'; a.click(); toast('Backup scaricato');}catch(e){toast(e.message);}}
 async function renderServices(){const d=await api('/api/subscriptions'); const now=Math.floor(Date.now()/1000);
