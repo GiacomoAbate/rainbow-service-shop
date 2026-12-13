@@ -32,8 +32,23 @@ def record_user(user, start_payload=""):
     try:
         c = db()
         c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
+        c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
         tid = str(user.get("id"))
-        existing = c.execute("SELECT referral_code FROM bot_users WHERE telegram_id=?", (tid,)).fetchone()
+        existing = c.execute("SELECT referral_code, username, first_name FROM bot_users WHERE telegram_id=?", (tid,)).fetchone()
+        if existing:
+            _now = int(time.time())
+            _full = " ".join(x for x in [(user.get("first_name") or "").strip(), (user.get("last_name") or "").strip()] if x)
+            if user.get("username") and existing["username"] and existing["username"] != user.get("username"):
+                c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (tid, "username", existing["username"], user.get("username"), _now))
+            if _full and existing["first_name"] and existing["first_name"] != _full:
+                c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (tid, "name", existing["first_name"], _full, _now))
+            try:
+                _cu = c.execute("SELECT id, name FROM customers WHERE telegram_id=?", (tid,)).fetchone()
+                if _cu and _full and _cu["name"] and _cu["name"] != _full:
+                    c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (tid, "name", _cu["name"], _full, _now))
+                    c.execute("UPDATE customers SET name=? WHERE id=?", (_full, _cu["id"]))
+            except Exception:
+                pass
         is_new = existing is None
         code = (existing["referral_code"] if existing else None) or ("r" + format(int(tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(tid) % 1296, "x").rjust(2, "0"))
         c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name, last_seen=excluded.last_seen",
