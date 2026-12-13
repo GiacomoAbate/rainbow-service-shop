@@ -309,6 +309,10 @@ def settings_keyboard(role, perms=None):
 
 def welcome_caption(user):
     bal = eur((customer_of(user.get('id')) or {'balance_cents':0})['balance_cents'])
+    _st = settings()
+    maint = ""
+    if _st.get("maintenance") == "1":
+        maint = ("\n\n🛠 <b>Shop under maintenance</b>\n" + html.escape(_st.get("maintenance_msg") or "")) if lang_of(user) == "en" else ("\n\n🛠 <b>Negozio in manutenzione</b>\n" + html.escape(_st.get("maintenance_msg") or ""))
     if lang_of(user) == "en":
         return (
             "🌐 <b>RAINBOW SERVICE</b> 🌈\n"
@@ -319,7 +323,7 @@ def welcome_caption(user):
             "🛒 Order in a few taps, right from Telegram.\n"
             f"👑 <b>Your balance: {bal}</b>\n\n"
             "━━━━━━━━━━━━━━━\n\n"
-            "👇 <b>Choose an option:</b>"
+            "👇 <b>Choose an option:</b>" + maint
         )
     return (
         "🌐 <b>RAINBOW SERVICE</b> 🌈\n"
@@ -330,7 +334,7 @@ def welcome_caption(user):
         "🛒 Ordina in pochi tocchi, direttamente da Telegram.\n"
         f"👑 <b>Il tuo saldo: {bal}</b>\n\n"
         "━━━━━━━━━━━━━━━\n\n"
-        "👇 <b>Seleziona un'opzione:</b>"
+        "👇 <b>Seleziona un'opzione:</b>" + maint
     )
 
 def send_welcome(chat_id, user):
@@ -463,7 +467,14 @@ def handle_callback(cq):
     elif data == "balance":
         edit_msg(chat, mid, balance_text(user), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
     elif data == "services":
-        edit_msg(chat, mid, services_text(user), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
+        _en = lang_of(user) == "en"; _rows = []
+        try:
+            _cust = customer_of(user.get("id"))
+            if _cust and PUBLIC_URL:
+                _c = db(); _subs = _c.execute("SELECT product_id, product_name FROM subscriptions WHERE customer_id=? AND status='active' AND product_id IS NOT NULL ORDER BY expires_at LIMIT 5", (_cust["id"],)).fetchall(); _c.close()
+                _rows = [[{"text": ("🔁 Renew " if _en else "🔁 Rinnova ") + r["product_name"][:24], "web_app": {"url": PUBLIC_URL + "/?add=" + str(r["product_id"])}}] for r in _subs]
+        except Exception: pass
+        edit_msg(chat, mid, services_text(user), with_back({"inline_keyboard": _rows}, "welcome", lang_of(user)), has_photo)
     elif data == "referral":
         from urllib.parse import quote as _q
         _code = ""

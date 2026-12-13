@@ -425,13 +425,13 @@ def expiry_job():
                     exp = int(sub["expires_at"]); tid = sub["telegram_id"]
                     if exp < now:
                         c.execute("UPDATE subscriptions SET status='expired', notified_expired=1 WHERE id=?", (sub["id"],))
-                        if tid: notify_telegram(tid, f"⏰ <b>Service expired</b>\n\n<b>{esc_html(sub['product_name'])}</b> expired on {fmt_date(exp)}.\nRenew in the shop to reactivate it right away." if (sub["clang"] or "it") == "en" else f"⏰ <b>Servizio scaduto</b>\n\n<b>{esc_html(sub['product_name'])}</b> è scaduto il {fmt_date(exp)}.\nRinnova dal negozio per riattivarlo subito.")
+                        if tid: notify_telegram(tid, f"⏰ <b>Service expired</b>\n\n<b>{esc_html(sub['product_name'])}</b> expired on {fmt_date(exp)}.\nRenew in the shop to reactivate it right away." if (sub["clang"] or "it") == "en" else f"⏰ <b>Servizio scaduto</b>\n\n<b>{esc_html(sub['product_name'])}</b> è scaduto il {fmt_date(exp)}.\nRinnova dal negozio per riattivarlo subito.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"])}}]]} if PUBLIC_URL and sub["product_id"] else None)
                     elif exp - now <= 86400 and not sub["notified_0d"]:
                         c.execute("UPDATE subscriptions SET notified_0d=1 WHERE id=?", (sub["id"],))
-                        if tid: notify_telegram(tid, f"⏰ <b>Expires today</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires today ({fmt_date(exp)}). Renew now: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏰ <b>Scadenza oggi</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade oggi ({fmt_date(exp)}). Rinnova ora: i giorni residui vengono conservati.")
+                        if tid: notify_telegram(tid, f"⏰ <b>Expires today</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires today ({fmt_date(exp)}). Renew now: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏰ <b>Scadenza oggi</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade oggi ({fmt_date(exp)}). Rinnova ora: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"])}}]]} if PUBLIC_URL and sub["product_id"] else None)
                     elif exp - now <= 3 * 86400 and not sub["notified_3d"]:
                         c.execute("UPDATE subscriptions SET notified_3d=1 WHERE id=?", (sub["id"],))
-                        if tid: notify_telegram(tid, f"⏳ <b>Expiring soon</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires on {fmt_date(exp)} (in {max(1,(exp-now)//86400)} days). Renew early: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏳ <b>Scadenza vicina</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade il {fmt_date(exp)} (tra {max(1,(exp-now)//86400)} giorni). Rinnova in anticipo: i giorni residui vengono conservati.")
+                        if tid: notify_telegram(tid, f"⏳ <b>Expiring soon</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires on {fmt_date(exp)} (in {max(1,(exp-now)//86400)} days). Renew early: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏳ <b>Scadenza vicina</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade il {fmt_date(exp)} (tra {max(1,(exp-now)//86400)} giorni). Rinnova in anticipo: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"])}}]]} if PUBLIC_URL and sub["product_id"] else None)
                 c.commit()
             # Riepilogo giornaliero al proprietario (una volta al giorno, dal mattino)
             try:
@@ -1107,7 +1107,7 @@ def profile(x_telegram_init_data: Optional[str] = Header(None)):
     return {"customer": dict(cust), "vip_level": lvl, "vip_pct": pct, "spent_cents": spent,
             "suggestions": suggestions[:4], "recommended": recommended,
             "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400)} for r in subs],
-            "orders": [dict(r) for r in orders], "movements": [dict(r) for r in moves],
+            "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT name, qty, price_cents FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
             "referral_code": ref_code, "referrals_total": ref_stats["total"], "referrals_valid": ref_stats["valid"],
             "bonus_daily_enabled": st.get("bonus_daily_enabled") == "1", "bonus_daily_cents": int(st.get("bonus_daily_cents", 10)),
             "vip_silver_cents": int(st.get("vip_silver_cents", 15000)), "vip_gold_cents": int(st.get("vip_gold_cents", 30000))}
@@ -1336,6 +1336,7 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
         "orders_pending": one("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')"),
         "orders_completed": one("SELECT COUNT(*) n FROM orders WHERE status='Completato'"),
         "revenue_day": rev(now - day), "revenue_week": rev(now - 7 * day), "revenue_month": rev(now - 30 * day),
+        "revenue_7d": [{"day": time.strftime("%d/%m", time.localtime(now - (6 - i) * day)), "cents": c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE created_at>=? AND created_at<? AND status IN ('Completato','Confermato','In lavorazione')", (now - (6 - i) * day - (now % day), now - (5 - i) * day - (now % day) if i < 6 else now + 1)).fetchone()["s"]} for i in range(7)],
         "balances_total": c.execute("SELECT COALESCE(SUM(balance_cents),0) s FROM customers").fetchone()["s"],
         "products_active": one("SELECT COUNT(*) n FROM products WHERE visible=1"),
         "products_out": one("SELECT COUNT(*) n FROM products WHERE visible=1 AND stock=0"),
