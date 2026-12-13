@@ -39,21 +39,28 @@ details summary{cursor:pointer;padding:6px 0}
 <div><div class="greet-name" id="greetName">Ciao!</div><div class="greet-sub"><span id="shopName">Rainbow Service Shop</span></div></div>
 <button class="pill" id="cartPill" onclick="show('cart')">🛒 <span id="cartPillTotal">€0,00</span></button></div>
 <div class="mut" id="shopNote" style="margin-top:8px"></div>
-<div class="hrow"><input id="search" placeholder="Cerca un prodotto…"><button class="sec" id="adminBtn">Admin</button></div>
+<div class="hrow"><input id="search" placeholder="Cerca un prodotto…"><button class="sec" onclick="openProfile()">👤 Profilo</button><button class="sec" id="adminBtn">Admin</button></div>
 </header>
 <main>
 <div id="msg"></div>
 <section id="catalogView">
+ <div id="maintBanner" class="toast hidden"></div>
  <img class="banner" src="/welcome.jpg" alt="Rainbow Service">
  <div class="chips" id="cats"></div>
  <div class="grid" id="grid"></div>
  <div id="detail"></div>
 </section>
+<section id="profileView" class="hidden"><h2>Il mio profilo</h2><div id="profileBox"></div>
+ <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al negozio</button></section>
 <section id="cartView" class="hidden"><h2>Carrello</h2><div id="cartList"></div>
  <h2>Dati per l'ordine</h2>
  <label>Nome</label><input id="cName">
  <label>Venditore (facoltativo)</label><select id="cSeller"><option value="">Nessuno / diretto</option></select>
  <label>Nota</label><textarea id="cNote"></textarea>
+ <label>Coupon (facoltativo)</label><div class="row"><input id="cCoupon" placeholder="Codice coupon"><button class="sec" onclick="applyCoupon()">Applica</button></div>
+ <div id="cartTotals"></div>
+ <label>Pagamento</label><select id="cPay"><option value="manuale">Paga tramite assistenza (ti scriviamo noi)</option><option value="saldo">Paga con il saldo</option></select>
+ <div class="mut" id="payInfo"></div>
  <button id="orderBtn" style="width:100%">Invia ordine</button>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al catalogo</button>
 </section>
@@ -77,8 +84,9 @@ details summary{cursor:pointer;padding:6px 0}
 <section id="adminView" class="hidden">
  <div class="row"><h2 id="adminTitle">Admin</h2><span><button class="sec" onclick="show('catalog')">👁 Visione cliente</button> <button class="sec" id="logoutBtn">Esci</button></span></div>
  <nav class="tabs" id="adminTabs"></nav>
- <div id="tab-products"></div><div id="tab-orders" class="hidden"></div>
- <div id="tab-customers" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-settings" class="hidden"></div>
+ <div id="tab-dashboard" class="hidden"></div><div id="tab-products" class="hidden"></div><div id="tab-orders" class="hidden"></div>
+ <div id="tab-services" class="hidden"></div><div id="tab-customers" class="hidden"></div><div id="tab-coupons" class="hidden"></div>
+ <div id="tab-bonus" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-logs" class="hidden"></div><div id="tab-settings" class="hidden"></div>
 </section>
 </main>
 <div class="bar"><span id="cartInfo">Carrello vuoto</span><button id="cartBtn">Carrello</button></div>
@@ -92,8 +100,8 @@ const esc = s => String(s??'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','
 function headers(){const h={'Content-Type':'application/json'}; if(token)h['Authorization']='Bearer '+token; if(tg&&tg.initData)h['X-Telegram-Init-Data']=tg.initData; return h;}
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}}); const d=await r.json().catch(()=>({})); if(!r.ok)throw new Error(d.detail||('Errore '+r.status)); return d;}
 function toast(t){document.getElementById('msg').innerHTML='<div class="toast">'+esc(t)+'</div>'; setTimeout(()=>document.getElementById('msg').innerHTML='',3500);}
-function show(v){['catalogView','cartView','loginView','adminView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
- document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView'}[v]).classList.remove('hidden');
+function show(v){['catalogView','cartView','loginView','adminView','profileView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
+ document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView',profile:'profileView'}[v]).classList.remove('hidden');
  if(tg){ if(v==='cart'){tg.MainButton.setText('Invia ordine'); tg.MainButton.show(); tg.MainButton.onClick(sendOrder);} else tg.MainButton.hide();
   if(v!=='catalog'){tg.BackButton.show(); tg.BackButton.onClick(()=>show('catalog'));} else tg.BackButton.hide(); }}
 function renderGreeting(){const u=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user)||null;
@@ -103,6 +111,7 @@ function renderGreeting(){const u=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user
 async function load(){renderGreeting();
  const s=await api('/api/settings'); document.getElementById('shopName').textContent=s.shop_name||'Negozio';
  document.getElementById('shopNote').textContent=s.delivery_note||'';
+ const mb=document.getElementById('maintBanner'); if(mb){mb.classList.toggle('hidden', s.maintenance!=='1'); mb.textContent='🛠 '+(s.maintenance_msg||'Negozio in manutenzione');}
  const m=await api('/api/me'); me=m.admin;
  document.getElementById('setupBox').classList.toggle('hidden', !!m.has_owner);
  document.getElementById('loginBox').classList.toggle('hidden', !m.has_owner);
@@ -124,22 +133,32 @@ function renderGrid(){const q=document.getElementById('search').value.toLowerCas
  document.getElementById('grid').innerHTML=list.map(p=>`<div class="card">${p.photo_url?`<img src="${esc(p.photo_url)}">`:''}
  <div><b>${esc(p.name)}</b></div><div class="mut">${esc(p.category)}</div>
  <div class="price">${eur(p.price_cents)} ${p.compare_at_cents?`<span class="old">${eur(p.compare_at_cents)}</span>`:''}</div>
- <div class="mut">${esc(p.description||'')}</div><div class="mut">Magazzino: ${p.stock}</div>
- <button onclick="add(${p.id})" style="width:100%;margin-top:6px">Aggiungi</button></div>`).join('')||'<p class="mut">Nessun prodotto. Il proprietario può aggiungerli da Admin.</p>';}
+ <div class="mut">${esc(p.description||'')}</div><div class="mut">${p.duration_days?('⏱ Durata: '+p.duration_days+' giorni · '):''}${p.stock<0?'✅ Disponibile':(p.stock===0?'❌ Esaurito':(p.stock<=3?('⚠️ Ultimi '+p.stock+' posti'):('✅ Disponibile ('+p.stock+')')))}</div>
+ <button onclick="add(${p.id})" style="width:100%;margin-top:6px" ${p.stock===0?'disabled':''}>${p.stock===0?'Esaurito':'Aggiungi'}</button></div>`).join('')||'<p class="mut">Nessun prodotto. Il proprietario può aggiungerli da Admin.</p>';}
 document.getElementById('search').oninput=renderGrid;
 function add(id){cart[id]=(cart[id]||0)+1; renderCart();}
 function cartTotal(){return Object.entries(cart).reduce((s,[id,q])=>{const p=products.find(x=>x.id==id); return s+(p?p.price_cents*q:0);},0);}
+let appliedCoupon=null, myProfile=null;
+async function refreshProfile(){try{myProfile=await api('/api/profile');}catch(e){myProfile=null;} return myProfile;}
+async function applyCoupon(){const code=document.getElementById('cCoupon').value.trim(); if(!code)return;
+ try{const d=await api('/api/coupons/validate',{method:'POST',body:JSON.stringify({code,subtotal_cents:cartTotal()})});
+ appliedCoupon={code:d.code,discount:d.discount_cents}; toast('Coupon applicato: -'+eur(d.discount_cents)); renderCart();}catch(e){appliedCoupon=null; toast(e.message); renderCart();}}
+function renderCartTotals(){const sub=cartTotal(); const vipAmt=myProfile?Math.floor(sub*(myProfile.vip_pct||0)/100):0;
+ const cpAmt=appliedCoupon?appliedCoupon.discount:0; const disc=Math.max(vipAmt,cpAmt); const tot=sub-disc;
+ document.getElementById('cartTotals').innerHTML=`<div class="card"><div class="row"><span>Subtotale</span><b>${eur(sub)}</b></div>${disc?`<div class="row"><span>Sconto ${vipAmt>=cpAmt?('VIP '+(myProfile?myProfile.vip_level:'')):('coupon '+appliedCoupon.code)}</span><b>-${eur(disc)}</b></div>`:''}<div class="row"><span>Totale</span><b style="color:var(--gold)">${eur(tot)}</b></div></div>`;
+ document.getElementById('payInfo').textContent=myProfile?('Il tuo saldo: '+eur(myProfile.customer.balance_cents)+(myProfile.customer.balance_cents>=tot?' · sufficiente per pagare con saldo':' · insufficiente per questo ordine')):'Apri il negozio da Telegram per usare il saldo.';}
 function renderCart(){const n=Object.values(cart).reduce((a,b)=>a+b,0);
  document.getElementById('cartInfo').textContent=n?`${n} articoli · ${eur(cartTotal())}`:'Carrello vuoto';
  document.getElementById('cartPillTotal').textContent=eur(cartTotal());
  document.getElementById('cartList').innerHTML=Object.entries(cart).map(([id,q])=>{const p=products.find(x=>x.id==id); if(!p)return'';
- return `<div class="card row"><span>${esc(p.name)} × ${q}</span><span><button class="sec" onclick="cart[${id}]--;if(cart[${id}]<1)delete cart[${id}];renderCart()">−</button> <b>${eur(p.price_cents*q)}</b></span></div>`;}).join('')||'<p class="mut">Carrello vuoto</p>';}
-document.getElementById('cartBtn').onclick=()=>{renderCart(); show('cart');};
+ return `<div class="card row"><span>${esc(p.name)} × ${q}</span><span><button class="sec" onclick="cart[${id}]--;if(cart[${id}]<1)delete cart[${id}];renderCart()">−</button> <b>${eur(p.price_cents*q)}</b></span></div>`;}).join('')||'<p class="mut">Carrello vuoto</p>';
+ renderCartTotals();}
+document.getElementById('cartBtn').onclick=async()=>{await refreshProfile(); renderCart(); show('cart');};
 async function sendOrder(){try{const items=Object.entries(cart).map(([id,q])=>({product_id:+id,qty:q}));
  if(!items.length)return toast('Carrello vuoto');
  const name=document.getElementById('cName').value.trim(); if(!name)return toast('Inserisci il nome');
- const d=await api('/api/orders',{method:'POST',body:JSON.stringify({customer_name:name,note:document.getElementById('cNote').value,seller_code:document.getElementById('cSeller').value,items})});
- cart={}; renderCart(); toast('Ordine #'+d.order.id+' inviato! Totale '+eur(d.order.total_cents)); show('catalog');
+ const d=await api('/api/orders',{method:'POST',body:JSON.stringify({customer_name:name,note:document.getElementById('cNote').value,seller_code:document.getElementById('cSeller').value,items,coupon_code:appliedCoupon?appliedCoupon.code:'',pay_with_balance:document.getElementById('cPay').value==='saldo'})});
+ cart={}; appliedCoupon=null; renderCart(); toast('Ordine #'+d.order.id+(d.paid?' pagato con saldo!':' inviato!')+' Totale '+eur(d.order.total_cents)); show('catalog');
  if(tg&&tg.sendData)try{tg.sendData(JSON.stringify({order_id:d.order.id}));}catch(e){}
 }catch(e){toast(e.message);}}
 document.getElementById('orderBtn').onclick=sendOrder;
@@ -154,30 +173,39 @@ document.getElementById('bindBtn').onclick=async()=>{try{const d=await api('/api
 document.getElementById('loginBtn').onclick=async()=>{try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({username:document.getElementById('lUser').value,pin:document.getElementById('lPin').value})});
  token=d.token; localStorage.setItem('shop_token',token); await load(); renderAdmin(); show('admin');}catch(e){toast(e.message);}};
 document.getElementById('logoutBtn').onclick=()=>{token=''; localStorage.removeItem('shop_token'); me=null; show('catalog');};
-function tab(name){['products','orders','customers','team','settings'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
+function tab(name){['dashboard','products','orders','services','customers','coupons','bonus','team','logs','settings'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
  document.getElementById('tab-'+name).classList.remove('hidden');
  document.querySelectorAll('#adminTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===name));
- if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='customers')renderCustomers(); if(name==='team')renderTeam(); if(name==='settings')renderSettings();}
+ if(name==='dashboard')renderDashboard(); if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='services')renderServices(); if(name==='customers')renderCustomers(); if(name==='coupons')renderCoupons(); if(name==='bonus')renderBonus(); if(name==='team')renderTeam(); if(name==='logs')renderLogs(); if(name==='settings')renderSettings();}
 function renderAdmin(startTab){const owner=me.role==='owner';
  document.getElementById('adminTitle').textContent=owner?'Admin proprietario':'I miei clienti';
- const tabs=owner?[['products','Prodotti'],['orders','Ordini'],['customers','Clienti'],['team','Team'],['settings','Negozio']]:[['orders','I miei ordini'],['customers','I miei clienti']];
+ const tabs=owner?[['dashboard','Dashboard'],['products','Prodotti'],['orders','Ordini'],['services','Servizi'],['customers','Clienti'],['coupons','Coupon'],['bonus','Bonus'],['team','Team'],['logs','Log'],['settings','Negozio']]:[['orders','I miei ordini'],['services','I miei servizi'],['customers','I miei clienti']];
  document.getElementById('adminTabs').innerHTML=tabs.map(([t,l])=>`<button data-t="${t}" onclick="tab('${t}')">${l}</button>`).join('');
  tab(tabs.some(([t])=>t===startTab)?startTab:tabs[0][0]);}
-async function renderProducts(){const d=await api('/api/products'); products=d.products;
+async function renderProducts(){const d=await api('/api/products'); products=d.products; setTimeout(loadCategories,0);
  document.getElementById('tab-products').innerHTML=`<h2>Aggiungi prodotto</h2>
  <label>Nome</label><input id="pName"><label>Prezzo €</label><input id="pPrice" type="number" step="0.01">
  <label>Prezzo barrato € (facoltativo)</label><input id="pOld" type="number" step="0.01">
- <label>Descrizione</label><textarea id="pDesc"></textarea><label>Categoria</label><input id="pCat" value="Generale">
- <label>Magazzino</label><input id="pStock" type="number" value="0"><label>Foto (URL)</label><input id="pPhoto">
+ <label>Descrizione</label><textarea id="pDesc"></textarea><label>Categoria</label><input id="pCat" value="Generale" list="catList"><datalist id="catList"></datalist>
+ <label>Durata abbonamento (giorni, 0 = acquisto singolo)</label><input id="pDur" type="number" value="30">
+ <label><input type="checkbox" id="pUnlimited" checked style="width:auto"> Disponibilità illimitata</label>
+ <label>Magazzino (se limitata)</label><input id="pStock" type="number" value="10"><label>Foto (URL)</label><input id="pPhoto">
  <label><input type="checkbox" id="pVis" checked style="width:auto"> Visibile</label><br>
- <button onclick="saveProduct()">Salva prodotto</button><h2>Prodotti</h2>`+
- d.products.map(p=>`<div class="card row"><span><b>${esc(p.name)}</b> · ${eur(p.price_cents)} · ${esc(p.category)} · stock ${p.stock} ${p.visible?'':'· nascosto'}</span>
+ <button onclick="saveProduct()">Salva prodotto</button>
+ <h2>Categorie</h2><div class="row"><input id="newCat" placeholder="Nuova categoria"><button class="sec" onclick="addCategory()">Aggiungi</button></div><div id="catAdmin"></div>
+ <h2>Prodotti</h2>`+
+ d.products.map(p=>`<div class="card row"><span><b>${esc(p.name)}</b> · ${eur(p.price_cents)} · ${esc(p.category)} · ${p.duration_days?('durata '+p.duration_days+'gg · '):''}${p.stock<0?'illimitato':('stock '+p.stock)} ${p.visible?'':'· nascosto'}</span>
  <span><button class="sec" onclick="toggleP(${p.id})">${p.visible?'Nascondi':'Mostra'}</button> <button class="danger" onclick="delP(${p.id})">Elimina</button></span></div>`).join('');}
 async function saveProduct(){try{await api('/api/products',{method:'POST',body:JSON.stringify({name:document.getElementById('pName').value,
  price_cents:Math.round(parseFloat(document.getElementById('pPrice').value||'0')*100),
  compare_at_cents:document.getElementById('pOld').value?Math.round(parseFloat(document.getElementById('pOld').value)*100):null,
- description:document.getElementById('pDesc').value,category:document.getElementById('pCat').value,stock:+document.getElementById('pStock').value||0,
- photo_url:document.getElementById('pPhoto').value,visible:document.getElementById('pVis').checked})}); toast('Prodotto salvato'); renderProducts();}catch(e){toast(e.message);}}
+ description:document.getElementById('pDesc').value,category:document.getElementById('pCat').value,stock:document.getElementById('pUnlimited').checked?-1:(+document.getElementById('pStock').value||0),
+ photo_url:document.getElementById('pPhoto').value,visible:document.getElementById('pVis').checked,duration_days:+document.getElementById('pDur').value||0})}); toast('Prodotto salvato'); renderProducts();}catch(e){toast(e.message);}}
+async function addCategory(){try{await api('/api/categories',{method:'POST',body:JSON.stringify({name:document.getElementById('newCat').value})}); toast('Categoria aggiunta'); renderProducts();}catch(e){toast(e.message);}}
+async function delCategory(id){await api('/api/categories/'+id,{method:'DELETE'}); renderProducts();}
+async function loadCategories(){try{const d=await api('/api/categories'); const cats=d.categories||[];
+ const dl=document.getElementById('catList'); if(dl)dl.innerHTML=cats.map(c=>`<option value="${esc(c.name)}">`).join('');
+ const ca=document.getElementById('catAdmin'); if(ca)ca.innerHTML=cats.map(c=>`<div class="card row"><span>${esc(c.name)}${c.hidden?' · nascosta':''}</span><button class="danger" onclick="delCategory(${c.id})">Elimina</button></div>`).join('')||'<p class="mut">Nessuna categoria</p>';}catch(e){}}
 async function delP(id){await api('/api/products/'+id,{method:'DELETE'}); renderProducts();}
 async function toggleP(id){const p=products.find(x=>x.id===id); await api('/api/products/'+id,{method:'PATCH',body:JSON.stringify({...p,visible:!p.visible})}); renderProducts();}
 let orderFilter='all';
@@ -185,8 +213,8 @@ async function renderOrders(){const d=await api('/api/orders'); const sellers=me
  const sName=id=>{const x=sellers.find(a=>a.id===id); return x?x.name:null;};
  const shown=me.role==='owner'&&orderFilter!=='all'?d.orders.filter(o=>orderFilter==='direct'?!o.seller_admin_id:o.seller_admin_id===+orderFilter):d.orders;
  document.getElementById('tab-orders').innerHTML='<h2>Ordini</h2>'+(me.role==='owner'?`<label>Mostra ordini di</label><select onchange="orderFilter=this.value;renderOrders()"><option value="all" ${orderFilter==='all'?'selected':''}>Tutti (anche sotto-admin)</option><option value="direct" ${orderFilter==='direct'?'selected':''}>Diretti</option>${sellers.map(x=>`<option value="${x.id}" ${orderFilter==x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`:'')+(shown.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${eur(o.total_cents)} · ${esc(o.status)}${me.role==='owner'?` · <span style="color:var(--gold)">${o.seller_admin_id?('Venditore: '+esc(sName(o.seller_admin_id)||'')):'Diretto'}</span>`:''}
- <div class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}</div>${o.note?`<div class="mut">📝 ${esc(o.note)}</div>`:''}
- <select onchange="setStatus(${o.id},this.value)">${['Nuovo','Confermato','Pronto','Consegnato','Annullato'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
+ <div class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}${o.discount_cents?` · sconto -${eur(o.discount_cents)}`:''} · ${o.payment_method==='saldo'?'pagato con saldo':'pagamento manuale'}</div>${o.note?`<div class="mut">📝 ${esc(o.note)}</div>`:''}
+ <select onchange="setStatus(${o.id},this.value)">${['In attesa','Da verificare','Confermato','In lavorazione','Completato','Rifiutato','Annullato','Rimborsato'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
  ${me.role==='owner'?`<label>Assegna venditore</label><select onchange="assignSeller(${o.id},this.value)"><option value="0">Nessuno</option>${sellers.map(s=>`<option value="${s.id}" ${s.id===o.seller_admin_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select>`:''}
  </div>`).join('')||'<p class="mut">Nessun ordine</p>');}
 async function setStatus(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({status:v})}); renderOrders();}
@@ -195,7 +223,11 @@ async function renderCustomers(){const d=await api('/api/customers'); const owne
  const sellers=owner?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
  const sName=id=>{const x=sellers.find(a=>a.id===id); return x?x.name:'Diretto';};
  document.getElementById('tab-customers').innerHTML='<h2>Clienti</h2><table><tr><th>Nome</th>'+(owner?'<th>Venditore</th><th>Stato</th>':'')+'</tr>'+
- d.customers.map(c=>`<tr><td>${esc(c.name)}${c.blocked?' 🚫':''}</td>${owner?`<td>${esc(sName(c.seller_admin_id))}</td><td><button class="sec" onclick="toggleBlock(${c.id})">${c.blocked?'Sblocca':'Blocca'}</button></td>`:''}</tr>`).join('')+'</table>';}
+ d.customers.map(c=>`<tr><td><b>${esc(c.name)}</b>${c.blocked?' 🚫':''}<br><span class="mut">👑 ${esc(c.vip_level||'Bronze')} · speso ${eur(c.spent_cents||0)} · ${c.orders_count||0} ordini</span></td>${owner?`<td>${esc(sName(c.seller_admin_id))}</td><td>Saldo <b>${eur(c.balance_cents||0)}</b><br><button class="sec" onclick="adjustBalance(${c.id})">Saldo ±</button> <button class="sec" onclick="setVip(${c.id})">VIP</button> <button class="sec" onclick="toggleBlock(${c.id})">${c.blocked?'Sblocca':'Blocca'}</button></td>`:''}</tr>`).join('')+'</table>';}
+async function adjustBalance(id){const v=prompt('Importo in € da aggiungere (negativo per sottrarre), es. 10 oppure -5'); if(v===null)return; const cents=Math.round(parseFloat(v.replace(',','.'))*100); if(!cents)return toast('Importo non valido');
+ const reason=prompt('Motivazione (facoltativa)','')||''; try{await api('/api/customers/'+id+'/balance-adjust',{method:'PATCH',body:JSON.stringify({delta_cents:cents,reason})}); toast('Saldo aggiornato'); renderCustomers();}catch(e){toast(e.message);}}
+async function setVip(id){const v=prompt('Livello VIP: Bronze, Silver, Gold, Reseller (vuoto = automatico)',''); if(v===null)return;
+ try{await api('/api/customers/'+id+'/vip',{method:'PATCH',body:JSON.stringify({level:v.trim()})}); toast('VIP aggiornato'); renderCustomers();}catch(e){toast(e.message);}}
 async function toggleBlock(id){try{await api('/api/customers/'+id+'/block',{method:'PATCH',body:'{}'}); renderCustomers();}catch(e){toast(e.message);}}
 async function renderTeam(){const d=await api('/api/admins');
  document.getElementById('tab-team').innerHTML=`<h2>Aggiungi sotto-admin</h2>
@@ -219,6 +251,21 @@ async function renderSettings(){const s=await api('/api/settings');
  <label>Nome negozio</label><input id="stName" value="${esc(s.shop_name||'Rainbow Service Shop')}">
  <label>Username Telegram</label><input id="stUser" value="${esc(s.telegram_username||'RainbowServiceShopBot')}">
  <label>Nota consegna/pagamento</label><textarea id="stNote">${esc(s.delivery_note||'')}</textarea>
+ <h2>Manutenzione</h2><label><input type="checkbox" id="stMaint" ${s.maintenance==='1'?'checked':''} style="width:auto"> Modalità manutenzione attiva</label>
+ <label>Messaggio manutenzione</label><input id="stMaintMsg" value="${esc(s.maintenance_msg||'')}">
+ <h2>VIP</h2><label>Soglia Silver €</label><input id="stVipS" type="number" step="0.01" value="${(s.vip_silver_cents||15000)/100}">
+ <label>Sconto Silver %</label><input id="stVipSP" type="number" value="${s.vip_silver_pct||5}">
+ <label>Soglia Gold €</label><input id="stVipG" type="number" step="0.01" value="${(s.vip_gold_cents||30000)/100}">
+ <label>Sconto Gold %</label><input id="stVipGP" type="number" value="${s.vip_gold_pct||10}">
+ <label>Sconto Reseller %</label><input id="stVipRP" type="number" value="${s.vip_reseller_pct||15}">
+ <h2>Referral e bonus</h2><label><input type="checkbox" id="stRefOn" ${s.referral_enabled!=='0'?'checked':''} style="width:auto"> Referral attivo</label>
+ <label>Bonus referral € (a testa)</label><input id="stRefAmt" type="number" step="0.01" value="${(s.referral_amount_cents||100)/100}">
+ <label><input type="checkbox" id="stBonusOn" ${s.bonus_daily_enabled==='1'?'checked':''} style="width:auto"> Bonus giornaliero attivo</label>
+ <label>Bonus giornaliero €</label><input id="stBonusAmt" type="number" step="0.01" value="${(s.bonus_daily_cents||10)/100}">
+ <label><input type="checkbox" id="stNotifyExp" ${s.notify_expiry!=='0'?'checked':''} style="width:auto"> Promemoria scadenze attivi</label>
+ <h2>Testi bot</h2><label>FAQ</label><textarea id="stFaq" rows="6">${esc(s.faq_text||'')}</textarea>
+ <label>Testo assistenza</label><textarea id="stSupport">${esc(s.support_text||'')}</textarea>
+ <label>Testo pagamenti e ricarica saldo (PayPal, bonifico, Amazon, crypto)</label><textarea id="stPayment" rows="5">${esc(s.payment_text||'')}</textarea>
  <button onclick="saveSettings()">Salva</button>
  <h2>Accesso di riserva</h2>
  <p class="mut">Nome utente: <b>${esc(me.username)}</b> · PIN di riserva: ${me.has_pin?'impostato':'non impostato'}. Serve solo per entrare in Admin dal browser senza Telegram.</p>
@@ -227,7 +274,85 @@ async function renderSettings(){const s=await api('/api/settings');
  <p class="mut">Bot: <a href="https://t.me/RainbowServiceShopBot" target="_blank">https://t.me/RainbowServiceShopBot</a></p>`;}
 async function setMyPin(){try{await api('/api/me/pin',{method:'PATCH',body:JSON.stringify({pin:document.getElementById('myPin').value})}); toast('PIN di riserva impostato'); await load(); renderSettings();}catch(e){toast(e.message);}}
 async function removeMyPin(){try{await api('/api/me/pin',{method:'PATCH',body:JSON.stringify({pin:''})}); toast('PIN rimosso'); await load(); renderSettings();}catch(e){toast(e.message);}}
-async function saveSettings(){await api('/api/settings',{method:'PUT',body:JSON.stringify({shop_name:document.getElementById('stName').value,telegram_username:document.getElementById('stUser').value,delivery_note:document.getElementById('stNote').value})}); toast('Salvato'); load();}
+async function saveSettings(){await api('/api/settings',{method:'PUT',body:JSON.stringify({shop_name:document.getElementById('stName').value,telegram_username:document.getElementById('stUser').value,delivery_note:document.getElementById('stNote').value,
+ maintenance:document.getElementById('stMaint').checked?'1':'0',maintenance_msg:document.getElementById('stMaintMsg').value,
+ vip_silver_cents:String(Math.round(parseFloat(document.getElementById('stVipS').value||'150')*100)),vip_silver_pct:document.getElementById('stVipSP').value,
+ vip_gold_cents:String(Math.round(parseFloat(document.getElementById('stVipG').value||'300')*100)),vip_gold_pct:document.getElementById('stVipGP').value,vip_reseller_pct:document.getElementById('stVipRP').value,
+ referral_enabled:document.getElementById('stRefOn').checked?'1':'0',referral_amount_cents:String(Math.round(parseFloat(document.getElementById('stRefAmt').value||'1')*100)),
+ bonus_daily_enabled:document.getElementById('stBonusOn').checked?'1':'0',bonus_daily_cents:String(Math.round(parseFloat(document.getElementById('stBonusAmt').value||'0.10')*100)),
+ notify_expiry:document.getElementById('stNotifyExp').checked?'1':'0',faq_text:document.getElementById('stFaq').value,support_text:document.getElementById('stSupport').value,payment_text:document.getElementById('stPayment').value})}); toast('Salvato'); load();}
+
+async function renderDashboard(){const d=await api('/api/dashboard');
+ const card=(t,v)=>`<div class="card"><div class="mut">${t}</div><b style="font-size:19px;color:var(--gold)">${v}</b></div>`;
+ document.getElementById('tab-dashboard').innerHTML='<h2>Dashboard</h2><div class="grid">'+
+ card('Utenti bot',d.users)+card('Clienti',d.customers)+card('Ordini in attesa',d.orders_pending)+card('Ordini completati',d.orders_completed)+
+ card('Incassi oggi',eur(d.revenue_day))+card('Incassi 7 giorni',eur(d.revenue_week))+card('Incassi 30 giorni',eur(d.revenue_month))+
+ card('Saldi clienti',eur(d.balances_total))+card('Servizi attivi',d.subs_active)+card('In scadenza (3gg)',d.subs_expiring)+
+ card('Prodotti attivi',d.products_active)+card('Referral validi',d.referrals_valid)+card('Bonus distribuiti',eur(d.bonus_total))+'</div>'+
+ '<h2>Prodotti più venduti</h2>'+(d.top_products.map(p=>`<div class="card row"><span>${esc(p.name)}</span><b>${p.q} venduti · ${eur(p.s)}</b></div>`).join('')||'<p class="mut">Nessuna vendita</p>')+
+ '<h2>Suggerimenti</h2>'+(d.expiring.length?d.expiring.map(x=>`<div class="card">⏳ <b>${esc(x.cname)}</b> — ${esc(x.product_name)} scade il ${new Date(x.expires_at*1000).toLocaleDateString('it-IT')}</div>`).join(''):'')+
+ (d.inactive.length?`<div class="card">😴 Clienti inattivi da ricontattare: ${d.inactive.map(x=>esc(x.name)).join(', ')}</div>`:'')+
+ '<h2>Backup</h2><button onclick="exportBackup()">Scarica backup JSON</button>';}
+async function exportBackup(){try{const d=await api('/api/export.json'); const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
+ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='backup-negozio.json'; a.click(); toast('Backup scaricato');}catch(e){toast(e.message);}}
+async function renderServices(){const d=await api('/api/subscriptions'); const now=Math.floor(Date.now()/1000);
+ document.getElementById('tab-services').innerHTML='<h2>Servizi e abbonamenti</h2>'+(d.subscriptions.map(s=>`<div class="card"><b>${esc(s.product_name)}</b> · ${esc(s.customer_name)}<br>
+ <span class="mut">Scadenza: ${new Date(s.expires_at*1000).toLocaleDateString('it-IT')} · ${s.status==='active'&&s.expires_at>now?('✅ attivo, '+Math.max(0,Math.floor((s.expires_at-now)/86400))+' giorni'):'⏰ scaduto'}</span>
+ <label>Credenziali cliente</label><textarea id="cred${s.id}" placeholder="Inserisci le credenziali da consegnare">${esc(s.credentials||'')}</textarea>
+ <button class="sec" onclick="saveCred(${s.id})">Salva e invia credenziali</button> <button class="sec" onclick="extendSub(${s.id})">Prolunga</button></div>`).join('')||'<p class="mut">Nessun servizio</p>');}
+async function saveCred(id){try{await api('/api/subscriptions/'+id+'/credentials',{method:'PATCH',body:JSON.stringify({credentials:document.getElementById('cred'+id).value})}); toast('Credenziali salvate e cliente avvisato');}catch(e){toast(e.message);}}
+async function extendSub(id){const v=prompt('Giorni da aggiungere','30'); if(!v)return; try{await api('/api/subscriptions/'+id+'/extend',{method:'PATCH',body:JSON.stringify({days:+v})}); toast('Servizio prolungato'); renderServices();}catch(e){toast(e.message);}}
+async function renderCoupons(){const d=await api('/api/coupons');
+ document.getElementById('tab-coupons').innerHTML=`<h2>Crea coupon</h2>
+ <label>Codice</label><input id="cpCode" placeholder="ES. BENVENUTO10">
+ <label>Tipo</label><select id="cpKind"><option value="percent">Percentuale %</option><option value="fixed">Importo fisso €</option></select>
+ <label>Valore</label><input id="cpValue" type="number" step="0.01" value="10">
+ <label>Scadenza (facoltativa)</label><input id="cpExp" type="date">
+ <label>Utilizzi massimi totali (0 = illimitati)</label><input id="cpMax" type="number" value="0">
+ <label>Utilizzi per cliente</label><input id="cpPer" type="number" value="1">
+ <label>Ordine minimo €</label><input id="cpMin" type="number" step="0.01" value="0">
+ <button onclick="saveCoupon()">Crea coupon</button><h2>Coupon</h2>`+
+ (d.coupons.map(c=>`<div class="card row"><span><b>${esc(c.code)}</b> · ${c.kind==='percent'?c.value+'%':eur(c.value)} · usati ${c.uses}${c.max_uses?'/'+c.max_uses:''} ${c.active?'':'· disattivo'}</span>
+ <span><button class="sec" onclick="toggleCoupon(${c.id})">${c.active?'Disattiva':'Attiva'}</button> <button class="danger" onclick="delCoupon(${c.id})">Elimina</button></span></div>`).join('')||'<p class="mut">Nessun coupon</p>');}
+async function saveCoupon(){try{const exp=document.getElementById('cpExp').value;
+ await api('/api/coupons',{method:'POST',body:JSON.stringify({code:document.getElementById('cpCode').value,kind:document.getElementById('cpKind').value,
+ value:document.getElementById('cpKind').value==='percent'?Math.round(parseFloat(document.getElementById('cpValue').value)):Math.round(parseFloat(document.getElementById('cpValue').value)*100),
+ expires_at:exp?Math.floor(new Date(exp).getTime()/1000):null,max_uses:+document.getElementById('cpMax').value||0,max_per_customer:+document.getElementById('cpPer').value||1,
+ min_order_cents:Math.round(parseFloat(document.getElementById('cpMin').value||'0')*100),active:true})}); toast('Coupon creato'); renderCoupons();}catch(e){toast(e.message);}}
+async function toggleCoupon(id){const d=await api('/api/coupons'); const c=d.coupons.find(x=>x.id===id); if(!c)return;
+ await api('/api/coupons/'+id,{method:'PATCH',body:JSON.stringify({...c,active:!c.active})}); renderCoupons();}
+async function delCoupon(id){await api('/api/coupons/'+id,{method:'DELETE'}); renderCoupons();}
+async function renderBonus(){document.getElementById('tab-bonus').innerHTML=`<h2>Distribuisci bonus</h2>
+ <label>Importo €</label><input id="bnAmt" type="number" step="0.01" value="1">
+ <label>Destinatari</label><select id="bnTarget"><option value="all">Tutti i clienti</option><option value="silver">Silver e superiori</option><option value="gold">Gold e superiori</option><option value="reseller">Solo Reseller</option></select>
+ <label>Motivazione</label><input id="bnReason" value="Bonus promozionale">
+ <button onclick="distributeBonus()">Distribuisci bonus</button>
+ <p class="mut">Il bonus giornaliero e il referral si configurano in Negozio → Impostazioni.</p>`;}
+async function distributeBonus(){const amt=Math.round(parseFloat(document.getElementById('bnAmt').value||'0')*100); if(!amt)return toast('Importo non valido');
+ if(!confirm('Distribuire '+eur(amt)+' ai destinatari scelti?'))return;
+ try{const d=await api('/api/bonus/distribute',{method:'POST',body:JSON.stringify({amount_cents:amt,target:document.getElementById('bnTarget').value,reason:document.getElementById('bnReason').value})});
+ toast('Bonus inviato a '+d.recipients+' clienti');}catch(e){toast(e.message);}}
+async function renderLogs(){const d=await api('/api/logs');
+ document.getElementById('tab-logs').innerHTML='<h2>Log attività</h2>'+(d.logs.map(l=>`<div class="card"><b>${esc(l.action)}</b> · ${esc(l.actor)}<br><span class="mut">${esc(l.detail||'')} · ${new Date(l.created_at*1000).toLocaleString('it-IT')}</span></div>`).join('')||'<p class="mut">Nessun log</p>');}
+async function openProfile(){show('profile'); const box=document.getElementById('profileBox'); box.innerHTML='<p class="mut">Caricamento…</p>';
+ try{const d=await refreshProfile(); if(!d)throw new Error('Apri il negozio da Telegram per vedere il profilo');
+ const now=Math.floor(Date.now()/1000);
+ const nextLvl=d.vip_level==='Bronze'?('Silver a '+eur(d.vip_silver_cents)):d.vip_level==='Silver'?('Gold a '+eur(d.vip_gold_cents)):'Livello massimo';
+ box.innerHTML=`<div class="card"><div class="row"><span>👑 Livello VIP</span><b style="color:var(--gold)">${esc(d.vip_level)} (${d.vip_pct}% sconto)</b></div>
+ <div class="row"><span>Saldo</span><b>${eur(d.customer.balance_cents)}</b></div>
+ <div class="row"><span>Totale speso</span><b>${eur(d.spent_cents)}</b></div>
+ <div class="mut">Prossimo livello: ${nextLvl}</div>
+ ${d.bonus_daily_enabled?`<button onclick="claimBonus()" style="width:100%;margin-top:8px">🎁 Ritira bonus giornaliero (${eur(d.bonus_daily_cents)})</button>`:''}</div>
+ <h2>I miei servizi</h2>${d.subscriptions.map(s=>`<div class="card"><b>${esc(s.product_name)}</b><br><span class="mut">Scadenza: ${new Date(s.expires_at*1000).toLocaleDateString('it-IT')} · ${s.days_left} giorni · ${s.status==='active'&&s.expires_at>now?'✅ attivo':'⏰ scaduto'}</span>
+ ${s.credentials?`<div>🔑 <code>${esc(s.credentials)}</code> <button class="sec" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.previousElementSibling.textContent);toast('Credenziali copiate')">Copia</button></div>`:'<div class="mut">🔑 Credenziali in arrivo dall\'assistenza</div>'}
+ <button class="sec" onclick="renewSub(${s.product_id})" style="margin-top:6px">🔁 Rinnova</button></div>`).join('')||'<p class="mut">Nessun servizio</p>'}
+ <h2>Referral</h2><div class="card">Invita un amico: 1€ per te e 1€ per lui al primo acquisto.<br><code>https://t.me/RainbowServiceShopBot?start=ref_${esc(d.referral_code||'')}</code><br><span class="mut">Invitati: ${d.referrals_total} · Validi: ${d.referrals_valid}</span></div>
+ <h2>Movimenti saldo</h2>${d.movements.map(m=>`<div class="card row"><span>${esc(m.reason||m.type)}</span><b>${m.delta_cents>=0?'+':'-'}${eur(Math.abs(m.delta_cents))}</b></div>`).join('')||'<p class="mut">Nessun movimento</p>'}
+ <h2>I miei ordini</h2>${d.orders.map(o=>`<div class="card row"><span>#${o.id} · ${esc(o.status)}</span><b>${eur(o.total_cents)}</b></div>`).join('')||'<p class="mut">Nessun ordine</p>'}`;
+ }catch(e){box.innerHTML='<p class="mut">'+esc(e.message)+'</p>';}}
+async function claimBonus(){try{const d=await api('/api/profile/bonus',{method:'POST',body:'{}'}); toast('Bonus ricevuto: +'+eur(d.amount_cents)); openProfile();}catch(e){toast(e.message);}}
+function renewSub(pid){if(pid){cart[pid]=(cart[pid]||0)+1; renderCart(); show('cart'); toast('Servizio aggiunto al carrello per il rinnovo');}}
+
 load().then(()=>{const q=new URLSearchParams(location.search);
  if(q.get('admin')){if(me){renderAdmin(q.get('tab')||undefined); show('admin');} else show('login');}
  else if(me&&q.get('view')!=='shop'){renderAdmin(); show('admin');}}).catch(e=>toast(e.message));

@@ -60,8 +60,51 @@ def init_db():
     if "blocked" not in cols:
         c.execute("ALTER TABLE customers ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)")
+    bcols = [r["name"] for r in c.execute("PRAGMA table_info(bot_users)")]
+    if "referral_code" not in bcols:
+        c.execute("ALTER TABLE bot_users ADD COLUMN referral_code TEXT")
+    if "vip_override" not in cols:
+        c.execute("ALTER TABLE customers ADD COLUMN vip_override TEXT")
+    if "last_bonus_claim" not in cols:
+        c.execute("ALTER TABLE customers ADD COLUMN last_bonus_claim INTEGER NOT NULL DEFAULT 0")
+    pcols = [r["name"] for r in c.execute("PRAGMA table_info(products)")]
+    if "duration_days" not in pcols:
+        c.execute("ALTER TABLE products ADD COLUMN duration_days INTEGER NOT NULL DEFAULT 0")
+    ocols = [r["name"] for r in c.execute("PRAGMA table_info(orders)")]
+    if "discount_cents" not in ocols:
+        c.execute("ALTER TABLE orders ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0")
+    if "coupon_code" not in ocols:
+        c.execute("ALTER TABLE orders ADD COLUMN coupon_code TEXT")
+    if "payment_method" not in ocols:
+        c.execute("ALTER TABLE orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'manuale'")
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, sort INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS subscriptions(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, product_id INTEGER, product_name TEXT NOT NULL, order_id INTEGER, seller_admin_id INTEGER, started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', credentials TEXT DEFAULT '', notified_3d INTEGER NOT NULL DEFAULT 0, notified_0d INTEGER NOT NULL DEFAULT 0, notified_expired INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS balance_movements(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, delta_cents INTEGER NOT NULL, balance_after INTEGER NOT NULL, type TEXT NOT NULL, reason TEXT DEFAULT '', order_id INTEGER, actor TEXT DEFAULT '', created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS coupons(id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAULT 'percent', value INTEGER NOT NULL, expires_at INTEGER, max_uses INTEGER NOT NULL DEFAULT 0, max_per_customer INTEGER NOT NULL DEFAULT 1, min_order_cents INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS coupon_uses(id INTEGER PRIMARY KEY, coupon_id INTEGER NOT NULL, customer_id INTEGER, order_id INTEGER, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS admin_logs(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT DEFAULT '', created_at INTEGER NOT NULL);
+    """)
+    vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
+    if not vmig:
+        c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
+        c.execute("INSERT INTO settings(key,value) VALUES('vip_gold_cents','15000') ON CONFLICT(key) DO UPDATE SET value='15000'")
+        c.execute("INSERT INTO settings(key,value) VALUES('vip_thresholds_v2','1')")
+    mig = c.execute("SELECT value FROM settings WHERE key='v3_migrated'").fetchone()
+    if not mig:
+        c.execute("UPDATE products SET stock=-1 WHERE stock=0")
+        c.execute("INSERT INTO settings(key,value) VALUES('v3_migrated','1')")
     defaults = {"shop_name": "Rainbow Service Shop", "telegram_username": "RainbowServiceShopBot",
-                "delivery_note": "Dopo l'ordine ti scriviamo su Telegram per attivazione e credenziali."}
+                "delivery_note": "Dopo l'ordine ti scriviamo su Telegram per attivazione e credenziali.",
+                "maintenance": "0", "maintenance_msg": "Negozio in manutenzione, torniamo presto!",
+                "referral_enabled": "1", "referral_amount_cents": "100",
+                "bonus_daily_enabled": "0", "bonus_daily_cents": "10",
+                "vip_silver_cents": "5000", "vip_gold_cents": "15000", "vip_silver_pct": "5", "vip_gold_pct": "10", "vip_reseller_pct": "15",
+                "notify_expiry": "1",
+                "faq_text": "🛒 Come acquisto?\nScegli il prodotto nel catalogo, aggiungilo al carrello e conferma l'ordine.\n\n💳 Come pago?\nPuoi pagare con il saldo interno oppure tramite assistenza: dopo l'ordine ti scriviamo su Telegram.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio: i giorni residui vengono conservati.\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%).\n\n🎁 Referral\nInvita un amico con il tuo link: 1€ per te e 1€ per lui al primo acquisto.",
+                "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
+                "payment_text": "Per ricaricare il saldo o pagare un ordine scrivici in assistenza: ti diamo i dati per PayPal, bonifico, carta regalo Amazon o crypto. Appena riceviamo il pagamento accreditiamo il saldo."}
     for k, v in defaults.items():
         c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
     c.commit(); c.close()
@@ -155,6 +198,133 @@ def eur_fmt(cents):
 def esc_html(t):
     return str(t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
+
+# ---------- V3 helpers ----------
+def get_settings(c=None):
+    own = c is None
+    if own: c = db()
+    d = {r["key"]: r["value"] for r in c.execute("SELECT key,value FROM settings")}
+    if own: c.close()
+    return d
+
+def set_setting(c, key, value):
+    c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+
+def log_admin(c, actor, action, detail=""):
+    try: c.execute("INSERT INTO admin_logs(actor,action,detail,created_at) VALUES(?,?,?,?)", (str(actor), action, str(detail)[:500], int(time.time())))
+    except Exception: pass
+
+def customer_spent(c, customer_id):
+    r = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (customer_id,)).fetchone()
+    return int(r["s"])
+
+def vip_level(c, cust):
+    st = get_settings(c)
+    if cust["vip_override"]:
+        lvl = cust["vip_override"]
+    else:
+        spent = customer_spent(c, cust["id"])
+        if spent >= int(st.get("vip_gold_cents", 30000)): lvl = "Gold"
+        elif spent >= int(st.get("vip_silver_cents", 15000)): lvl = "Silver"
+        else: lvl = "Bronze"
+    pct = {"Bronze": 0, "Silver": int(st.get("vip_silver_pct", 5)), "Gold": int(st.get("vip_gold_pct", 10)), "Reseller": int(st.get("vip_reseller_pct", 15))}.get(lvl, 0)
+    return lvl, pct
+
+def add_balance(c, customer_id, delta, mtype, reason="", order_id=None, actor=""):
+    r = c.execute("SELECT balance_cents FROM customers WHERE id=?", (customer_id,)).fetchone()
+    if not r: return None
+    new_bal = max(0, int(r["balance_cents"]) + int(delta))
+    real_delta = new_bal - int(r["balance_cents"])
+    c.execute("UPDATE customers SET balance_cents=? WHERE id=?", (new_bal, customer_id))
+    c.execute("INSERT INTO balance_movements(customer_id,delta_cents,balance_after,type,reason,order_id,actor,created_at) VALUES(?,?,?,?,?,?,?,?)",
+              (customer_id, real_delta, new_bal, mtype, reason, order_id, str(actor), int(time.time())))
+    return new_bal
+
+def ensure_customer_by_tid(c, tid, name="Cliente"):
+    r = c.execute("SELECT * FROM customers WHERE telegram_id=?", (str(tid),)).fetchone()
+    if r: return r
+    cur = c.execute("INSERT INTO customers(name,telegram_id) VALUES(?,?)", (name, str(tid)))
+    return c.execute("SELECT * FROM customers WHERE id=?", (cur.lastrowid,)).fetchone()
+
+def activate_subscriptions(c, order):
+    now = int(time.time())
+    items = c.execute("SELECT oi.*, p.duration_days FROM order_items oi LEFT JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?", (order["id"],)).fetchall()
+    created = []
+    for it in items:
+        dur = int(it["duration_days"] or 0)
+        if dur <= 0: continue
+        for _ in range(int(it["qty"])):
+            existing = c.execute("SELECT * FROM subscriptions WHERE customer_id=? AND product_id=? AND status='active' AND expires_at>? ORDER BY expires_at DESC", (order["customer_id"], it["product_id"], now)).fetchone()
+            if existing:
+                new_exp = int(existing["expires_at"]) + dur * 86400
+                c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], existing["id"]))
+                created.append((it["name"], new_exp, True))
+            else:
+                exp = now + dur * 86400
+                c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                          (order["customer_id"], it["product_id"], it["name"], order["id"], order["seller_admin_id"], now, exp, "active", now))
+                created.append((it["name"], exp, False))
+    return created
+
+def maybe_pay_referral(c, order):
+    st = get_settings(c)
+    if st.get("referral_enabled", "1") != "1": return
+    cust = c.execute("SELECT * FROM customers WHERE id=?", (order["customer_id"],)).fetchone()
+    if not cust or not cust["telegram_id"]: return
+    ref = c.execute("SELECT * FROM referrals WHERE referred_telegram_id=? AND bonus_paid=0", (cust["telegram_id"],)).fetchone()
+    if not ref: return
+    amount = int(st.get("referral_amount_cents", 100))
+    referrer = ensure_customer_by_tid(c, ref["referrer_telegram_id"])
+    add_balance(c, referrer["id"], amount, "referral", f"Bonus referral per invito di {cust['name']}", order["id"], "sistema")
+    add_balance(c, cust["id"], amount, "referral", "Bonus benvenuto referral", order["id"], "sistema")
+    c.execute("UPDATE referrals SET status='valid', bonus_paid=1 WHERE id=?", (ref["id"],))
+    log_admin(c, "sistema", "referral_bonus", f"referral {ref['id']} pagato {amount}")
+    notify_telegram(ref["referrer_telegram_id"], f"🎁 <b>Bonus referral ricevuto!</b>\n\nHai guadagnato <b>{eur_fmt(amount)}</b> di saldo perché un tuo invitato ha completato il primo acquisto.")
+    notify_telegram(cust["telegram_id"], f"🎁 <b>Bonus di benvenuto!</b>\n\nHai ricevuto <b>{eur_fmt(amount)}</b> di saldo dal programma referral.")
+
+def fmt_date(ts):
+    return time.strftime("%d/%m/%Y", time.localtime(int(ts)))
+
+def notify_customer_status(order, status):
+    c = db(); cust = c.execute("SELECT telegram_id FROM customers WHERE id=?", (order["customer_id"],)).fetchone(); c.close()
+    if not cust or not cust["telegram_id"]: return
+    msgs = {
+        "Confermato": f"✅ <b>Ordine #{order['id']} confermato!</b>\nStiamo preparando il tuo servizio.",
+        "Completato": f"🎉 <b>Ordine #{order['id']} completato!</b>\nTrovi il servizio e le credenziali nella sezione <b>I miei servizi</b> del negozio.",
+        "Annullato": f"❌ Ordine #{order['id']} annullato. Per assistenza scrivici qui.",
+        "Rifiutato": f"❌ Ordine #{order['id']} rifiutato. Per assistenza scrivici qui.",
+        "Rimborsato": f"↩️ Ordine #{order['id']} rimborsato.",
+    }
+    if status in msgs: notify_telegram(cust["telegram_id"], msgs[status])
+
+def expiry_job():
+    while True:
+        try:
+            c = db(); st = get_settings(c)
+            if st.get("notify_expiry", "1") == "1":
+                now = int(time.time())
+                subs = c.execute("SELECT s.*, cu.telegram_id, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active'").fetchall()
+                for sub in subs:
+                    exp = int(sub["expires_at"]); tid = sub["telegram_id"]
+                    if exp < now:
+                        c.execute("UPDATE subscriptions SET status='expired', notified_expired=1 WHERE id=?", (sub["id"],))
+                        if tid: notify_telegram(tid, f"⏰ <b>Servizio scaduto</b>\n\n<b>{esc_html(sub['product_name'])}</b> è scaduto il {fmt_date(exp)}.\nRinnova dal negozio per riattivarlo subito.")
+                    elif exp - now <= 86400 and not sub["notified_0d"]:
+                        c.execute("UPDATE subscriptions SET notified_0d=1 WHERE id=?", (sub["id"],))
+                        if tid: notify_telegram(tid, f"⏰ <b>Scadenza oggi</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade oggi ({fmt_date(exp)}). Rinnova ora: i giorni residui vengono conservati.")
+                    elif exp - now <= 3 * 86400 and not sub["notified_3d"]:
+                        c.execute("UPDATE subscriptions SET notified_3d=1 WHERE id=?", (sub["id"],))
+                        if tid: notify_telegram(tid, f"⏳ <b>Scadenza vicina</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade il {fmt_date(exp)} (tra {max(1,(exp-now)//86400)} giorni). Rinnova in anticipo: i giorni residui vengono conservati.")
+                c.commit()
+            c.close()
+        except Exception:
+            pass
+        time.sleep(6 * 3600)
+
+@app.on_event("startup")
+def _start_expiry_job():
+    threading.Thread(target=expiry_job, daemon=True).start()
+
 # ---------- Schemas ----------
 class SetupOwner(BaseModel):
     setup_code: str = ""; username: str = ""; pin: str = ""; name: str = "Proprietario"
@@ -169,7 +339,7 @@ class Login(BaseModel):
 class ProductIn(BaseModel):
     name: str; price_cents: int; compare_at_cents: Optional[int] = None
     description: str = ""; category: str = "Generale"; stock: int = 0
-    photo_url: str = ""; visible: bool = True
+    photo_url: str = ""; visible: bool = True; duration_days: int = 0
 class AdminIn(BaseModel):
     name: str; username: str = ""; pin: str = ""; telegram_id: str = ""; chat_id: str = ""
 class AdminPatch(BaseModel):
@@ -180,10 +350,30 @@ class OrderItemIn(BaseModel):
 class OrderIn(BaseModel):
     customer_name: str; phone: str = ""; note: str = ""
     seller_code: str = ""; items: list[OrderItemIn]
+    coupon_code: str = ""; pay_with_balance: bool = False
+class CouponIn(BaseModel):
+    code: str; kind: str = "percent"; value: int; expires_at: Optional[int] = None
+    max_uses: int = 0; max_per_customer: int = 1; min_order_cents: int = 0; active: bool = True
+class BalanceAdjust(BaseModel):
+    delta_cents: int; reason: str = ""
+class VipIn(BaseModel):
+    level: str = ""
+class CredentialsIn(BaseModel):
+    credentials: str = ""
+class CategoryIn(BaseModel):
+    name: str; sort: int = 0; hidden: bool = False
+class BonusIn(BaseModel):
+    amount_cents: int; target: str = "all"; reason: str = "Bonus promozionale"
 class OrderPatch(BaseModel):
     status: Optional[str] = None; seller_admin_id: Optional[int] = None
 class SettingsIn(BaseModel):
     shop_name: Optional[str] = None; telegram_username: Optional[str] = None; delivery_note: Optional[str] = None
+    maintenance: Optional[str] = None; maintenance_msg: Optional[str] = None
+    referral_enabled: Optional[str] = None; referral_amount_cents: Optional[str] = None
+    bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
+    vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
+    vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None
+    notify_expiry: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None
 
 # ---------- Routes ----------
 @app.get("/api/health")
@@ -208,11 +398,14 @@ def settings():
 
 @app.put("/api/settings")
 def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db()
-    for k, v in body.model_dump(exclude_none=True).items():
-        c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
-    c.commit(); s = get_settings(c); c.close(); return s
+    data = body.model_dump(exclude_none=True)
+    for k, v in data.items():
+        if v != "": set_setting(c, k, v)
+    log_admin(c, admin["username"], "settings_update", ",".join(data.keys()))
+    c.commit(); st = get_settings(c); c.close()
+    return {"settings": st}
 
 @app.get("/api/me")
 def me(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -314,19 +507,21 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
 
 @app.post("/api/products")
 def create_product(body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db()
-    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                    (body.name, body.price_cents, body.compare_at_cents, body.description, body.category, body.stock, body.photo_url, int(body.visible), int(time.time())))
+    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (body.name, body.price_cents, body.compare_at_cents, body.description, body.category, body.stock, body.photo_url, int(body.visible), int(time.time()), body.duration_days))
+    log_admin(c, admin["username"], "product_create", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     return dict(r) | {"visible": bool(r["visible"])}
 
 @app.patch("/api/products/{pid}")
 def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db()
-    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=? WHERE id=?",
-              (body.name, body.price_cents, body.compare_at_cents, body.description, body.category, body.stock, body.photo_url, int(body.visible), pid))
+    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=? WHERE id=?",
+              (body.name, body.price_cents, body.compare_at_cents, body.description, body.category, body.stock, body.photo_url, int(body.visible), body.duration_days, pid))
+    log_admin(c, admin["username"], "product_update", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone(); c.close()
     if not r: raise HTTPException(404, "Prodotto non trovato")
     return dict(r) | {"visible": bool(r["visible"])}
@@ -342,25 +537,44 @@ def sellers():
     c = db(); rows = c.execute("SELECT id,name,seller_code FROM admins WHERE role='subadmin' AND active=1 ORDER BY name").fetchall(); c.close()
     return {"sellers": [dict(r) for r in rows]}
 
+def validate_coupon(c, code, customer_id, subtotal):
+    if not code: return None, 0
+    cp = c.execute("SELECT * FROM coupons WHERE code=? AND active=1", (code.strip().upper(),)).fetchone()
+    if not cp: raise HTTPException(400, "Coupon non valido")
+    now = int(time.time())
+    if cp["expires_at"] and int(cp["expires_at"]) < now: raise HTTPException(400, "Coupon scaduto")
+    if subtotal < int(cp["min_order_cents"]): raise HTTPException(400, f"Coupon valido da {eur_fmt(int(cp['min_order_cents']))}")
+    uses = c.execute("SELECT COUNT(*) n FROM coupon_uses WHERE coupon_id=?", (cp["id"],)).fetchone()["n"]
+    if cp["max_uses"] and uses >= int(cp["max_uses"]): raise HTTPException(400, "Coupon esaurito")
+    if customer_id:
+        mine = c.execute("SELECT COUNT(*) n FROM coupon_uses WHERE coupon_id=? AND customer_id=?", (cp["id"], customer_id)).fetchone()["n"]
+        if mine >= int(cp["max_per_customer"]): raise HTTPException(400, "Hai già usato questo coupon")
+    amt = subtotal * int(cp["value"]) // 100 if cp["kind"] == "percent" else min(int(cp["value"]), subtotal)
+    return cp, amt
+
 @app.post("/api/orders")
 def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     if not body.items: raise HTTPException(400, "Carrello vuoto")
     _, tg = current_admin(authorization, x_telegram_init_data)
     c = db()
+    st = get_settings(c)
+    if st.get("maintenance") == "1":
+        c.close(); raise HTTPException(503, st.get("maintenance_msg") or "Negozio in manutenzione")
     seller = None
     if body.seller_code:
         seller = c.execute("SELECT * FROM admins WHERE seller_code=? AND role='subadmin' AND active=1", (body.seller_code,)).fetchone()
-    total = 0; items = []
+    subtotal = 0; items = []
     for it in body.items:
         p = c.execute("SELECT * FROM products WHERE id=? AND visible=1", (it.product_id,)).fetchone()
         if not p: c.close(); raise HTTPException(400, f"Prodotto {it.product_id} non disponibile")
         if it.qty < 1: c.close(); raise HTTPException(400, "Quantità non valida")
-        total += p["price_cents"] * it.qty
+        if int(p["stock"]) == 0: c.close(); raise HTTPException(400, f"{p['name']} è esaurito")
+        if int(p["stock"]) > 0 and it.qty > int(p["stock"]): c.close(); raise HTTPException(400, f"Disponibilità insufficiente per {p['name']}")
+        subtotal += p["price_cents"] * it.qty
         items.append((p["id"], p["name"], p["price_cents"], it.qty))
     tid = str(tg.get("id")) if tg else None
     cust = None
     if tid: cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (tid,)).fetchone()
-    if not cust and body.phone: cust = c.execute("SELECT * FROM customers WHERE phone=?", (body.phone,)).fetchone()
     if cust and cust["blocked"]:
         c.close(); raise HTTPException(403, "Non puoi effettuare ordini. Contatta il proprietario del negozio.")
     if cust:
@@ -370,12 +584,40 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         cur = c.execute("INSERT INTO customers(name,phone,telegram_id,seller_admin_id) VALUES(?,?,?,?)",
                         (body.customer_name, body.phone, tid, seller["id"] if seller else None))
         cid = cur.lastrowid
-    cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                    (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, "Nuovo", int(time.time())))
+        cust = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+    # duplicate guard
+    recent = c.execute("SELECT id FROM orders WHERE customer_id=? AND total_cents=? AND created_at>? ORDER BY id DESC", (cid, subtotal, int(time.time()) - 120)).fetchone()
+    # discounts: best single between VIP and coupon
+    lvl, vip_pct = vip_level(c, cust)
+    vip_amt = subtotal * vip_pct // 100
+    cp, cp_amt = validate_coupon(c, body.coupon_code, cid, subtotal)
+    discount = max(vip_amt, cp_amt)
+    total = subtotal - discount
+    if recent:
+        prev_items = c.execute("SELECT product_id, qty FROM order_items WHERE order_id=?", (recent["id"],)).fetchall()
+        if sorted((i["product_id"], i["qty"]) for i in prev_items) == sorted((pid_, q) for pid_, _, _, q in items):
+            c.close(); raise HTTPException(409, "Ordine già inviato pochi istanti fa")
+    paid = False
+    if body.pay_with_balance:
+        if not tid: c.close(); raise HTTPException(400, "Per pagare con il saldo apri il negozio da Telegram")
+        if int(cust["balance_cents"]) < total:
+            c.close(); raise HTTPException(400, f"Saldo insufficiente: hai {eur_fmt(int(cust['balance_cents']))}")
+        paid = True
+    status = "Confermato" if paid else "In attesa"
+    cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at,discount_cents,coupon_code,payment_method) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt >= vip_amt else None), "saldo" if paid else "manuale"))
     oid = cur.lastrowid
     for pid_, name, price, qty in items:
         c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty) VALUES(?,?,?,?,?)", (oid, pid_, name, price, qty))
-        c.execute("UPDATE products SET stock=MAX(stock-?,0) WHERE id=?", (qty, pid_))
+        c.execute("UPDATE products SET stock=CASE WHEN stock>0 THEN stock-? ELSE stock END WHERE id=?", (qty, pid_))
+    if cp and cp_amt >= vip_amt:
+        c.execute("INSERT INTO coupon_uses(coupon_id,customer_id,order_id,created_at) VALUES(?,?,?,?)", (cp["id"], cid, oid, int(time.time())))
+    subs_created = []
+    if paid:
+        add_balance(c, cid, -total, "acquisto", f"Pagamento ordine #{oid}", oid, "cliente")
+        order_row = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+        subs_created = activate_subscriptions(c, order_row)
+        maybe_pay_referral(c, order_row)
     c.commit()
     order = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     owner_row = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
@@ -388,13 +630,19 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     msg = (f"🔔 <b>NUOVO ORDINE #{oid}</b>\n\n"
            f"👤 Cliente: <b>{who}</b>\n")
     if seller: msg += f"🧑‍💼 Venditore: {esc_html(seller['name'])}\n"
-    msg += f"\n🛒 <b>Prodotti:</b>\n{lines}\n\n💰 <b>TOTALE: {eur_fmt(total)}</b>"
+    msg += f"\n🛒 <b>Prodotti:</b>\n{lines}\n"
+    if discount: msg += f"🏷️ Sconto ({'VIP ' + lvl if vip_amt >= cp_amt else 'coupon ' + cp['code']}): <b>-{eur_fmt(discount)}</b>\n"
+    msg += f"\n💰 <b>TOTALE: {eur_fmt(total)}</b>"
+    msg += "\n💳 Pagato con saldo ✅" if paid else "\n💳 Pagamento da concordare con il cliente"
     if body.note: msg += f"\n\n📝 Nota: {esc_html(body.note)}"
     msg += "\n\n✉️ Scrivi al cliente su Telegram per attivazione e credenziali."
     kb = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
     if owner_chat: notify_telegram(owner_chat, msg, kb)
     if seller and seller["chat_id"] and str(seller["chat_id"]) != str(owner_chat): notify_telegram(seller["chat_id"], msg, kb)
-    return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q in items]}
+    if paid and tid:
+        sub_txt = "".join(f"\n📺 {esc_html(n)} attivo fino al {fmt_date(exp)}" for n, exp, _ in subs_created)
+        notify_telegram(tid, f"✅ <b>Ordine #{oid} pagato con saldo!</b>\nTotale: <b>{eur_fmt(total)}</b>{sub_txt}\n\nTi scriviamo qui per le credenziali.")
+    return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q in items], "discount_cents": discount, "paid": paid}
 
 def order_with_items(c, r):
     items = c.execute("SELECT * FROM order_items WHERE order_id=?", (r["id"],)).fetchall()
@@ -417,12 +665,21 @@ def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Heade
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     if admin["role"] != "owner" and r["seller_admin_id"] != admin["id"]:
         c.close(); raise HTTPException(403, "Ordine di un altro venditore")
+    old_status = r["status"]
     if body.status: c.execute("UPDATE orders SET status=? WHERE id=?", (body.status, oid))
     if body.seller_admin_id is not None:
         if admin["role"] != "owner": c.close(); raise HTTPException(403, "Solo il proprietario assegna gli ordini")
         c.execute("UPDATE orders SET seller_admin_id=? WHERE id=?", (body.seller_admin_id or None, oid))
         if r["customer_id"]: c.execute("UPDATE customers SET seller_admin_id=? WHERE id=?", (body.seller_admin_id or None, r["customer_id"]))
-    c.commit(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close(); return out
+    if body.status and body.status != old_status:
+        log_admin(c, admin["username"], "order_status", f"#{oid} {old_status} -> {body.status}")
+        if body.status == "Completato" and old_status != "Completato":
+            r2 = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+            activate_subscriptions(c, r2)
+            maybe_pay_referral(c, r2)
+    c.commit(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close()
+    if body.status and body.status != old_status: notify_customer_status(r, body.status)
+    return out
 
 @app.get("/api/customers")
 def customers(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -433,7 +690,13 @@ def customers(authorization: Optional[str] = Header(None), x_telegram_init_data:
     else:
         rows = c.execute("SELECT DISTINCT cu.* FROM customers cu LEFT JOIN orders o ON o.customer_id=cu.id WHERE cu.seller_admin_id=? OR o.seller_admin_id=? ORDER BY cu.id DESC",
                          (admin["id"], admin["id"])).fetchall()
-    c.close(); return {"customers": [dict(r) for r in rows]}
+    out = []
+    for r in rows:
+        d = dict(r); lvl, pct = vip_level(c, r)
+        d["vip_level"] = lvl; d["vip_pct"] = pct; d["spent_cents"] = customer_spent(c, r["id"])
+        d["orders_count"] = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=?", (r["id"],)).fetchone()["n"]
+        out.append(d)
+    c.close(); return {"customers": out}
 
 @app.patch("/api/customers/{cid}/block")
 def block_customer(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -536,3 +799,252 @@ if os.environ.get("RUN_BOT") == "1" and BOT_TOKEN:
     import threading
     from bot import run_bot
     threading.Thread(target=run_bot, daemon=True).start()
+
+# ---------- V3 endpoints ----------
+def tg_customer(x_telegram_init_data, create=False):
+    tg = validate_init_data(x_telegram_init_data or "")
+    if not tg: return None, None
+    c = db()
+    cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (str(tg.get("id")),)).fetchone()
+    if not cust and create:
+        cust = ensure_customer_by_tid(c, tg.get("id"), tg.get("first_name") or "Cliente")
+        c.commit()
+    c.close()
+    return cust, tg
+
+@app.get("/api/profile")
+def profile(x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
+    c = db()
+    cust = c.execute("SELECT * FROM customers WHERE id=?", (cust["id"],)).fetchone()
+    lvl, pct = vip_level(c, cust)
+    spent = customer_spent(c, cust["id"])
+    subs = c.execute("SELECT * FROM subscriptions WHERE customer_id=? ORDER BY expires_at DESC", (cust["id"],)).fetchall()
+    orders = c.execute("SELECT * FROM orders WHERE customer_id=? ORDER BY id DESC LIMIT 30", (cust["id"],)).fetchall()
+    moves = c.execute("SELECT * FROM balance_movements WHERE customer_id=? ORDER BY id DESC LIMIT 30", (cust["id"],)).fetchall()
+    st = get_settings(c)
+    bu = c.execute("SELECT referral_code FROM bot_users WHERE telegram_id=?", (cust["telegram_id"],)).fetchone()
+    ref_code = bu["referral_code"] if bu else None
+    ref_stats = c.execute("SELECT COUNT(*) total, COALESCE(SUM(bonus_paid),0) valid FROM referrals WHERE referrer_telegram_id=?", (cust["telegram_id"],)).fetchone()
+    c.close()
+    now = int(time.time())
+    return {"customer": dict(cust), "vip_level": lvl, "vip_pct": pct, "spent_cents": spent,
+            "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400)} for r in subs],
+            "orders": [dict(r) for r in orders], "movements": [dict(r) for r in moves],
+            "referral_code": ref_code, "referrals_total": ref_stats["total"], "referrals_valid": ref_stats["valid"],
+            "bonus_daily_enabled": st.get("bonus_daily_enabled") == "1", "bonus_daily_cents": int(st.get("bonus_daily_cents", 10)),
+            "vip_silver_cents": int(st.get("vip_silver_cents", 15000)), "vip_gold_cents": int(st.get("vip_gold_cents", 30000))}
+
+@app.post("/api/profile/bonus")
+def claim_bonus(x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
+    c = db(); st = get_settings(c)
+    if st.get("bonus_daily_enabled") != "1": c.close(); raise HTTPException(400, "Bonus giornaliero non attivo")
+    now = int(time.time())
+    last = int(cust["last_bonus_claim"] or 0)
+    if time.strftime("%Y-%m-%d", time.localtime(last)) == time.strftime("%Y-%m-%d", time.localtime(now)):
+        c.close(); raise HTTPException(400, "Bonus già ritirato oggi")
+    amount = int(st.get("bonus_daily_cents", 10))
+    bal = add_balance(c, cust["id"], amount, "bonus", "Bonus giornaliero", None, "cliente")
+    c.execute("UPDATE customers SET last_bonus_claim=? WHERE id=?", (now, cust["id"]))
+    c.commit(); c.close()
+    return {"balance_cents": bal, "amount_cents": amount}
+
+@app.post("/api/coupons/validate")
+def coupon_validate(body: dict, x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data)
+    c = db()
+    try:
+        cp, amt = validate_coupon(c, body.get("code", ""), cust["id"] if cust else None, int(body.get("subtotal_cents", 0)))
+    finally:
+        c.close()
+    return {"discount_cents": amt, "code": cp["code"] if cp else None}
+
+@app.get("/api/coupons")
+def coupons_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); rows = c.execute("SELECT cp.*, (SELECT COUNT(*) FROM coupon_uses u WHERE u.coupon_id=cp.id) uses FROM coupons cp ORDER BY id DESC").fetchall(); c.close()
+    return {"coupons": [dict(r) for r in rows]}
+
+@app.post("/api/coupons")
+def coupon_create(body: CouponIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db()
+    try:
+        cur = c.execute("INSERT INTO coupons(code,kind,value,expires_at,max_uses,max_per_customer,min_order_cents,active,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (body.code.strip().upper(), body.kind, body.value, body.expires_at, body.max_uses, body.max_per_customer, body.min_order_cents, int(body.active), int(time.time())))
+    except sqlite3.IntegrityError:
+        c.close(); raise HTTPException(409, "Codice coupon già esistente")
+    log_admin(c, admin["username"], "coupon_create", body.code.upper())
+    c.commit(); r = c.execute("SELECT * FROM coupons WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
+    return dict(r)
+
+@app.patch("/api/coupons/{cid}")
+def coupon_patch(cid: int, body: CouponIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db()
+    c.execute("UPDATE coupons SET code=?,kind=?,value=?,expires_at=?,max_uses=?,max_per_customer=?,min_order_cents=?,active=? WHERE id=?",
+              (body.code.strip().upper(), body.kind, body.value, body.expires_at, body.max_uses, body.max_per_customer, body.min_order_cents, int(body.active), cid))
+    log_admin(c, admin["username"], "coupon_update", body.code.upper())
+    c.commit(); r = c.execute("SELECT * FROM coupons WHERE id=?", (cid,)).fetchone(); c.close()
+    if not r: raise HTTPException(404, "Coupon non trovato")
+    return dict(r)
+
+@app.delete("/api/coupons/{cid}")
+def coupon_delete(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); c.execute("DELETE FROM coupons WHERE id=?", (cid,))
+    log_admin(c, admin["username"], "coupon_delete", str(cid))
+    c.commit(); c.close(); return {"ok": True}
+
+@app.patch("/api/customers/{cid}/balance-adjust")
+def balance_adjust(cid: int, body: BalanceAdjust, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+    if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
+    bal = add_balance(c, cid, body.delta_cents, "manuale", body.reason or ("Accredito" if body.delta_cents >= 0 else "Sottrazione"), None, admin["username"])
+    log_admin(c, admin["username"], "balance_adjust", f"cliente {cid} {body.delta_cents}")
+    c.commit(); tid = r["telegram_id"]; c.close()
+    if tid: notify_telegram(tid, f"{'➕' if body.delta_cents >= 0 else '➖'} <b>Saldo aggiornato</b>\\n\\nVariazione: <b>{eur_fmt(body.delta_cents)}</b>\\nSaldo attuale: <b>{eur_fmt(bal)}</b>")
+    return {"balance_cents": bal}
+
+@app.patch("/api/customers/{cid}/vip")
+def vip_set(cid: int, body: VipIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    if body.level and body.level not in ("Bronze", "Silver", "Gold", "Reseller"): raise HTTPException(400, "Livello non valido")
+    c = db(); c.execute("UPDATE customers SET vip_override=? WHERE id=?", (body.level or None, cid))
+    log_admin(c, admin["username"], "vip_set", f"cliente {cid} -> {body.level or 'automatico'}")
+    c.commit(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone(); c.close()
+    if not r: raise HTTPException(404, "Cliente non trovato")
+    return {"customer": dict(r)}
+
+@app.get("/api/subscriptions")
+def subscriptions_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data)
+    c = db()
+    if admin["role"] == "owner":
+        rows = c.execute("SELECT s.*, cu.name customer_name FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id ORDER BY s.expires_at ASC").fetchall()
+    else:
+        rows = c.execute("SELECT s.*, cu.name customer_name FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.seller_admin_id=? ORDER BY s.expires_at ASC", (admin["id"],)).fetchall()
+    c.close(); return {"subscriptions": [dict(r) for r in rows]}
+
+@app.patch("/api/subscriptions/{sid}/credentials")
+def sub_credentials(sid: int, body: CredentialsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data)
+    c = db(); r = c.execute("SELECT s.*, cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.id=?", (sid,)).fetchone()
+    if not r: c.close(); raise HTTPException(404, "Servizio non trovato")
+    if admin["role"] != "owner" and r["seller_admin_id"] != admin["id"]: c.close(); raise HTTPException(403, "Servizio di un altro venditore")
+    c.execute("UPDATE subscriptions SET credentials=? WHERE id=?", (body.credentials, sid))
+    log_admin(c, admin["username"], "credentials_set", f"subscription {sid}")
+    c.commit(); tid = r["telegram_id"]; c.close()
+    if tid and body.credentials: notify_telegram(tid, f"🔑 <b>Credenziali pronte!</b>\\n\\nIl tuo servizio <b>{esc_html(r['product_name'])}</b> è attivo. Trovi le credenziali nella sezione <b>I miei servizi</b> del negozio.")
+    return {"ok": True}
+
+@app.patch("/api/subscriptions/{sid}/extend")
+def sub_extend(sid: int, body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data)
+    days = int(body.get("days", 0))
+    c = db(); r = c.execute("SELECT * FROM subscriptions WHERE id=?", (sid,)).fetchone()
+    if not r: c.close(); raise HTTPException(404, "Servizio non trovato")
+    if admin["role"] != "owner" and r["seller_admin_id"] != admin["id"]: c.close(); raise HTTPException(403, "Servizio di un altro venditore")
+    new_exp = max(int(r["expires_at"]), int(time.time())) + days * 86400
+    c.execute("UPDATE subscriptions SET expires_at=?, status='active', notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, sid))
+    log_admin(c, admin["username"], "sub_extend", f"subscription {sid} +{days}gg")
+    c.commit(); c.close(); return {"expires_at": new_exp}
+
+@app.get("/api/categories")
+def categories_list():
+    c = db(); rows = c.execute("SELECT * FROM categories ORDER BY sort, name").fetchall(); c.close()
+    return {"categories": [dict(r) for r in rows]}
+
+@app.post("/api/categories")
+def category_create(body: CategoryIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db()
+    try:
+        cur = c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,?,?)", (body.name.strip(), body.sort, int(body.hidden)))
+    except sqlite3.IntegrityError:
+        c.close(); raise HTTPException(409, "Categoria già esistente")
+    log_admin(c, admin["username"], "category_create", body.name)
+    c.commit(); r = c.execute("SELECT * FROM categories WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
+    return dict(r)
+
+@app.patch("/api/categories/{cid}")
+def category_patch(cid: int, body: CategoryIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); c.execute("UPDATE categories SET name=?,sort=?,hidden=? WHERE id=?", (body.name.strip(), body.sort, int(body.hidden), cid))
+    log_admin(c, admin["username"], "category_update", body.name)
+    c.commit(); r = c.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone(); c.close()
+    if not r: raise HTTPException(404, "Categoria non trovata")
+    return dict(r)
+
+@app.delete("/api/categories/{cid}")
+def category_delete(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); c.execute("DELETE FROM categories WHERE id=?", (cid,))
+    log_admin(c, admin["username"], "category_delete", str(cid))
+    c.commit(); c.close(); return {"ok": True}
+
+@app.post("/api/bonus/distribute")
+def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    if body.amount_cents <= 0: raise HTTPException(400, "Importo non valido")
+    c = db(); rows = c.execute("SELECT * FROM customers WHERE blocked=0").fetchall()
+    targets = []
+    for r in rows:
+        lvl, _ = vip_level(c, r)
+        if body.target == "all": targets.append(r)
+        elif body.target == "silver" and lvl in ("Silver", "Gold", "Reseller"): targets.append(r)
+        elif body.target == "gold" and lvl in ("Gold", "Reseller"): targets.append(r)
+        elif body.target == "reseller" and lvl == "Reseller": targets.append(r)
+    for r in targets:
+        add_balance(c, r["id"], body.amount_cents, "bonus", body.reason, None, admin["username"])
+        if r["telegram_id"]: notify_telegram(r["telegram_id"], f"🎁 <b>Bonus ricevuto!</b>\\n\\nHai ricevuto <b>{eur_fmt(body.amount_cents)}</b> di saldo. {esc_html(body.reason)}")
+    log_admin(c, admin["username"], "bonus_distribute", f"{body.amount_cents} x {len(targets)} ({body.target})")
+    c.commit(); c.close()
+    return {"recipients": len(targets)}
+
+@app.get("/api/dashboard")
+def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); now = int(time.time()); day = 86400
+    def one(sql, args=()): return c.execute(sql, args).fetchone()["n"]
+    def rev(since): return c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')", (since,)).fetchone()["s"]
+    top = c.execute("SELECT name, SUM(qty) q, SUM(price_cents*qty) s FROM order_items GROUP BY name ORDER BY q DESC LIMIT 5").fetchall()
+    expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at<? ORDER BY s.expires_at LIMIT 10", (now + 7 * day,)).fetchall()
+    inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu LEFT JOIN orders o ON o.customer_id=cu.id GROUP BY cu.id HAVING last_o IS NULL OR last_o<? LIMIT 10", (now - 30 * day,)).fetchall()
+    data = {
+        "users": one("SELECT COUNT(*) n FROM bot_users"), "customers": one("SELECT COUNT(*) n FROM customers"),
+        "orders_pending": one("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')"),
+        "orders_completed": one("SELECT COUNT(*) n FROM orders WHERE status='Completato'"),
+        "revenue_day": rev(now - day), "revenue_week": rev(now - 7 * day), "revenue_month": rev(now - 30 * day),
+        "balances_total": c.execute("SELECT COALESCE(SUM(balance_cents),0) s FROM customers").fetchone()["s"],
+        "products_active": one("SELECT COUNT(*) n FROM products WHERE visible=1"),
+        "products_out": one("SELECT COUNT(*) n FROM products WHERE visible=1 AND stock=0"),
+        "subs_active": one("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at>?", (now,)),
+        "subs_expiring": one("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at BETWEEN ? AND ?", (now, now + 3 * day)),
+        "referrals_valid": one("SELECT COUNT(*) n FROM referrals WHERE bonus_paid=1"),
+        "bonus_total": c.execute("SELECT COALESCE(SUM(delta_cents),0) s FROM balance_movements WHERE type IN ('bonus','referral')").fetchone()["s"],
+        "top_products": [dict(r) for r in top],
+        "expiring": [dict(r) for r in expiring],
+        "inactive": [dict(r) for r in inactive],
+    }
+    c.close(); return data
+
+@app.get("/api/logs")
+def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); rows = c.execute("SELECT * FROM admin_logs ORDER BY id DESC LIMIT 100").fetchall(); c.close()
+    return {"logs": [dict(r) for r in rows]}
+
+@app.get("/api/export.json")
+def export_json(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db()
+    out = {}
+    for t in ("products", "customers", "orders", "order_items", "subscriptions", "balance_movements", "coupons", "referrals"):
+        out[t] = [dict(r) for r in c.execute(f"SELECT * FROM {t}")]
+    out["exported_at"] = int(time.time())
+    c.close(); return out
