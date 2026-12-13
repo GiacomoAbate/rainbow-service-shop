@@ -74,6 +74,14 @@ html{scroll-behavior:smooth}
 ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:#2c2c3d;border-radius:8px}::-webkit-scrollbar-track{background:transparent}
 body{background:radial-gradient(900px 500px at 50% -120px,rgba(233,180,76,.07),transparent 60%),var(--bg)}
 header{box-shadow:0 8px 24px rgba(0,0,0,.35)}
+header{transition:padding .18s ease}
+header.compact{padding:8px 16px 6px}
+header.compact .greet-sub{display:none}
+header.compact #shopNote{display:none!important}
+header.compact .avatar,header.compact .avatar-fallback{width:34px!important;height:34px!important;font-size:15px!important}
+header.compact .greet-name{font-size:16px}
+header.compact .hbtns button{padding:7px 10px;font-size:13px}
+header.compact .searchwrap{margin-top:6px}
 .avatar,.avatar-fallback{box-shadow:0 0 0 3px rgba(233,180,76,.15)}
 .card{border-radius:18px;transition:transform .15s ease,border-color .15s ease}
 .card img{height:130px;border-radius:14px;border:1px solid rgba(255,255,255,.05)}
@@ -318,7 +326,7 @@ function askConfirm(text, okLabel){return new Promise(res=>{_cmResolve=res; docu
 function cmClose(v){const m=document.getElementById('confirmModal'); m.classList.add('hidden'); m.style.display='none'; if(_cmResolve){_cmResolve(v); _cmResolve=null;}}
 document.addEventListener('DOMContentLoaded',()=>{applyLang(); document.getElementById('cmYes').onclick=()=>cmClose(true); document.getElementById('cmNo').onclick=()=>cmClose(false); document.getElementById('confirmModal').addEventListener('click',e=>{if(e.target.id==='confirmModal')cmClose(false);});});
 function toast(t){document.getElementById('msg').innerHTML='<div class="toast">'+esc(t)+'</div>'; setTimeout(()=>document.getElementById('msg').innerHTML='',3500);}
-function show(v){const ld=document.getElementById('loader'); if(ld)ld.style.display='none'; const adm=(v==='admin'||v==='login'); ['searchRow','shopNote','cartBar','bottomNav','cartPill'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display=adm?'none':'';}); if(v!=='catalog'){['searchRow','shopNote'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display='none';});} const _cb=document.getElementById('cartBar'); if(_cb&&!adm){const _cn=Object.values(cart).reduce((a,b)=>a+b,0); _cb.style.display=_cn?'':'none'; const _cp2=document.getElementById('cartPill'); if(_cp2)_cp2.style.display=_cn?'':'none';} document.body.style.paddingBottom=adm?'24px':'';['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
+function show(v){document.querySelectorAll('#bottomNav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v)); window.scrollTo(0,0); const _h=document.querySelector('header'); if(_h)_h.classList.remove('compact'); const ld=document.getElementById('loader'); if(ld)ld.style.display='none'; const adm=(v==='admin'||v==='login'); ['searchRow','shopNote','cartBar','bottomNav','cartPill'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display=adm?'none':'';}); if(v!=='catalog'){['searchRow','shopNote'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display='none';});} const _cb=document.getElementById('cartBar'); if(_cb&&!adm){const _cn=Object.values(cart).reduce((a,b)=>a+b,0); _cb.style.display=_cn?'':'none'; const _cp2=document.getElementById('cartPill'); if(_cp2)_cp2.style.display=_cn?'':'none';} document.body.style.paddingBottom=adm?'24px':'';['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
  document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView',profile:'profileView',support:'supportView'}[v]).classList.remove('hidden');
  if(tg){ if(v==='cart'){tg.MainButton.setText('Invia ordine'); tg.MainButton.show(); tg.MainButton.onClick(sendOrder);} else tg.MainButton.hide();
   if(v!=='catalog'){tg.BackButton.show(); tg.BackButton.onClick(()=>show('catalog'));} else tg.BackButton.hide(); }}
@@ -383,6 +391,7 @@ function renderCartTotals(){const sub=cartTotal(); const vipAmt=myProfile?Math.f
  document.getElementById('payInfo').textContent=myProfile?(t('yourbalance')+': '+eur(bal)+(bal>=tot?t('coversall'):(bal>0?t('coverspart').replace('{a}',eur(bal)).replace('{b}',eur(tot-bal)):t('earnbal')))):t('openfromtg');}
 function navGo(v){document.querySelectorAll('#bottomNav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
  if(v==='cart'){refreshProfile().then(renderCart);} if(v==='profile'){openProfile(); return;} if(v==='support'){renderSupport();} show(v);}
+window.addEventListener('scroll',()=>{const h=document.querySelector('header'); if(h)h.classList.toggle('compact',window.scrollY>40);},{passive:true});
 let supportUrl='https://t.me/RainbowServiceShopBot'; function openSupport(){const u=supportUrl; if(tg&&tg.openTelegramLink)tg.openTelegramLink(u); else window.open(u,'_blank');}
 async function renderSupport(){try{const s=await api('/api/settings'); if(s.support_url)supportUrl=s.support_url; const ft=(LANG==='en'&&(s.faq_text_en||'').trim())?s.faq_text_en:(s.faq_text||''); document.getElementById('faqBox').className='card faq'; document.getElementById('faqBox').innerHTML=ft.split(/\n\s*\n/).filter(x=>x.trim()).map(b=>{const ls=b.trim().split('\n'); const q=ls[0]; const a=ls.slice(1).join(' '); return '<details><summary>'+esc(q)+'</summary>'+(a?'<p>'+esc(a)+'</p>':'')+'</details>';}).join('')||esc(ft).replace(/\n/g,'<br>');}catch(e){}}
 const catIcons={'Abbonamenti':'👑','Servizi':'⚡','Bundle':'🎁','Altro':'⚙️','Streaming':'📺','Generale':'🛍️','Pannelli':'🖥️','Reseller':'🤝','Master':'👑','Crediti':'💳'};
