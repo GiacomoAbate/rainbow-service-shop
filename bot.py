@@ -311,6 +311,10 @@ def welcome_caption(user):
     bal = eur((customer_of(user.get('id')) or {'balance_cents':0})['balance_cents'])
     _st = settings()
     maint = ""
+    try:
+        _c = db(); _w = _c.execute("SELECT code FROM coupons WHERE code='BENVENUTO10' AND active=1").fetchone(); _c.close()
+        if _w: maint += ("\n\n🎟️ <b>10% off your first order</b> with code <b>BENVENUTO10</b>" if lang_of(user) == "en" else "\n\n🎟️ <b>-10% sul primo ordine</b> con il codice <b>BENVENUTO10</b>")
+    except Exception: pass
     if _st.get("maintenance") == "1":
         maint = ("\n\n🛠 <b>Shop under maintenance</b>\n" + html.escape(_st.get("maintenance_msg") or "")) if lang_of(user) == "en" else ("\n\n🛠 <b>Negozio in manutenzione</b>\n" + html.escape(_st.get("maintenance_msg") or ""))
     if lang_of(user) == "en":

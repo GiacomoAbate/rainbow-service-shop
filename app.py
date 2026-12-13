@@ -185,6 +185,12 @@ def init_db():
                 "payment_text": "Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte."}
     for k, v in defaults.items():
         c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+    _cpcols = [r["name"] for r in c.execute("PRAGMA table_info(coupons)").fetchall()]
+    if "first_order" not in _cpcols: c.execute("ALTER TABLE coupons ADD COLUMN first_order INTEGER DEFAULT 0")
+    wmig = c.execute("SELECT value FROM settings WHERE key='welcome_coupon_v1'").fetchone()
+    if not wmig:
+        c.execute("INSERT INTO coupons(code,kind,value,expires_at,max_uses,max_per_customer,min_order_cents,active,created_at,first_order) VALUES('BENVENUTO10','percent',10,NULL,0,1,0,1,?,1) ON CONFLICT(code) DO NOTHING", (int(time.time()),))
+        c.execute("INSERT INTO settings(key,value) VALUES('welcome_coupon_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
     lmig = c.execute("SELECT value FROM settings WHERE key='payment_link_v1'").fetchone()
     if not lmig:
         c.execute("INSERT INTO settings(key,value) VALUES('payment_text',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -642,7 +648,7 @@ class OrderIn(BaseModel):
     coupon_code: str = ""; pay_with_balance: bool = False
 class CouponIn(BaseModel):
     code: str; kind: str = "percent"; value: int; expires_at: Optional[int] = None
-    max_uses: int = 0; max_per_customer: int = 1; min_order_cents: int = 0; active: bool = True
+    max_uses: int = 0; max_per_customer: int = 1; min_order_cents: int = 0; active: bool = True; first_order: bool = False
 class BalanceAdjust(BaseModel):
     delta_cents: int; reason: str = ""
 class VipIn(BaseModel):
@@ -918,6 +924,9 @@ def validate_coupon(c, code, customer_id, subtotal):
     if customer_id:
         mine = c.execute("SELECT COUNT(*) n FROM coupon_uses WHERE coupon_id=? AND customer_id=?", (cp["id"], customer_id)).fetchone()["n"]
         if mine >= int(cp["max_per_customer"]): raise HTTPException(400, "Hai già usato questo coupon")
+        if int(cp["first_order"] or 0):
+            done = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status='Completato'", (customer_id,)).fetchone()["n"]
+            if done: raise HTTPException(400, "Coupon valido solo sul primo ordine")
     amt = subtotal * int(cp["value"]) // 100 if cp["kind"] == "percent" else min(int(cp["value"]), subtotal)
     return cp, amt
 
@@ -1333,8 +1342,8 @@ def coupon_create(body: CouponIn, authorization: Optional[str] = Header(None), x
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "coupons")
     c = db()
     try:
-        cur = c.execute("INSERT INTO coupons(code,kind,value,expires_at,max_uses,max_per_customer,min_order_cents,active,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                        (body.code.strip().upper(), body.kind, body.value, body.expires_at, body.max_uses, body.max_per_customer, body.min_order_cents, int(body.active), int(time.time())))
+        cur = c.execute("INSERT INTO coupons(code,kind,value,expires_at,max_uses,max_per_customer,min_order_cents,active,created_at,first_order) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (body.code.strip().upper(), body.kind, body.value, body.expires_at, body.max_uses, body.max_per_customer, body.min_order_cents, int(body.active), int(time.time()), int(body.first_order)))
     except sqlite3.IntegrityError:
         c.close(); raise HTTPException(409, "Codice coupon già esistente")
     log_admin(c, admin["username"], "coupon_create", body.code.upper())
