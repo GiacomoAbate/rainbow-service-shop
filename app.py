@@ -693,9 +693,28 @@ def expiry_job():
             pass
         time.sleep(6 * 3600)
 
+def health_watchdog():
+    fails = 0; last_alert = 0
+    while True:
+        time.sleep(300)
+        try:
+            c = db(); c.execute("SELECT 1").fetchone(); c.close(); fails = 0
+        except Exception:
+            fails += 1
+            if fails >= 3 and time.time() - last_alert > 3600:
+                last_alert = time.time()
+                try:
+                    c = db(); orow = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone(); c.close()
+                    ochat = OWNER_CHAT_ID or ((orow["chat_id"] or orow["telegram_id"]) if orow else "")
+                except Exception:
+                    ochat = OWNER_CHAT_ID
+                if ochat: notify_telegram(ochat, "⚠️ <b>Avviso tecnico negozio</b>\n\nIl database non risponde da alcuni minuti: i clienti potrebbero vedere caricamenti lenti. Sto già riprovando in automatico; se il problema continua, potrebbe servire un riavvio da Render.")
+            if fails >= 3: fails = 0
+
 @app.on_event("startup")
 def _start_expiry_job():
     threading.Thread(target=expiry_job, daemon=True).start()
+    threading.Thread(target=health_watchdog, daemon=True).start()
 threading.Thread(target=broadcast_job, daemon=True).start()
 def _translate_backfill():
     try:
@@ -1488,6 +1507,17 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
     c.commit(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close()
     if status != old_status: notify_customer_status(r, status)
     return out
+
+@app.post("/api/orders/{oid}/cancel-mine")
+def cancel_my_order(oid: int, x_telegram_init_data: Optional[str] = Header(None)):
+    _, tg = current_admin(None, x_telegram_init_data)
+    if not tg: raise HTTPException(401, "Apri il negozio da Telegram")
+    c = db(); r = c.execute("SELECT o.status, cu.telegram_id FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.id=?", (oid,)).fetchone()
+    if not r or str(r["telegram_id"]) != str(tg.get("id")): c.close(); raise HTTPException(404, "Ordine non trovato")
+    if r["status"] not in ("In attesa", "Da verificare"): c.close(); raise HTTPException(400, "Questo ordine non può più essere annullato: scrivici in assistenza")
+    c.close()
+    apply_order_status(oid, "Annullato", "customer:" + str(tg.get("id")))
+    return {"ok": True}
 
 @app.patch("/api/orders/{oid}")
 def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):

@@ -212,7 +212,7 @@ def users_text():
 def export_csv(chat_id):
     try:
         c = db()
-        cust = c.execute("SELECT c.id, c.name, c.telegram_id, b.username, c.blocked, COUNT(o.id) orders, COALESCE(SUM(o.total_cents),0) spent FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id LEFT JOIN orders o ON o.customer_id=c.id GROUP BY c.id ORDER BY c.id").fetchall()
+        cust = c.execute("SELECT c.id, c.name, c.telegram_id, b.username, c.blocked, COUNT(CASE WHEN o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN o.id END) orders, COALESCE(SUM(CASE WHEN o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN o.total_cents ELSE 0 END),0) spent FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id LEFT JOIN orders o ON o.customer_id=c.id GROUP BY c.id ORDER BY c.id").fetchall()
         ords = c.execute("SELECT o.id, o.customer_name, o.total_cents, o.status, o.created_at FROM orders o ORDER BY o.id").fetchall()
         c.close()
         c1 = "id;nome;telegram_id;username;bloccato;ordini;speso_eur\n" + "\n".join(f"{r['id']};{r['name']};{r['telegram_id'] or ''};{r['username'] or ''};{r['blocked']};{r['orders']};{r['spent']/100:.2f}" for r in cust)
@@ -231,18 +231,23 @@ def stats_alert_text():
         cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')").fetchone()["n"]
         ut = c.execute("SELECT COUNT(*) n FROM customers").fetchone()["n"]
         c.close()
-        return f"📊 STATISTICHE\n\n👥 Clienti: {cu}\n📦 Ordini totali: {o['n']}\n🆕 Nuovi da gestire: {nu}\n💶 Incassi confermati: {eur(o['s'])}\n🛍️ Prodotti attivi: {p}"
+        return f"📊 STATISTICHE\n\n🙋 Utenti: {ut}\n🛍️ Clienti: {cu}\n📦 Ordini totali: {o['n']}\n🆕 Nuovi da gestire: {nu}\n💶 Incassi confermati: {eur(o['s'])}\n🛍️ Prodotti attivi: {p}"
     except Exception:
         return "Statistiche non disponibili."
 
 def do_broadcast(chat_id, pending, mid=None, has_photo=False):
     targets = segment_recipients(pending.get("segment", "all"))
     ok = fail = 0
+    _kb_bc = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": SHOP_URL}}]]} if PUBLIC_URL else None
     for tid in targets:
         if pending.get("photo"):
-            r = api_call("sendPhoto", {"chat_id": tid, "photo": pending["photo"], "caption": pending.get("text", ""), "parse_mode": "HTML"})
+            _pl = {"chat_id": tid, "photo": pending["photo"], "caption": pending.get("text", ""), "parse_mode": "HTML"}
+            if _kb_bc: _pl["reply_markup"] = _kb_bc
+            r = api_call("sendPhoto", _pl)
         else:
-            r = api_call("sendMessage", {"chat_id": tid, "text": pending.get("text", ""), "parse_mode": "HTML"})
+            _pl = {"chat_id": tid, "text": pending.get("text", ""), "parse_mode": "HTML"}
+            if _kb_bc: _pl["reply_markup"] = _kb_bc
+            r = api_call("sendMessage", _pl)
         if r and r.get("ok"): ok += 1
         else: fail += 1
         time.sleep(0.05)
@@ -639,7 +644,8 @@ def run_bot():
             {"command": "servizi", "description": "I miei servizi e scadenze"},
             {"command": "profilo", "description": "Il mio profilo e livello VIP"},
             {"command": "saldo", "description": "Il mio saldo"},
-            {"command": "id", "description": "Il mio ID Telegram"}]})
+            {"command": "id", "description": "Il mio ID Telegram"},
+            {"command": "oggi", "description": "Riepilogo di oggi (proprietario)"}]})
         api_call("setMyShortDescription", {"short_description": "Rainbow Service Shop: abbonamenti streaming premium, ordini in pochi tocchi."})
         api_call("setMyDescription", {"description": "Benvenuto in Rainbow Service Shop 🌈\nAbbonamenti streaming premium con attivazione rapida.\n\nTocca 🛍️ APRI IL NEGOZIO per vedere il catalogo, ordina e scrivici in assistenza per l'attivazione."})
         print("Comandi e descrizioni impostati")
@@ -751,6 +757,20 @@ def run_bot():
                     send(chat, services_text(user), welcome_keyboard(admin_role(user.get("id")), None, lang_of(user)))
                 elif text.startswith("/profilo"):
                     send(chat, profile_text(user), welcome_keyboard(admin_role(user.get("id")), None, lang_of(user)))
+                elif text.startswith("/oggi"):
+                    if admin_role(user.get("id")) == "owner":
+                        try:
+                            _c = db(); _now = int(time.time()); _day = _now - 86400
+                            _o = _c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) tot FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (_day,)).fetchone()
+                            _p = _c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
+                            _e = _c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (_now + 3*86400,)).fetchone()["n"]
+                            _u = _c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=?", (_day,)).fetchone()["n"]
+                            _c.close()
+                            send(chat, f"📊 <b>Oggi nel negozio</b>\n\n📦 Ordini ultime 24h: <b>{_o['n']}</b> · Incassi confermati: <b>{eur(_o['tot'])}</b>\n⏳ Ordini da gestire: <b>{_p}</b>\n⏰ Servizi in scadenza (3 giorni): <b>{_e}</b>\n🙋 Nuovi utenti: <b>{_u}</b>", welcome_keyboard("owner"))
+                        except Exception:
+                            send(chat, "⚠️ Riepilogo non disponibile in questo momento.", welcome_keyboard("owner"))
+                    else:
+                        send_welcome(chat, user)
                 elif text.startswith("/saldo"):
                     send(chat, balance_text(user), welcome_keyboard(admin_role(user.get("id")), None, lang_of(user)))
                 elif text.startswith("/start") or text.startswith("/negozio") or text.startswith("/menu"):
