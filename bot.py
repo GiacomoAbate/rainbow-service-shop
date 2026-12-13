@@ -54,6 +54,12 @@ def record_user(user, start_payload=""):
         code = (existing["referral_code"] if existing else None) or ("r" + format(int(tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(tid) % 1296, "x").rjust(2, "0"))
         c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name, last_seen=excluded.last_seen",
                   (tid, user.get("username"), user.get("first_name"), int(time.time()), code))
+        try:
+            if user.get("username"):
+                _full2 = " ".join(x for x in [(user.get("first_name") or "").strip(), (user.get("last_name") or "").strip()] if x)
+                c.execute("UPDATE customers SET telegram_id=?, name=? WHERE (telegram_id IS NULL OR telegram_id='') AND lower(name)=lower(?)", (tid, _full2 or ("@" + user.get("username")), "@" + user.get("username")))
+        except Exception:
+            pass
         if is_new and start_payload.startswith("ref_"):
             ref_code = start_payload[4:]
             referrer = c.execute("SELECT telegram_id FROM bot_users WHERE referral_code=?", (ref_code,)).fetchone()
@@ -199,7 +205,7 @@ def recipients():
 def users_text():
     try:
         c = db()
-        tot = c.execute("SELECT COUNT(*) n FROM customers").fetchone()["n"]
+        tot = c.execute("SELECT COUNT(*) n FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))").fetchone()["n"]
         cust = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')").fetchone()["n"]
         blocked = c.execute("SELECT COUNT(*) n FROM customers WHERE blocked=1").fetchone()["n"]
         last = c.execute("SELECT c.name, c.telegram_id, b.username FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id WHERE c.id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) ORDER BY c.id DESC LIMIT 10").fetchall()
@@ -229,7 +235,7 @@ def stats_alert_text():
         o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
         nu = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
         cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')").fetchone()["n"]
-        ut = c.execute("SELECT COUNT(*) n FROM customers").fetchone()["n"]
+        ut = c.execute("SELECT COUNT(*) n FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))").fetchone()["n"]
         c.close()
         return f"📊 STATISTICHE\n\n🙋 Utenti: {ut}\n🛍️ Clienti: {cu}\n📦 Ordini totali: {o['n']}\n🆕 Nuovi da gestire: {nu}\n💶 Incassi confermati: {eur(o['s'])}\n🛍️ Prodotti attivi: {p}"
     except Exception:
@@ -258,7 +264,7 @@ def do_broadcast(chat_id, pending, mid=None, has_photo=False):
 def send(chat_id, text, reply_markup=None):
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
     if reply_markup: payload["reply_markup"] = reply_markup
-    api_call("sendMessage", payload)
+    return api_call("sendMessage", payload)
 
 def db():
     import dbconn
@@ -330,6 +336,9 @@ def welcome_keyboard(role, perms=None, lang="it", shop_url=None):
     rows = []
     if PUBLIC_URL:
         rows.append([{"text": "🛍️ OPEN THE SHOP" if en else "🛍️ APRI IL NEGOZIO", "web_app": {"url": shop_url or SHOP_URL}}])
+    if PUBLIC_URL:
+        rows.append([{"text": "📢 Announcements" if en else "📢 Annunci", "callback_data": "annunci"},
+                     {"text": "🎁 Gifts" if en else "🎁 Regali", "web_app": {"url": PUBLIC_URL + "/?view=gifts"}}])
     rows.append([{"text": "📦 My Orders" if en else "📦 I miei ordini", "callback_data": "orders"},
                  {"text": "📺 My Services" if en else "📺 I miei servizi", "callback_data": "services"}])
     rows.append([{"text": "👤 Profile" if en else "👤 Profilo", "callback_data": "profile"},
@@ -427,7 +436,7 @@ def stats_text():
         c = db()
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
         o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
-        ut = c.execute("SELECT COUNT(*) n FROM customers").fetchone()["n"]
+        ut = c.execute("SELECT COUNT(*) n FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))").fetchone()["n"]
         cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')").fetchone()["n"]
         c.close()
         return ("📊 <b>Statistiche negozio</b>\n\n"
@@ -606,6 +615,17 @@ def handle_callback(cq):
         _rlink = f"https://t.me/RainbowServiceShopBot?start=ref_{_code}" if _code else ""
         _rows = ([[{"text": "📤 Condividi il mio link", "url": "https://t.me/share/url?url=" + _q(_rlink) + "&text=" + _q("Prova Rainbow Service Shop: abbonamenti streaming premium 🌈")}]] if _rlink else [])
         edit_msg(chat, mid, referral_text(user), with_back({"inline_keyboard": _rows}, "welcome", lang_of(user)), has_photo)
+    elif data == "annunci":
+        try:
+            c = db(); _rows = c.execute("SELECT title,text,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 10").fetchall(); c.close()
+        except Exception:
+            _rows = []
+        if _rows:
+            _txt = "📢 <b>Annunci</b>\n\n" + "\n\n".join(("📌 " if r["pinned"] else "") + f"<b>{html.escape(r['title'] or 'Annuncio')}</b>\n{html.escape(r['text'])}" for r in _rows)
+        else:
+            _txt = "📢 <b>Annunci</b>\n\nNessun annuncio al momento."
+        _kb = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": SHOP_URL}}], [{"text": "⬅️ Indietro", "callback_data": "welcome"}]]} if PUBLIC_URL else with_back(welcome_keyboard(role, admin_perms(user.get("id"))), "welcome")
+        edit_msg(chat, mid, _txt, _kb, has_photo); return
     elif data == "faq":
         _en = lang_of(user) == "en"
         _blocks = faq_blocks(user)
@@ -764,7 +784,7 @@ def run_bot():
                             _o = _c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) tot FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (_day,)).fetchone()
                             _p = _c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
                             _e = _c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (_now + 3*86400,)).fetchone()["n"]
-                            _u = _c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=?", (_day,)).fetchone()["n"]
+                            _u = _c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=? AND ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))", (_day,)).fetchone()["n"]
                             _c.close()
                             send(chat, f"📊 <b>Oggi nel negozio</b>\n\n📦 Ordini ultime 24h: <b>{_o['n']}</b> · Incassi confermati: <b>{eur(_o['tot'])}</b>\n⏳ Ordini da gestire: <b>{_p}</b>\n⏰ Servizi in scadenza (3 giorni): <b>{_e}</b>\n🙋 Nuovi utenti: <b>{_u}</b>", welcome_keyboard("owner"))
                         except Exception:
