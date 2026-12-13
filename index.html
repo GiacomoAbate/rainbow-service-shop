@@ -51,7 +51,7 @@ details summary{cursor:pointer;padding:6px 0}
 </section>
 <section id="cartView" class="hidden"><h2>Carrello</h2><div id="cartList"></div>
  <h2>Dati per l'ordine</h2>
- <label>Nome</label><input id="cName"><label>Telefono</label><input id="cPhone">
+ <label>Nome</label><input id="cName">
  <label>Venditore (facoltativo)</label><select id="cSeller"><option value="">Nessuno / diretto</option></select>
  <label>Nota</label><textarea id="cNote"></textarea>
  <button id="orderBtn" style="width:100%">Invia ordine</button>
@@ -138,7 +138,7 @@ document.getElementById('cartBtn').onclick=()=>{renderCart(); show('cart');};
 async function sendOrder(){try{const items=Object.entries(cart).map(([id,q])=>({product_id:+id,qty:q}));
  if(!items.length)return toast('Carrello vuoto');
  const name=document.getElementById('cName').value.trim(); if(!name)return toast('Inserisci il nome');
- const d=await api('/api/orders',{method:'POST',body:JSON.stringify({customer_name:name,phone:document.getElementById('cPhone').value,note:document.getElementById('cNote').value,seller_code:document.getElementById('cSeller').value,items})});
+ const d=await api('/api/orders',{method:'POST',body:JSON.stringify({customer_name:name,note:document.getElementById('cNote').value,seller_code:document.getElementById('cSeller').value,items})});
  cart={}; renderCart(); toast('Ordine #'+d.order.id+' inviato! Totale '+eur(d.order.total_cents)); show('catalog');
  if(tg&&tg.sendData)try{tg.sendData(JSON.stringify({order_id:d.order.id}));}catch(e){}
 }catch(e){toast(e.message);}}
@@ -180,17 +180,22 @@ async function saveProduct(){try{await api('/api/products',{method:'POST',body:J
  photo_url:document.getElementById('pPhoto').value,visible:document.getElementById('pVis').checked})}); toast('Prodotto salvato'); renderProducts();}catch(e){toast(e.message);}}
 async function delP(id){await api('/api/products/'+id,{method:'DELETE'}); renderProducts();}
 async function toggleP(id){const p=products.find(x=>x.id===id); await api('/api/products/'+id,{method:'PATCH',body:JSON.stringify({...p,visible:!p.visible})}); renderProducts();}
+let orderFilter='all';
 async function renderOrders(){const d=await api('/api/orders'); const sellers=me.role==='owner'?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
- document.getElementById('tab-orders').innerHTML='<h2>Ordini</h2>'+(d.orders.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${eur(o.total_cents)} · ${esc(o.status)}
- <div class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}</div><div class="mut">${esc(o.phone||'')} ${esc(o.note||'')}</div>
+ const sName=id=>{const x=sellers.find(a=>a.id===id); return x?x.name:null;};
+ const shown=me.role==='owner'&&orderFilter!=='all'?d.orders.filter(o=>orderFilter==='direct'?!o.seller_admin_id:o.seller_admin_id===+orderFilter):d.orders;
+ document.getElementById('tab-orders').innerHTML='<h2>Ordini</h2>'+(me.role==='owner'?`<label>Mostra ordini di</label><select onchange="orderFilter=this.value;renderOrders()"><option value="all" ${orderFilter==='all'?'selected':''}>Tutti (anche sotto-admin)</option><option value="direct" ${orderFilter==='direct'?'selected':''}>Diretti</option>${sellers.map(x=>`<option value="${x.id}" ${orderFilter==x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`:'')+(shown.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${eur(o.total_cents)} · ${esc(o.status)}${me.role==='owner'?` · <span style="color:var(--gold)">${o.seller_admin_id?('Venditore: '+esc(sName(o.seller_admin_id)||'')):'Diretto'}</span>`:''}
+ <div class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}</div>${o.note?`<div class="mut">📝 ${esc(o.note)}</div>`:''}
  <select onchange="setStatus(${o.id},this.value)">${['Nuovo','Confermato','Pronto','Consegnato','Annullato'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
  ${me.role==='owner'?`<label>Assegna venditore</label><select onchange="assignSeller(${o.id},this.value)"><option value="0">Nessuno</option>${sellers.map(s=>`<option value="${s.id}" ${s.id===o.seller_admin_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select>`:''}
  </div>`).join('')||'<p class="mut">Nessun ordine</p>');}
 async function setStatus(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({status:v})}); renderOrders();}
 async function assignSeller(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({seller_admin_id:+v})}); renderOrders();}
-async function renderCustomers(){const d=await api('/api/customers');
- document.getElementById('tab-customers').innerHTML='<h2>Clienti</h2><table><tr><th>Nome</th><th>Telefono</th></tr>'+
- d.customers.map(c=>`<tr><td>${esc(c.name)}</td><td>${esc(c.phone||'')}</td></tr>`).join('')+'</table>';}
+async function renderCustomers(){const d=await api('/api/customers'); const owner=me.role==='owner';
+ const sellers=owner?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
+ const sName=id=>{const x=sellers.find(a=>a.id===id); return x?x.name:'Diretto';};
+ document.getElementById('tab-customers').innerHTML='<h2>Clienti</h2><table><tr><th>Nome</th>'+(owner?'<th>Venditore</th>':'')+'</tr>'+
+ d.customers.map(c=>`<tr><td>${esc(c.name)}</td>${owner?`<td>${esc(sName(c.seller_admin_id))}</td>`:''}</tr>`).join('')+'</table>';}
 async function renderTeam(){const d=await api('/api/admins');
  document.getElementById('tab-team').innerHTML=`<h2>Aggiungi sotto-admin</h2>
  <label>Nome</label><input id="aName">
