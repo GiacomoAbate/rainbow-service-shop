@@ -68,9 +68,10 @@ def vip_of(cust):
         return "Bronze", 0
 
 def profile_text(user):
+    en = lang_of(user) == "en"
     cust = customer_of(user.get("id"))
     if not cust:
-        return f"👤 <b>Il tuo profilo</b>\n\nCiao {html.escape(user.get('first_name') or '')}! Non hai ancora effettuato acquisti.\nApri il catalogo per iniziare."
+        return (f"👤 <b>Your profile</b>\n\nHi {html.escape(user.get('first_name') or '')}! You have not purchased anything yet.\nOpen the catalog to get started." if en else f"👤 <b>Il tuo profilo</b>\n\nCiao {html.escape(user.get('first_name') or '')}! Non hai ancora effettuato acquisti.\nApri il catalogo per iniziare.")
     lvl, spent = vip_of(cust)
     try:
         c = db()
@@ -79,39 +80,46 @@ def profile_text(user):
         c.close()
     except Exception:
         subs, n_orders = [], 0
-    sub_txt = "\n".join(f"📺 {html.escape(r['product_name'])} — scade {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))}" for r in subs) or "Nessun servizio attivo."
+    sub_txt = "\n".join(f"📺 {html.escape(r['product_name'])} — {'expires' if en else 'scade'} {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))}" for r in subs) or ("No active services." if en else "Nessun servizio attivo.")
+    if en:
+        return (f"👤 <b>Your profile</b>\n\n👑 VIP level: <b>{lvl}</b>\n💰 Balance: <b>{eur(cust['balance_cents'])}</b>\n🛒 Total spent: {eur(spent)}\n📦 Orders: {n_orders}\n\n<b>Your services:</b>\n{sub_txt}")
     return (f"👤 <b>Il tuo profilo</b>\n\n👑 Livello VIP: <b>{lvl}</b>\n💰 Saldo: <b>{eur(cust['balance_cents'])}</b>\n🛒 Totale speso: {eur(spent)}\n📦 Ordini: {n_orders}\n\n<b>I tuoi servizi:</b>\n{sub_txt}")
 
 def balance_text(user):
+    en = lang_of(user) == "en"
     cust = customer_of(user.get("id"))
-    if not cust: return "👑 <b>Saldo</b>\n\nSaldo: <b>€0,00</b>\nPer ricaricare, scrivici qui in assistenza."
+    if not cust: return ("👑 <b>Balance</b>\n\nBalance: <b>€0.00</b>\nYour balance grows with bonuses and referrals." if en else "👑 <b>Saldo</b>\n\nSaldo: <b>€0,00</b>\nIl saldo si accumula con bonus e referral.")
     try:
         c = db()
         moves = c.execute("SELECT * FROM balance_movements WHERE customer_id=? ORDER BY id DESC LIMIT 8", (cust["id"],)).fetchall()
         c.close()
     except Exception:
         moves = []
-    lines = "\n".join(f"{'➕' if m['delta_cents']>=0 else '➖'} {eur(abs(m['delta_cents']))} — {html.escape(m['reason'] or m['type'])} ({time.strftime('%d/%m', time.localtime(m['created_at']))})" for m in moves) or "Nessun movimento."
-    pt = settings().get("payment_text") or ""
+    lines = "\n".join(f"{'➕' if m['delta_cents']>=0 else '➖'} {eur(abs(m['delta_cents']))} — {html.escape(m['reason'] or m['type'])} ({time.strftime('%d/%m', time.localtime(m['created_at']))})" for m in moves) or ("No movements." if en else "Nessun movimento.")
+    st = settings()
+    pt = (st.get("payment_text_en") if en and (st.get("payment_text_en") or "").strip() else st.get("payment_text")) or ""
+    if en:
+        return f"👑 <b>Your balance: {eur(cust['balance_cents'])}</b>\n\n<b>Latest movements:</b>\n{lines}\n\n💡 Your balance grows with bonuses and referrals and can pay for orders, even partially.\n\n💳 <b>Payments:</b>\n{html.escape(pt)}"
     return f"👑 <b>Il tuo saldo: {eur(cust['balance_cents'])}</b>\n\n<b>Ultimi movimenti:</b>\n{lines}\n\n💡 Il saldo si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte.\n\n💳 <b>Pagamenti:</b>\n{html.escape(pt)}"
 
 def services_text(user):
+    en = lang_of(user) == "en"
     cust = customer_of(user.get("id"))
-    if not cust: return "📺 <b>I miei servizi</b>\n\nNessun servizio attivo. Apri il catalogo per acquistare."
+    if not cust: return ("📺 <b>My services</b>\n\nNo active services. Open the catalog to buy." if en else "📺 <b>I miei servizi</b>\n\nNessun servizio attivo. Apri il catalogo per acquistare.")
     try:
         c = db()
         subs = c.execute("SELECT * FROM subscriptions WHERE customer_id=? ORDER BY expires_at DESC", (cust["id"],)).fetchall()
         c.close()
     except Exception:
         subs = []
-    if not subs: return "📺 <b>I miei servizi</b>\n\nNessun servizio attivo. Apri il catalogo per acquistare."
+    if not subs: return ("📺 <b>My services</b>\n\nNo active services. Open the catalog to buy." if en else "📺 <b>I miei servizi</b>\n\nNessun servizio attivo. Apri il catalogo per acquistare.")
     now = int(time.time()); out = []
     for r in subs:
         days = max(0, (int(r["expires_at"]) - now) // 86400)
-        state = "✅ Attivo" if r["status"] == "active" and int(r["expires_at"]) > now else "⏰ Scaduto"
-        cred = "\n🔑 Per le credenziali scrivici in assistenza"
-        out.append(f"{state} <b>{html.escape(r['product_name'])}</b>\nScadenza: {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))} ({days} giorni){cred}")
-    return "📺 <b>I miei servizi</b>\n\n" + "\n\n".join(out) + "\n\nPer rinnovare apri il catalogo: i giorni residui vengono conservati."
+        state = ("✅ Active" if en else "✅ Attivo") if r["status"] == "active" and int(r["expires_at"]) > now else ("⏰ Expired" if en else "⏰ Scaduto")
+        cred = "\n🔑 For credentials, message us in support" if en else "\n🔑 Per le credenziali scrivici in assistenza"
+        out.append(f"{state} <b>{html.escape(r['product_name'])}</b>\n{'Expires' if en else 'Scadenza'}: {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))} ({days} {'days' if en else 'giorni'}){cred}")
+    return ("📺 <b>My services</b>\n\n" if en else "📺 <b>I miei servizi</b>\n\n") + "\n\n".join(out) + ("\n\nTo renew, open the catalog: remaining days are kept." if en else "\n\nPer rinnovare apri il catalogo: i giorni residui vengono conservati.")
 
 def referral_text(user):
     try:
@@ -122,6 +130,8 @@ def referral_text(user):
         c.close()
         code = bu["referral_code"] if bu else ""
         amount = eur(int(st.get("referral_amount_cents", 100)))
+        if lang_of(user) == "en":
+            return (f"🎁 <b>Referral program</b>\n\nInvite your friends: on their first purchase you both get <b>{amount}</b> balance!\n\n🔗 Your link:\n<code>https://t.me/RainbowServiceShopBot?start=ref_{code}</code>\n\n👥 Invited: {stats['total']} · ✅ Valid: {stats['valid']}")
         return (f"🎁 <b>Programma referral</b>\n\nInvita i tuoi amici: al loro primo acquisto ricevete <b>{amount} a testa</b> di saldo!\n\n🔗 Il tuo link:\n<code>https://t.me/RainbowServiceShopBot?start=ref_{code}</code>\n\n👥 Invitati: {stats['total']} · ✅ Validi: {stats['valid']}")
     except Exception:
         return "Programma referral non disponibile."
@@ -261,18 +271,25 @@ def mention(user):
     name = html.escape(user.get("first_name") or "amico")
     return f'<a href="tg://user?id={user.get("id")}">{name}</a>'
 
-def welcome_keyboard(role, perms=None):
+def lang_of(user):
+    lc = ((user or {}).get("language_code") or "it").lower()
+    return "en" if lc.startswith("en") else "it"
+
+STATUS_EN = {'In attesa':'Pending','Da verificare':'To verify','Confermato':'Confirmed','In lavorazione':'Processing','Completato':'Completed','Rifiutato':'Rejected','Annullato':'Cancelled','Rimborsato':'Refunded'}
+
+def welcome_keyboard(role, perms=None, lang="it"):
+    en = lang == "en"
     rows = []
     if PUBLIC_URL:
-        rows.append([{"text": "🛍️ APRI IL NEGOZIO", "web_app": {"url": PUBLIC_URL}}])
-    rows.append([{"text": "📦 I Miei Ordini", "callback_data": "orders"},
-                 {"text": "📺 I Miei Servizi", "callback_data": "services"}])
-    rows.append([{"text": "👤 Profilo", "callback_data": "profile"},
-                 {"text": "👑 Saldo", "callback_data": "balance"}])
+        rows.append([{"text": "🛍️ OPEN THE SHOP" if en else "🛍️ APRI IL NEGOZIO", "web_app": {"url": PUBLIC_URL}}])
+    rows.append([{"text": "📦 My Orders" if en else "📦 I Miei Ordini", "callback_data": "orders"},
+                 {"text": "📺 My Services" if en else "📺 I Miei Servizi", "callback_data": "services"}])
+    rows.append([{"text": "👤 Profile" if en else "👤 Profilo", "callback_data": "profile"},
+                 {"text": "👑 Balance" if en else "👑 Saldo", "callback_data": "balance"}])
     rows.append([{"text": "🎁 Referral", "callback_data": "referral"},
                  {"text": "❓ FAQ", "callback_data": "faq"}])
-    rows.append([{"text": "🆘 Assistenza", "callback_data": "support"},
-                 {"text": "🆔 Il Mio ID", "callback_data": "myid"}])
+    rows.append([{"text": "🆘 Support" if en else "🆘 Assistenza", "callback_data": "support"},
+                 {"text": "🆔 My ID" if en else "🆔 Il Mio ID", "callback_data": "myid"}])
     if role in ("owner", "subadmin"):
         rows.append([{"text": "⚙️ Impostazioni", "callback_data": "settings"}])
     return {"inline_keyboard": rows}
@@ -291,6 +308,19 @@ def settings_keyboard(role, perms=None):
     return {"inline_keyboard": rows}
 
 def welcome_caption(user):
+    bal = eur((customer_of(user.get('id')) or {'balance_cents':0})['balance_cents'])
+    if lang_of(user) == "en":
+        return (
+            "🌐 <b>RAINBOW SERVICE</b> 🌈\n"
+            "━━━━━━━━━━━━━━━\n\n"
+            f"👋 Welcome {mention(user)} ⚽ to our <b>Automated ShopBot</b> 🛍️\n\n"
+            "✨ <i>The ultimate streaming experience.</i>\n"
+            "✅ Premium quality, exclusive catalog.\n"
+            "🛒 Order in a few taps, right from Telegram.\n"
+            f"👑 <b>Your balance: {bal}</b>\n\n"
+            "━━━━━━━━━━━━━━━\n\n"
+            "👇 <b>Choose an option:</b>"
+        )
     return (
         "🌐 <b>RAINBOW SERVICE</b> 🌈\n"
         "━━━━━━━━━━━━━━━\n\n"
@@ -298,7 +328,7 @@ def welcome_caption(user):
         "✨ <i>Un'esperienza streaming definitiva.</i>\n"
         "✅ Qualità premium, catalogo esclusivo.\n"
         "🛒 Ordina in pochi tocchi, direttamente da Telegram.\n"
-        f"👑 <b>Il tuo saldo: {eur((customer_of(user.get('id')) or {'balance_cents':0})['balance_cents'])}</b>\n\n"
+        f"👑 <b>Il tuo saldo: {bal}</b>\n\n"
         "━━━━━━━━━━━━━━━\n\n"
         "👇 <b>Seleziona un'opzione:</b>"
     )
@@ -313,13 +343,13 @@ def send_welcome(chat_id, user):
     else:
         send(chat_id, caption, kb)
 
-def my_orders(telegram_id):
+def my_orders(telegram_id, lang="it"):
     try:
         c = db()
         rows = c.execute("SELECT o.id,o.total_cents,o.status FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? ORDER BY o.id DESC LIMIT 10", (str(telegram_id),)).fetchall()
         c.close()
-        if not rows: return "📦 Non hai ancora ordini. Apri il catalogo per fare il primo ordine."
-        return "📦 <b>I tuoi ordini</b>\n\n" + "\n".join(f"Ordine #{r['id']}: {eur(r['total_cents'])} — {html.escape(r['status'])}" for r in rows)
+        if not rows: return ("📦 You have no orders yet. Open the catalog to place your first order." if lang == "en" else "📦 Non hai ancora ordini. Apri il catalogo per fare il primo ordine.")
+        return ("📦 <b>Your orders</b>\n\n" if lang == "en" else "📦 <b>I tuoi ordini</b>\n\n") + "\n".join(f"{'Order' if lang=='en' else 'Ordine'} #{r['id']}: {eur(r['total_cents'])} — {html.escape(STATUS_EN.get(r['status'], r['status']) if lang=='en' else r['status'])}" for r in rows)
     except Exception:
         return "Apri il negozio per vedere i tuoi ordini."
 
@@ -344,8 +374,8 @@ def payments_text(telegram_id):
             f"{note}\n\n"
 "Dopo l'ordine ti scriviamo qui su Telegram per l'attivazione e le credenziali.")
 
-def with_back(kb, target="welcome"):
-    rows = list(kb["inline_keyboard"]) + [[{"text": "⬅️ Indietro", "callback_data": target}]]
+def with_back(kb, target="welcome", lang="it"):
+    rows = list(kb["inline_keyboard"]) + [[{"text": "⬅️ Back" if lang == "en" else "⬅️ Indietro", "callback_data": target}]]
     return {"inline_keyboard": rows}
 
 def edit_msg(chat_id, message_id, text, kb=None, has_photo=False):
@@ -392,7 +422,7 @@ def handle_callback(cq):
     if not chat: return
     record_user(user)
     if data == "orders":
-        edit_msg(chat, mid, my_orders(user.get("id")), with_back(welcome_keyboard(role)), has_photo)
+        edit_msg(chat, mid, my_orders(user.get("id"), lang_of(user)), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
     elif data == "myid":
         edit_msg(chat, mid, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>", with_back(welcome_keyboard(role)), has_photo)
     elif data == "payments":
@@ -427,13 +457,13 @@ def handle_callback(cq):
     elif data == "settings" and role in ("owner", "subadmin"):
         edit_msg(chat, mid, "⚙️ <b>Impostazioni</b>\n\nScegli cosa vuoi gestire:", settings_keyboard(role, admin_perms(user.get("id"))), has_photo)
     elif data == "welcome":
-        edit_msg(chat, mid, welcome_caption(user), welcome_keyboard(role, admin_perms(user.get("id"))), has_photo)
+        edit_msg(chat, mid, welcome_caption(user), welcome_keyboard(role, admin_perms(user.get("id")), lang_of(user)), has_photo)
     elif data == "profile":
-        edit_msg(chat, mid, profile_text(user), with_back(welcome_keyboard(role)), has_photo)
+        edit_msg(chat, mid, profile_text(user), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
     elif data == "balance":
-        edit_msg(chat, mid, balance_text(user), with_back(welcome_keyboard(role)), has_photo)
+        edit_msg(chat, mid, balance_text(user), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
     elif data == "services":
-        edit_msg(chat, mid, services_text(user), with_back(welcome_keyboard(role)), has_photo)
+        edit_msg(chat, mid, services_text(user), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
     elif data == "referral":
         from urllib.parse import quote as _q
         _code = ""
@@ -443,13 +473,17 @@ def handle_callback(cq):
         except Exception: pass
         _rlink = f"https://t.me/RainbowServiceShopBot?start=ref_{_code}" if _code else ""
         _rows = ([[{"text": "📤 Condividi il mio link", "url": "https://t.me/share/url?url=" + _q(_rlink) + "&text=" + _q("Prova Rainbow Service Shop: abbonamenti streaming premium 🌈")}]] if _rlink else [])
-        edit_msg(chat, mid, referral_text(user), with_back({"inline_keyboard": _rows}), has_photo)
+        edit_msg(chat, mid, referral_text(user), with_back({"inline_keyboard": _rows}, "welcome", lang_of(user)), has_photo)
     elif data == "faq":
-        edit_msg(chat, mid, "❓ <b>Domande frequenti</b>\n\n" + html.escape(settings().get("faq_text") or ""), with_back(welcome_keyboard(role)), has_photo)
+        _st = settings(); _en = lang_of(user) == "en"
+        _faq = (_st.get("faq_text_en") if _en and (_st.get("faq_text_en") or "").strip() else _st.get("faq_text")) or ""
+        edit_msg(chat, mid, ("❓ <b>Frequently asked questions</b>\n\n" if _en else "❓ <b>Domande frequenti</b>\n\n") + html.escape(_faq), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
     elif data == "support":
-        surl = settings().get("support_url") or "https://t.me/RainbowServiceShopBot"
-        kb = {"inline_keyboard": [[{"text": "💬 Scrivi all'assistenza", "url": surl}], [{"text": "⬅️ Indietro", "callback_data": "welcome"}]]}
-        edit_msg(chat, mid, "🆘 <b>Assistenza</b>\n\n" + html.escape(settings().get("support_text") or "") + "\n\nPer credenziali, rinnovi e domande scrivici in chat: ti rispondiamo noi.", kb, has_photo)
+        _st = settings(); _en = lang_of(user) == "en"
+        surl = _st.get("support_url") or "https://t.me/RainbowServiceShopBot"
+        kb = {"inline_keyboard": [[{"text": "💬 Message support" if _en else "💬 Scrivi all'assistenza", "url": surl}], [{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "welcome"}]]}
+        _sup = (_st.get("support_text_en") if _en and (_st.get("support_text_en") or "").strip() else _st.get("support_text")) or ""
+        edit_msg(chat, mid, ("🆘 <b>Support</b>\n\n" if _en else "🆘 <b>Assistenza</b>\n\n") + html.escape(_sup) + ("\n\nFor credentials, renewals and questions, message us in chat." if _en else "\n\nPer credenziali, rinnovi e domande scrivici in chat: ti rispondiamo noi."), kb, has_photo)
 
 def run_bot():
     if not TOKEN:
@@ -524,7 +558,7 @@ def run_bot():
                 if text.startswith("/id"):
                     send(chat, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>\nSe fai parte del team del negozio, comunica questo numero al proprietario per essere aggiunto come sotto-admin.", welcome_keyboard(admin_role(user.get("id"))))
                 elif text.startswith("/ordini"):
-                    send(chat, my_orders(user.get("id")), welcome_keyboard(admin_role(user.get("id"))))
+                    send(chat, my_orders(user.get("id"), lang_of(user)), welcome_keyboard(admin_role(user.get("id")), None, lang_of(user)))
                 elif text.startswith("/start") or text.startswith("/negozio") or text.startswith("/menu"):
                     if PUBLIC_URL:
                         try: api_call("setChatMenuButton", {"chat_id": chat, "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": PUBLIC_URL}}})
