@@ -584,10 +584,11 @@ def expiry_job():
                     pend = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare','In lavorazione')").fetchone()["n"]
                     exp3 = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (now_ts + 3*86400,)).fetchone()["n"]
                     newc = c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=?", (day_ago,)).fetchone()["n"]
+                    newb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY customer_id) WHERE fc>=?", (day_ago,)).fetchone()["n"]
                     orow = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
                     ochat = OWNER_CHAT_ID or ((orow["chat_id"] or orow["telegram_id"]) if orow else "")
                     if ochat:
-                        notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> ({eur_fmt(o24['tot'])})\n⏳ Ordini da gestire: <b>{pend}</b>\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n👥 Nuovi clienti: <b>{newc}</b>\n\nBuona giornata! 🛍️")
+                        notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> ({eur_fmt(o24['tot'])})\n⏳ Ordini da gestire: <b>{pend}</b>\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n🙋 Nuovi utenti: <b>{newc}</b>\n🛍️ Nuovi clienti: <b>{newb}</b>\n\nBuona giornata! 🛍️")
             except Exception:
                 pass
             c.close()
@@ -1678,7 +1679,7 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')) revenue_day,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')) revenue_week,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')) revenue_month,
-      (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE status='Completato') buyers,
+      (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) buyers,
       (SELECT COALESCE(SUM(balance_cents),0) FROM customers) balances_total,
       (SELECT COUNT(*) FROM products WHERE visible=1) products_active,
       (SELECT COUNT(*) FROM products WHERE visible=1 AND stock=0) products_out,
@@ -1691,7 +1692,7 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
     r7 = {int(r["d"]): int(r["s"] or 0) for r in c.execute("SELECT CAST((created_at-?)/86400 AS INTEGER) d, SUM(total_cents) s FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione') GROUP BY d", (base - 6 * day, base - 6 * day)).fetchall()}
     top = c.execute("SELECT name, SUM(qty) q, SUM(price_cents*qty) s FROM order_items GROUP BY name ORDER BY q DESC LIMIT 5").fetchall()
     expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at<? ORDER BY s.expires_at LIMIT 10", (now + 7 * day,)).fetchall()
-    inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu LEFT JOIN orders o ON o.customer_id=cu.id GROUP BY cu.id HAVING last_o IS NULL OR last_o<? LIMIT 10", (now - 30 * day,)).fetchall()
+    inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY cu.id HAVING last_o<? LIMIT 10", (now - 30 * day,)).fetchall()
     users = int(agg["users"] or 0); customers = int(agg["customers"] or 0)
     data = {
         "users": users, "customers": customers,
