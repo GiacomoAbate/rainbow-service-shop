@@ -225,6 +225,11 @@ def init_db():
         if _fe and "add to your credit balance" in _fe["value"]:
             c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("faq_text_en", _fe["value"].replace("Purchased credits add to your credit balance, shown in your Profile.", "Credits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the more you buy, the less each one costs): after your order we send you the panel login credentials with your credits loaded, via support.")))
         c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("faq_credits_v1", "1"))
+    _cd = c.execute("SELECT value FROM settings WHERE key='credits_disc_off_v1'").fetchone()
+    if not _cd:
+        c.execute("INSERT INTO settings(key,value) VALUES('credits_disc_off_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+        c.execute("INSERT INTO settings(key,value) VALUES('credits_discounts','0') ON CONFLICT(key) DO UPDATE SET value='0'")
+        c.commit()
     _jv = c.execute("SELECT value FROM settings WHERE key='joytv_v1'").fetchone()
     if not _jv or _jv["value"] != "1":
         c.execute("INSERT INTO settings(key,value) VALUES('joytv_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
