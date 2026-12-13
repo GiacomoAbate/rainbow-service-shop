@@ -67,6 +67,48 @@ th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.03em
 .pill2.ok{background:rgba(76,201,120,.12);border-color:rgba(76,201,120,.4);color:#7ddfa5}
 .pill2.no{background:rgba(220,80,80,.12);border-color:rgba(220,80,80,.4);color:#ff9c9c}
 .full{width:100%}
+/* --- dettaglio estetico --- */
+*{-webkit-tap-highlight-color:transparent}
+html{scroll-behavior:smooth}
+::selection{background:rgba(233,180,76,.35)}
+::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:#2c2c3d;border-radius:8px}::-webkit-scrollbar-track{background:transparent}
+body{background:radial-gradient(900px 500px at 50% -120px,rgba(233,180,76,.07),transparent 60%),var(--bg)}
+header{box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.avatar,.avatar-fallback{box-shadow:0 0 0 3px rgba(233,180,76,.15)}
+.card{border-radius:18px;transition:transform .15s ease,border-color .15s ease}
+.card img{height:130px;border-radius:14px;border:1px solid rgba(255,255,255,.05)}
+.card b{font-size:15px}
+.price{font-size:17px;letter-spacing:.01em}
+button{border-radius:13px;transition:transform .08s ease,box-shadow .15s ease,border-color .15s ease;box-shadow:0 4px 14px rgba(217,154,43,.18)}
+button.sec{box-shadow:none}
+button.sec:hover{border-color:rgba(233,180,76,.45)}
+button:disabled{box-shadow:none}
+input,select,textarea{border-radius:13px;transition:border-color .15s ease,box-shadow .15s ease}
+input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(233,180,76,.16)}
+.chip{transition:all .15s ease}
+.chip.on{box-shadow:0 3px 10px rgba(217,154,43,.3)}
+.grid{gap:12px}
+.homecard,.cattile{border-radius:16px;transition:border-color .15s ease,transform .1s ease}
+.cattile:active{transform:scale(.98)}
+.cattile.on{box-shadow:0 0 0 1px var(--gold) inset}
+.bnav{box-shadow:0 -8px 24px rgba(0,0,0,.35)}
+.bnav button.on .ic{transform:translateY(-1px) scale(1.08)}
+.bnav button .ic{transition:transform .15s ease}
+.bnav .bdg{box-shadow:0 2px 6px rgba(0,0,0,.4)}
+.bar{box-shadow:0 -8px 24px rgba(0,0,0,.35)}
+.modal{backdrop-filter:blur(4px)}
+.mbox{border-radius:20px;animation:pop .18s ease}
+@keyframes pop{from{transform:scale(.94);opacity:0}to{transform:scale(1);opacity:1}}
+.toast{border-left:3px solid var(--gold);border-radius:12px}
+.sect{letter-spacing:.01em}
+.pill2{margin-top:4px}
+#splash svg{animation:floaty 3s ease-in-out infinite}
+@keyframes floaty{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+#loader div{animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:.55;transform:scale(1)}50%{opacity:1;transform:scale(1.06)}}
+nav.tabs button{border-radius:13px;transition:all .15s ease}
+.formcard{border-radius:18px}
+.statcard .ic{border:1px solid rgba(233,180,76,.25)}
 </style></head><body>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -515,14 +557,15 @@ async function renderCoupons(){const d=await api('/api/coupons');
  <div class="fgrid"><div><label>🏷️ Tipo</label><select id="cpKind"><option value="percent">Percentuale %</option><option value="fixed">Importo fisso €</option></select></div><div><label>💶 Valore</label><input id="cpValue" type="number" step="0.01" value="10"></div></div>
  <div class="fgrid"><div><label>📅 Scadenza</label><input id="cpExp" type="date"></div><div><label>🛒 Ordine minimo €</label><input id="cpMin" type="number" step="0.01" value="0"></div></div>
  <div class="fgrid"><div><label>🔢 Utilizzi totali (0 = ∞)</label><input id="cpMax" type="number" value="0"></div><div><label>👤 Utilizzi per cliente</label><input id="cpPer" type="number" value="1"></div></div>
+ <label class="chk"><input type="checkbox" id="cpFirst"> Solo primo ordine (coupon di benvenuto)</label>
  <button class="full" onclick="saveCoupon()">🎟️ Crea coupon</button></div><h2>🎟️ Coupon attivi</h2>`+
- (d.coupons.map(c=>`<div class="card row"><span><b>${esc(c.code)}</b> · ${c.kind==='percent'?c.value+'%':eur(c.value)} · usati ${c.uses}${c.max_uses?'/'+c.max_uses:''} ${c.active?'':'· disattivo'}</span>
+ (d.coupons.map(c=>`<div class="card row"><span><b>${esc(c.code)}</b> · ${c.kind==='percent'?c.value+'%':eur(c.value)} · usati ${c.uses}${c.max_uses?'/'+c.max_uses:''}${c.first_order?' · 🎁 solo primo ordine':''} ${c.active?'':'· disattivo'}</span>
  <span><button class="sec" onclick="toggleCoupon(${c.id})">${c.active?'Disattiva':'Attiva'}</button> <button class="danger" onclick="delCoupon(${c.id})">Elimina</button></span></div>`).join('')||'<p class="mut">Nessun coupon</p>');}
 async function saveCoupon(){try{const exp=document.getElementById('cpExp').value;
  await api('/api/coupons',{method:'POST',body:JSON.stringify({code:document.getElementById('cpCode').value,kind:document.getElementById('cpKind').value,
  value:document.getElementById('cpKind').value==='percent'?Math.round(parseFloat(document.getElementById('cpValue').value)):Math.round(parseFloat(document.getElementById('cpValue').value)*100),
  expires_at:exp?Math.floor(new Date(exp).getTime()/1000):null,max_uses:+document.getElementById('cpMax').value||0,max_per_customer:+document.getElementById('cpPer').value||1,
- min_order_cents:Math.round(parseFloat(document.getElementById('cpMin').value||'0')*100),active:true})}); toast('Coupon creato'); renderCoupons();}catch(e){toast(e.message);}}
+ min_order_cents:Math.round(parseFloat(document.getElementById('cpMin').value||'0')*100),active:true,first_order:document.getElementById('cpFirst').checked})}); toast('Coupon creato'); renderCoupons();}catch(e){toast(e.message);}}
 async function toggleCoupon(id){const d=await api('/api/coupons'); const c=d.coupons.find(x=>x.id===id); if(!c)return;
  await api('/api/coupons/'+id,{method:'PATCH',body:JSON.stringify({...c,active:!c.active})}); renderCoupons();}
 async function delCoupon(id){if(!await askConfirm('Eliminare questo coupon? I clienti non potranno più usarlo.','🗑️ Elimina'))return; await api('/api/coupons/'+id,{method:'DELETE'}); renderCoupons();}
