@@ -3,32 +3,48 @@
 <title>Rainbow Service Shop</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:#f4f6f8;--card:#fff;--txt:#17212b;--mut:#708499;--acc:#2aabee;--acc2:#229ed9}
+:root{--bg:#0a0a0e;--card:#14141c;--card2:#1b1b26;--txt:#f5f5f8;--mut:#9b9bb0;--gold:#e9b44c;--line:#262635;--acc:#e9b44c}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt)}
-header{background:var(--card);padding:14px 16px;position:sticky;top:0;z-index:5;border-bottom:1px solid #e5eaf0}
+header{background:rgba(10,10,14,.92);backdrop-filter:blur(10px);padding:14px 16px 10px;position:sticky;top:0;z-index:5;border-bottom:1px solid var(--line)}
+.greet{display:flex;align-items:center;gap:12px}
+.avatar{width:52px;height:52px;border-radius:50%;border:2px solid var(--gold);object-fit:cover;background:var(--card2);flex:none}
+.avatar-fallback{width:52px;height:52px;border-radius:50%;border:2px solid var(--gold);background:linear-gradient(135deg,#3a2c10,#1b1b26);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:var(--gold);flex:none}
+.greet-name{font-size:20px;font-weight:700;line-height:1.15}
+.greet-sub{color:var(--mut);font-size:13px;margin-top:2px}
+.pill{margin-left:auto;display:flex;align-items:center;gap:7px;border:1px solid rgba(233,180,76,.55);background:rgba(233,180,76,.08);color:var(--gold);border-radius:99px;padding:9px 15px;font-weight:700;font-size:16px;cursor:pointer;flex:none}
+.hrow{display:flex;gap:8px;align-items:center;margin-top:12px}
+.hrow input{margin:0;flex:1}
 h1{font-size:19px;margin:0}h2{font-size:16px;margin:14px 0 8px}.mut{color:var(--mut);font-size:13px}
 main{padding:12px 14px 90px;max-width:760px;margin:auto}
-input,select,textarea{width:100%;padding:10px;border:1px solid #d7e0ea;border-radius:10px;margin:4px 0 8px;background:#fff;font-size:15px}
-button{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer}
-button.sec{background:#eef4fa;color:var(--txt)}button.danger{background:#e53935}button:disabled{opacity:.5}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
-.card{background:var(--card);border-radius:14px;padding:10px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
-.card img{width:100%;height:110px;object-fit:cover;border-radius:10px;background:#e8eef5}
-.price{font-weight:700}.old{text-decoration:line-through;color:var(--mut);font-weight:400;font-size:13px}
-.chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.chip{background:#eef4fa;border-radius:99px;padding:6px 10px;font-size:13px;cursor:pointer}.chip.on{background:var(--acc);color:#fff}
-nav.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}nav.tabs button{background:#eef4fa;color:var(--txt)}nav.tabs button.on{background:var(--acc);color:#fff}
+.banner{width:100%;border-radius:16px;display:block;margin:4px 0 12px;border:1px solid var(--line)}
+input,select,textarea{width:100%;padding:11px;border:1px solid var(--line);border-radius:12px;margin:4px 0 8px;background:var(--card2);color:var(--txt);font-size:15px}
+input::placeholder,textarea::placeholder{color:#6d6d82}
+button{background:linear-gradient(135deg,#f0c35c,#d99a2b);color:#171205;border:0;border-radius:12px;padding:11px 14px;font-weight:700;cursor:pointer}
+button.sec{background:var(--card2);color:var(--txt);border:1px solid var(--line)}button.danger{background:#c62828;color:#fff}button:disabled{opacity:.5}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:11px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px}
+.card img{width:100%;height:115px;object-fit:cover;border-radius:12px;background:var(--card2)}
+.price{font-weight:800;color:var(--gold);font-size:16px}.old{text-decoration:line-through;color:var(--mut);font-weight:400;font-size:13px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.chip{background:var(--card2);border:1px solid var(--line);border-radius:99px;padding:6px 11px;font-size:13px;cursor:pointer}.chip.on{background:var(--gold);color:#171205;border-color:var(--gold);font-weight:700}
+nav.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}nav.tabs button{background:var(--card2);color:var(--txt);border:1px solid var(--line)}nav.tabs button.on{background:var(--gold);color:#171205;border-color:var(--gold)}
 .row{display:flex;gap:8px;align-items:center;justify-content:space-between}.hidden{display:none}
-.bar{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid #e5eaf0;padding:10px 14px;display:flex;gap:8px;justify-content:space-between;align-items:center}
-table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden}td,th{padding:8px;border-bottom:1px solid #edf1f6;text-align:left;font-size:14px}
-.toast{background:#17212b;color:#fff;padding:10px;border-radius:10px;margin:8px 0}
+.bar{position:fixed;bottom:0;left:0;right:0;background:rgba(16,16,23,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:10px 14px;display:flex;gap:8px;justify-content:space-between;align-items:center}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;font-size:14px}
+.toast{background:var(--card2);border:1px solid var(--line);color:var(--txt);padding:10px;border-radius:12px;margin:8px 0}
 label{font-size:13px;color:var(--mut)}
+details summary{cursor:pointer;padding:6px 0}
 </style></head><body>
-<header><div class="row"><div><h1 id="shopName">Rainbow Service Shop</h1><div class="mut" id="shopNote"></div></div>
-<button class="sec" id="adminBtn">Admin</button></div></header>
+<header>
+<div class="greet"><img class="avatar hidden" id="uAvatar" alt=""><div class="avatar-fallback" id="uAvatarFb">R</div>
+<div><div class="greet-name" id="greetName">Ciao!</div><div class="greet-sub"><span id="shopName">Rainbow Service Shop</span></div></div>
+<button class="pill" id="cartPill" onclick="show('cart')">🛒 <span id="cartPillTotal">€0,00</span></button></div>
+<div class="mut" id="shopNote" style="margin-top:8px"></div>
+<div class="hrow"><input id="search" placeholder="Cerca un prodotto…"><button class="sec" id="adminBtn">Admin</button></div>
+</header>
 <main>
 <div id="msg"></div>
 <section id="catalogView">
- <input id="search" placeholder="Cerca un prodotto…">
+ <img class="banner" src="/welcome.jpg" alt="Rainbow Service">
  <div class="chips" id="cats"></div>
  <div class="grid" id="grid"></div>
  <div id="detail"></div>
@@ -80,7 +96,11 @@ function show(v){['catalogView','cartView','loginView','adminView'].forEach(id=>
  document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView'}[v]).classList.remove('hidden');
  if(tg){ if(v==='cart'){tg.MainButton.setText('Invia ordine'); tg.MainButton.show(); tg.MainButton.onClick(sendOrder);} else tg.MainButton.hide();
   if(v!=='catalog'){tg.BackButton.show(); tg.BackButton.onClick(()=>show('catalog'));} else tg.BackButton.hide(); }}
-async function load(){
+function renderGreeting(){const u=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user)||null;
+ if(u){document.getElementById('greetName').textContent='Ciao, '+(u.first_name||'amico');
+  if(u.photo_url){const img=document.getElementById('uAvatar'); img.src=u.photo_url; img.classList.remove('hidden'); document.getElementById('uAvatarFb').classList.add('hidden');}
+  else document.getElementById('uAvatarFb').textContent=(u.first_name||'R').charAt(0).toUpperCase();}}
+async function load(){renderGreeting();
  const s=await api('/api/settings'); document.getElementById('shopName').textContent=s.shop_name||'Negozio';
  document.getElementById('shopNote').textContent=s.delivery_note||'';
  const m=await api('/api/me'); me=m.admin;
@@ -111,6 +131,7 @@ function add(id){cart[id]=(cart[id]||0)+1; renderCart();}
 function cartTotal(){return Object.entries(cart).reduce((s,[id,q])=>{const p=products.find(x=>x.id==id); return s+(p?p.price_cents*q:0);},0);}
 function renderCart(){const n=Object.values(cart).reduce((a,b)=>a+b,0);
  document.getElementById('cartInfo').textContent=n?`${n} articoli · ${eur(cartTotal())}`:'Carrello vuoto';
+ document.getElementById('cartPillTotal').textContent=eur(cartTotal());
  document.getElementById('cartList').innerHTML=Object.entries(cart).map(([id,q])=>{const p=products.find(x=>x.id==id); if(!p)return'';
  return `<div class="card row"><span>${esc(p.name)} × ${q}</span><span><button class="sec" onclick="cart[${id}]--;if(cart[${id}]<1)delete cart[${id}];renderCart()">−</button> <b>${eur(p.price_cents*q)}</b></span></div>`;}).join('')||'<p class="mut">Carrello vuoto</p>';}
 document.getElementById('cartBtn').onclick=()=>{renderCart(); show('cart');};
