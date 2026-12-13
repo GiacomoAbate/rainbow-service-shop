@@ -109,7 +109,7 @@ def services_text(user):
     for r in subs:
         days = max(0, (int(r["expires_at"]) - now) // 86400)
         state = "✅ Attivo" if r["status"] == "active" and int(r["expires_at"]) > now else "⏰ Scaduto"
-        cred = f"\n🔑 Credenziali: <code>{html.escape(r['credentials'])}</code>" if r["credentials"] else "\n🔑 Credenziali in arrivo dall'assistenza"
+        cred = "\n🔑 Per le credenziali scrivici in assistenza"
         out.append(f"{state} <b>{html.escape(r['product_name'])}</b>\nScadenza: {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))} ({days} giorni){cred}")
     return "📺 <b>I miei servizi</b>\n\n" + "\n\n".join(out) + "\n\nPer rinnovare apri il catalogo: i giorni residui vengono conservati."
 
@@ -422,8 +422,9 @@ def handle_callback(cq):
     elif data == "faq":
         edit_msg(chat, mid, "❓ <b>Domande frequenti</b>\n\n" + html.escape(settings().get("faq_text") or ""), with_back(welcome_keyboard(role)), has_photo)
     elif data == "support":
-        PENDING_SUPPORT[chat] = True
-        edit_msg(chat, mid, "🆘 <b>Assistenza</b>\n\n" + html.escape(settings().get("support_text") or "") + "\n\nScrivi qui il tuo messaggio: lo inoltriamo subito al team.", with_back(welcome_keyboard(role)), has_photo)
+        surl = settings().get("support_url") or "https://t.me/RainbowServiceShopBot"
+        kb = {"inline_keyboard": [[{"text": "💬 Scrivi all'assistenza", "url": surl}], [{"text": "⬅️ Indietro", "callback_data": "welcome"}]]}
+        edit_msg(chat, mid, "🆘 <b>Assistenza</b>\n\n" + html.escape(settings().get("support_text") or "") + "\n\nPer credenziali, rinnovi e domande scrivici in chat: ti rispondiamo noi.", kb, has_photo)
 
 def run_bot():
     if not TOKEN:
@@ -447,16 +448,8 @@ def run_bot():
                 record_user(user, payload)
                 if chat in PENDING_SUPPORT and text and not text.startswith("/"):
                     PENDING_SUPPORT.pop(chat, None)
-                    cust = customer_of(user.get("id"))
-                    owner_chat = None
-                    try:
-                        c = db(); o = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone(); c.close()
-                        owner_chat = (o["chat_id"] or o["telegram_id"]) if o else None
-                    except Exception:
-                        pass
-                    uname = ("@" + user["username"]) if user.get("username") else f"ID {user.get('id')}"
-                    if owner_chat: send(owner_chat, f"🆘 <b>Richiesta assistenza</b> da {html.escape(user.get('first_name') or '')} ({html.escape(uname)})\n\n{html.escape(text)}")
-                    send(chat, "✅ Messaggio inviato al team. Ti rispondiamo qui su Telegram il prima possibile.", welcome_keyboard(admin_role(user.get("id"))))
+                    surl = settings().get("support_url") or "https://t.me/RainbowServiceShopBot"
+                    send(chat, "🆘 Per l'assistenza scrivici qui: " + surl)
                     continue
                 if chat in PENDING_BROADCAST and admin_role(user.get("id")) == "owner":
                     if text.startswith("/annulla"):

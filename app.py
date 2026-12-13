@@ -122,6 +122,7 @@ def init_db():
                 "notify_expiry": "1",
                 "faq_text": "🛒 Come acquisto?\nScegli il prodotto nel catalogo, aggiungilo al carrello e conferma l'ordine.\n\n💳 Come pago?\nPuoi pagare con il saldo interno oppure tramite assistenza: dopo l'ordine ti scriviamo su Telegram.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio: i giorni residui vengono conservati.\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%).\n\n🎁 Referral\nInvita un amico con il tuo link: 1€ per te e 1€ per lui al primo acquisto.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
+                "support_url": "https://t.me/RainbowServiceShopBot",
                 "payment_text": "Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte."}
     for k, v in defaults.items():
         c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
@@ -484,7 +485,7 @@ class SettingsIn(BaseModel):
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
     vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None
-    notify_expiry: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None
+    notify_expiry: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; support_url: Optional[str] = None
 
 # ---------- Routes ----------
 @app.get("/api/health")
@@ -1095,6 +1096,46 @@ def sub_extend(sid: int, body: dict, authorization: Optional[str] = Header(None)
     c.execute("UPDATE subscriptions SET expires_at=?, status='active', notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, sid))
     log_admin(c, admin["username"], "sub_extend", f"subscription {sid} +{days}gg")
     c.commit(); c.close(); return {"expires_at": new_exp}
+
+@app.post("/api/subscriptions")
+def create_subscription(body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
+    name = (body.get("customer_name") or "").strip()
+    pname = (body.get("product_name") or "").strip()
+    exp = body.get("expires_at")
+    if not name or not pname or not exp: raise HTTPException(400, "Cliente, servizio e scadenza sono obbligatori")
+    if isinstance(exp, str) and "-" in exp:
+        try:
+            from datetime import datetime, timezone
+            exp = int(datetime.strptime(exp, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+        except Exception:
+            raise HTTPException(400, "Data di scadenza non valida")
+    exp = int(exp); now = int(time.time())
+    tid = str(body.get("telegram_id") or "").strip()
+    c = db()
+    cust = None
+    if tid:
+        cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (tid,)).fetchone()
+    if not cust:
+        cust = c.execute("SELECT * FROM customers WHERE name=? ORDER BY id DESC", (name,)).fetchone()
+    if not cust:
+        cur = c.execute("INSERT INTO customers(name,telegram_id,created_at) VALUES(?,?,?)", (name, tid or None, now))
+        cid = cur.lastrowid
+    else:
+        cid = cust["id"]
+        if tid and not cust["telegram_id"]:
+            c.execute("UPDATE customers SET telegram_id=? WHERE id=?", (tid, cid))
+    cur = c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,started_at,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (cid, body.get("product_id"), pname, None, now, exp, "active" if exp > now else "expired", now))
+    sid = cur.lastrowid
+    log_admin(c, admin["username"], "subscription_add", f"{pname} per {name}")
+    c.commit(); r = c.execute("SELECT * FROM subscriptions WHERE id=?", (sid,)).fetchone(); c.close()
+    return {"subscription": dict(r)}
+
+@app.delete("/api/subscriptions/{sid}")
+def delete_subscription(sid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
+    c = db(); c.execute("DELETE FROM subscriptions WHERE id=?", (sid,)); c.commit(); c.close(); return {"ok": True}
 
 @app.get("/api/categories")
 def categories_list():
