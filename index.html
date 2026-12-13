@@ -133,7 +133,7 @@ th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.03em
  <nav class="tabs" id="adminTabs"></nav>
  <div id="tab-dashboard" class="hidden"></div><div id="tab-products" class="hidden"></div><div id="tab-orders" class="hidden"></div>
  <div id="tab-services" class="hidden"></div><div id="tab-customers" class="hidden"></div><div id="tab-coupons" class="hidden"></div>
- <div id="tab-bonus" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-logs" class="hidden"></div><div id="tab-settings" class="hidden"></div>
+ <div id="tab-bonus" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-logs" class="hidden"></div><div id="tab-settings" class="hidden"></div>
 </section>
 </main>
 <div class="bar" id="cartBar"><span id="cartInfo">Carrello vuoto</span><button id="cartBtn">Carrello</button></div>
@@ -241,13 +241,14 @@ document.getElementById('bindBtn').onclick=async()=>{try{const d=await api('/api
 document.getElementById('loginBtn').onclick=async()=>{try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({username:document.getElementById('lUser').value,pin:document.getElementById('lPin').value})});
  token=d.token; localStorage.setItem('shop_token',token); await load(); renderAdmin(); show('admin');}catch(e){toast(e.message);}};
 document.getElementById('logoutBtn').onclick=()=>{token=''; localStorage.removeItem('shop_token'); me=null; show('catalog');};
-function tab(name){['dashboard','products','orders','services','customers','coupons','bonus','logs','settings'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
+function tab(name){['dashboard','products','orders','services','customers','coupons','bonus','team','logs','settings'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
  const tel=document.getElementById('tab-'+name); tel.classList.remove('hidden'); if(!tel.innerHTML.trim())tel.innerHTML='<p class="mut">⏳ Caricamento…</p>';
  document.querySelectorAll('#adminTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===name));
- if(name==='dashboard')renderDashboard(); if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='services')renderServices(); if(name==='customers')renderCustomers(); if(name==='coupons')renderCoupons(); if(name==='bonus')renderBonus(); if(name==='logs')renderLogs(); if(name==='settings')renderSettings();}
+ if(name==='dashboard')renderDashboard(); if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='services')renderServices(); if(name==='customers')renderCustomers(); if(name==='coupons')renderCoupons(); if(name==='bonus')renderBonus(); if(name==='team')renderTeam(); if(name==='logs')renderLogs(); if(name==='settings')renderSettings();}
 function renderAdmin(startTab){const owner=me.role==='owner';
- document.getElementById('adminTitle').textContent=owner?'👑 Admin proprietario':'🧑‍💼 I miei clienti';
- const tabs=[['dashboard','📊','Dashboard'],['products','🛍️','Prodotti'],['orders','📦','Ordini'],['services','📺','Servizi'],['customers','👥','Clienti'],['coupons','🎟️','Coupon'],['bonus','🎁','Bonus'],['logs','📜','Log'],['settings','⚙️','Negozio']];
+ document.getElementById('adminTitle').textContent=owner?'👑 Admin proprietario':'🧑‍💼 Pannello aiutante';
+ const allTabs=[['dashboard','📊','Dashboard','stats'],['products','🛍️','Prodotti','products'],['orders','📦','Ordini','orders'],['services','📺','Servizi','services'],['customers','👥','Clienti','customers'],['coupons','🎟️','Coupon','coupons'],['bonus','🎁','Bonus','bonus'],['team','🧑‍🤝‍🧑','Aiutanti',null],['logs','📜','Log',null],['settings','⚙️','Negozio',null]];
+ const tabs=owner?allTabs:allTabs.filter(t=>t[3]&&(me.permissions||[]).includes(t[3]));
  document.getElementById('adminTabs').innerHTML=tabs.map(([t,i,l])=>`<button data-t="${t}" onclick="tab('${t}')"><span class="ic">${i}</span>${l}</button>`).join('');
  tab(tabs.some(([t])=>t===startTab)?startTab:tabs[0][0]);}
 async function renderProducts(){const d=await api('/api/products'); products=d.products; setTimeout(loadCategories,0);
@@ -281,29 +282,34 @@ async function renderOrders(){const d=await api('/api/orders'); const orders=d.o
  document.getElementById('tab-orders').innerHTML='<h2 class="sect">📦 Ordini</h2>'+(orders.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${eur(o.total_cents)} · ${esc(o.status)}${o.discount_cents?` · sconto -${eur(o.discount_cents)}`:''}${o.payment_method==='saldo'?' · 💰 pagato con saldo':(o.payment_method==='saldo_parziale'?` · 💰 saldo ${eur(o.balance_used_cents||0)} + resto in assistenza`:' · pagamento manuale')}<br><span class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}</span>${o.note?`<br><span class="mut">📝 ${esc(o.note)}</span>`:''}<div style="margin-top:6px"><select onchange="setStatus(${o.id},this.value)">${['In attesa','Da verificare','Confermato','In lavorazione','Completato','Rifiutato','Annullato','Rimborsato'].map(st=>`<option ${st===o.status?'selected':''}>${st}</option>`).join('')}</select></div></div>`).join('')||'<p class="mut">Nessun ordine</p>');}
 async function setStatus(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({status:v})}); renderOrders();}
 async function renderCustomers(){const d=await api('/api/customers'); const owner=me.role==='owner';
- const sellers=owner?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
- const sName=id=>{const x=sellers.find(a=>a.id===id); return x?x.name:'Diretto';};
- document.getElementById('tab-customers').innerHTML='<h2>👥 Clienti</h2><table><tr><th>Nome</th>'+(owner?'<th>Stato</th>':'')+'</tr>'+
- d.customers.map(c=>`<tr><td><b>${esc(c.name)}</b>${c.blocked?' 🚫':''}<br><span class="mut">👑 ${esc(c.vip_level||'Bronze')} · speso ${eur(c.spent_cents||0)} · ${c.orders_count||0} ordini</span></td>${owner?`<td>${esc(sName(c.seller_admin_id))}</td><td>Saldo <b>${eur(c.balance_cents||0)}</b><br><button class="sec" onclick="adjustBalance(${c.id})">Saldo ±</button> <button class="sec" onclick="setVip(${c.id})">VIP</button> <button class="sec" onclick="toggleBlock(${c.id})">${c.blocked?'Sblocca':'Blocca'}</button></td>`:''}</tr>`).join('')+'</table>';}
+ document.getElementById('tab-customers').innerHTML='<h2>👥 Clienti</h2>'+(d.customers.map(c=>`<div class="card row"><span><b>${esc(c.name)}</b>${c.blocked?' 🚫':''}<br><span class="mut">👑 ${esc(c.vip_level||'Bronze')} · speso ${eur(c.spent_cents||0)} · ${c.orders_count||0} ordini · saldo ${eur(c.balance_cents||0)}</span></span><span>${owner?`<button class="sec" onclick="adjustBalance(${c.id})">Saldo ±</button> <button class="sec" onclick="setVip(${c.id})">VIP</button> `:''}<button class="sec" onclick="toggleBlock(${c.id})">${c.blocked?'Sblocca':'Blocca'}</button></span></div>`).join('')||'<p class="mut">Nessun cliente</p>');}
 async function adjustBalance(id){const v=prompt('Importo in € da aggiungere (negativo per sottrarre), es. 10 oppure -5'); if(v===null)return; const cents=Math.round(parseFloat(v.replace(',','.'))*100); if(!cents)return toast('Importo non valido');
  const reason=prompt('Motivazione (facoltativa)','')||''; try{await api('/api/customers/'+id+'/balance-adjust',{method:'PATCH',body:JSON.stringify({delta_cents:cents,reason})}); toast('Saldo aggiornato'); renderCustomers();}catch(e){toast(e.message);}}
 async function setVip(id){const v=prompt('Livello VIP: Bronze, Silver, Gold, Reseller (vuoto = automatico)',''); if(v===null)return;
  try{await api('/api/customers/'+id+'/vip',{method:'PATCH',body:JSON.stringify({level:v.trim()})}); toast('VIP aggiornato'); renderCustomers();}catch(e){toast(e.message);}}
 async function toggleBlock(id){try{await api('/api/customers/'+id+'/block',{method:'PATCH',body:'{}'}); renderCustomers();}catch(e){toast(e.message);}}
+const PERM_LABELS={orders:'📦 Ordini',services:'📺 Servizi e credenziali',customers:'👥 Clienti',products:'🛍️ Prodotti e categorie',coupons:'🎟️ Coupon',bonus:'🎁 Bonus',broadcast:'📣 Broadcast',stats:'📊 Statistiche'};
+function permChecks(prefix,sel){return Object.entries(PERM_LABELS).map(([k,l])=>`<label class="chk"><input type="checkbox" class="${prefix}" value="${k}" ${sel.includes(k)?'checked':''}> ${l}</label>`).join('');}
 async function renderTeam(){const d=await api('/api/admins');
- document.getElementById('tab-team').innerHTML=`<h2>🧑‍🤝‍🧑 Aggiungi sotto-admin</h2><div class="formcard">
+ document.getElementById('tab-team').innerHTML=`<h2>🧑‍🤝‍🧑 Aggiungi aiutante</h2><div class="formcard">
  <label>👤 Nome</label><input id="aName">
- <label>Tipo di accesso</label><select id="aMode" onchange="adminMode()"><option value="id">Con ID Telegram (entra da Telegram senza PIN)</option><option value="cred">Con credenziali (nome utente e PIN)</option></select>
- <div id="aIdBox"><label>ID Telegram</label><input id="aTg" inputmode="numeric"><p class="mut">Il sotto-admin può scoprire il suo ID scrivendo /id al bot @RainbowServiceShopBot. Riceverà gli avvisi ordine su Telegram.</p></div>
- <div id="aCredBox" class="hidden"><label>Nome utente</label><input id="aUser"><label>PIN (min. 4)</label><input id="aPin"><label>ID Telegram per avvisi (facoltativo)</label><input id="aTg2" inputmode="numeric"></div>
- <button class="full" onclick="addAdmin()">➕ Aggiungi sotto-admin</button></div><h2>👥 Team</h2>`+
- d.admins.map(a=>`<div class="card row"><span><b>${esc(a.name)}</b> (${esc(a.username)}) · ${a.role==='owner'?'Proprietario':'Sotto-admin · codice: '+esc(a.seller_code||'')} · ${a.telegram_id?'ID Telegram: '+esc(a.telegram_id):'Credenziali'} ${a.active?'':'· disattivo'}</span>
- ${a.role!=='owner'?`<span><button class="sec" onclick="resetPin(${a.id})">PIN riserva</button> <button class="sec" onclick="toggleAdmin(${a.id},${a.active?0:1})">${a.active?'Disattiva':'Attiva'}</button> <button class="danger" onclick="delAdmin(${a.id})">Elimina</button></span>`:''}</div>`).join('');}
+ <label>🔐 Tipo di accesso</label><select id="aMode" onchange="adminMode()"><option value="id">Con ID Telegram (entra da Telegram senza PIN)</option><option value="cred">Con credenziali (nome utente e PIN)</option></select>
+ <div id="aIdBox"><label>🆔 ID Telegram</label><input id="aTg" inputmode="numeric"><p class="mut">L'aiutante può scoprire il suo ID scrivendo /id al bot @RainbowServiceShopBot.</p></div>
+ <div id="aCredBox" class="hidden"><div class="fgrid"><div><label>👤 Nome utente</label><input id="aUser"></div><div><label>🔢 PIN (min. 6)</label><input id="aPin"></div></div><label>🆔 ID Telegram per avvisi (facoltativo)</label><input id="aTg2" inputmode="numeric"></div>
+ <label>✅ Cosa può fare</label>${permChecks('aPerm',['orders','services','customers'])}
+ <button class="full" onclick="addAdmin()">➕ Aggiungi aiutante</button></div>
+ <h2>👥 Aiutanti</h2>`+
+ d.admins.filter(a=>a.role!=='owner').map(a=>`<div class="card"><b>${esc(a.name)}</b> (${esc(a.username)}) · ${a.telegram_id?'ID Telegram: '+esc(a.telegram_id):'Credenziali'} ${a.active?'':'· ⛔ disattivo'}
+ <div style="margin-top:6px">${permChecks('perm-'+a.id,a.permissions||[])}</div>
+ <div class="row" style="margin-top:6px"><button onclick="savePerms(${a.id})">💾 Salva permessi</button><button class="sec" onclick="resetPin(${a.id})">PIN riserva</button><button class="sec" onclick="toggleAdmin(${a.id},${a.active?0:1})">${a.active?'Disattiva':'Attiva'}</button><button class="danger" onclick="delAdmin(${a.id})">Elimina</button></div></div>`).join('')||'<p class="mut">Nessun aiutante ancora.</p>';}
 function adminMode(){const id=document.getElementById('aMode').value==='id'; document.getElementById('aIdBox').classList.toggle('hidden',!id); document.getElementById('aCredBox').classList.toggle('hidden',id);}
+async function savePerms(id){const perms=[...document.querySelectorAll('.perm-'+id+':checked')].map(x=>x.value); try{await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({permissions:perms})}); toast('Permessi aggiornati');}catch(e){toast(e.message);}}
 async function addAdmin(){try{const mode=document.getElementById('aMode').value;
- const body=mode==='id'?{name:document.getElementById('aName').value,telegram_id:document.getElementById('aTg').value.trim()}
- :{name:document.getElementById('aName').value,username:document.getElementById('aUser').value,pin:document.getElementById('aPin').value,telegram_id:document.getElementById('aTg2').value.trim()};
- await api('/api/admins',{method:'POST',body:JSON.stringify(body)}); toast('Sotto-admin aggiunto'); renderTeam();}catch(e){toast(e.message);}}
+ const perms=[...document.querySelectorAll('.aPerm:checked')].map(x=>x.value);
+ const body={name:document.getElementById('aName').value,permissions:perms};
+ if(mode==='id'){body.telegram_id=document.getElementById('aTg').value.trim();}
+ else{body.username=document.getElementById('aUser').value.trim(); body.pin=document.getElementById('aPin').value; body.telegram_id=document.getElementById('aTg2').value.trim();}
+ await api('/api/admins',{method:'POST',body:JSON.stringify(body)}); toast('Aiutante aggiunto'); renderTeam();}catch(e){toast(e.message);}}
 async function resetPin(id){const pin=prompt('Nuovo PIN di riserva (min. 6 cifre)'); if(!pin)return; try{await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({pin})}); toast('PIN impostato'); renderTeam();}catch(e){toast(e.message);}}
 async function toggleAdmin(id,on){await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({active:!!on})}); renderTeam();}
 async function delAdmin(id){await api('/api/admins/'+id,{method:'DELETE'}); renderTeam();}
