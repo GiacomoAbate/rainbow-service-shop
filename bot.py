@@ -75,6 +75,11 @@ def profile_text(user):
     if not cust:
         return (f"👤 <b>Your profile</b>\n\nHi {html.escape(user.get('first_name') or '')}! You have not purchased anything yet.\nOpen the catalog to get started." if en else f"👤 <b>Il tuo profilo</b>\n\nCiao {html.escape(user.get('first_name') or '')}! Non hai ancora effettuato acquisti.\nApri il catalogo per iniziare.")
     lvl, spent = vip_of(cust)
+    _st = settings()
+    _next = ""
+    if lvl == "Bronze": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_silver_cents',5000))-spent))} to Silver" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_silver_cents',5000))-spent))} per Silver"))
+    elif lvl == "Silver": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_gold_cents',15000))-spent))} to Gold" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_gold_cents',15000))-spent))} per Gold"))
+    _credits_line = (f"🪙 {'Reseller credits' if en else 'Crediti Reseller'}: <b>{cust['credits'] or 0}</b>\n" if (cust["credits"] or 0) > 0 else "")
     try:
         c = db()
         subs = c.execute("SELECT product_name, expires_at FROM subscriptions WHERE customer_id=? AND status='active' ORDER BY expires_at", (cust["id"],)).fetchall()
@@ -84,8 +89,8 @@ def profile_text(user):
         subs, n_orders = [], 0
     sub_txt = "\n".join(f"📺 {html.escape(r['product_name'])} — {'expires' if en else 'scade'} {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))}" for r in subs) or ("No active services." if en else "Nessun servizio attivo.")
     if en:
-        return (f"👤 <b>Your profile</b>\n\n👑 VIP level: <b>{lvl}</b>\n💰 Balance: <b>{eur(cust['balance_cents'])}</b>\n🛒 Total spent: {eur(spent)}\n📦 Orders: {n_orders}\n\n<b>Your services:</b>\n{sub_txt}")
-    return (f"👤 <b>Il tuo profilo</b>\n\n👑 Livello VIP: <b>{lvl}</b>\n💰 Saldo: <b>{eur(cust['balance_cents'])}</b>\n🛒 Totale speso: {eur(spent)}\n📦 Ordini: {n_orders}\n\n<b>I tuoi servizi:</b>\n{sub_txt}")
+        return (f"👤 <b>Your profile</b>\n\n👑 VIP level: <b>{lvl}</b>\n{_next + chr(10) if _next else ''}💰 Balance: <b>{eur(cust['balance_cents'])}</b>\n{_credits_line}🛒 Total spent: {eur(spent)}\n📦 Orders: {n_orders}\n\n<b>Your services:</b>\n{sub_txt}")
+    return (f"👤 <b>Il tuo profilo</b>\n\n👑 Livello VIP: <b>{lvl}</b>\n{_next + chr(10) if _next else ''}💰 Saldo: <b>{eur(cust['balance_cents'])}</b>\n{_credits_line}🛒 Totale speso: {eur(spent)}\n📦 Ordini: {n_orders}\n\n<b>I tuoi servizi:</b>\n{sub_txt}")
 
 def balance_text(user):
     en = lang_of(user) == "en"
@@ -289,6 +294,15 @@ def lang_of(user):
 
 STATUS_EN = {'In attesa':'Pending','Da verificare':'To verify','Confermato':'Confirmed','In lavorazione':'Processing','Completato':'Completed','Rifiutato':'Rejected','Annullato':'Cancelled','Rimborsato':'Refunded'}
 
+def faq_blocks(user):
+    _st = settings(); _en = lang_of(user) == "en"
+    _faq = (_st.get("faq_text_en") if _en and (_st.get("faq_text_en") or "").strip() else _st.get("faq_text")) or ""
+    out = []
+    for b in _faq.split("\n\n"):
+        ls = [x for x in b.strip().split("\n") if x.strip()]
+        if ls: out.append((ls[0], " ".join(ls[1:])))
+    return out
+
 def welcome_keyboard(role, perms=None, lang="it", shop_url=None):
     en = lang == "en"
     rows = []
@@ -330,6 +344,15 @@ def welcome_caption(user):
         if _st.get("promo_enabled") == "1" and int(time.time()) <= int(_st.get("promo_until") or 0):
             _pct = int(_st.get("promo_pct") or 0)
             maint += (f"\n\n🎄 <b>{_st.get('promo_name','Promo')} is on!</b>" + (f" <b>-{_pct}%</b> on everything," if _pct else "") + " free bonus days on 3/6/12-month plans and free reseller credits. Open the shop!" if lang_of(user) == "en" else f"\n\n🎄 <b>{_st.get('promo_name','Promo')} attiva!</b>" + (f" <b>-{_pct}%</b> su tutto," if _pct else "") + " giorni gratis sui piani 3/6/12 mesi e crediti reseller in omaggio. Apri il negozio!")
+    except Exception: pass
+    try:
+        _role = admin_role(user.get("id"))
+        if _role == "owner" or "orders" in admin_perms(user.get("id")):
+            _c = db()
+            _pend = _c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
+            _exp = _c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (int(time.time()) + 3*86400,)).fetchone()["n"]
+            _c.close()
+            maint += f"\n\n🧑‍💼 <b>Team:</b> 📦 {_pend} ordini in attesa · ⏳ {_exp} servizi in scadenza (3gg)"
     except Exception: pass
     if _st.get("maintenance") == "1":
         maint = ("\n\n🛠 <b>Shop under maintenance</b>\n" + html.escape(_st.get("maintenance_msg") or "")) if lang_of(user) == "en" else ("\n\n🛠 <b>Negozio in manutenzione</b>\n" + html.escape(_st.get("maintenance_msg") or ""))
@@ -446,7 +469,20 @@ def handle_callback(cq):
     if not chat: return
     record_user(user)
     if data == "orders":
-        edit_msg(chat, mid, my_orders(user.get("id"), lang_of(user)), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
+        _en = lang_of(user) == "en"
+        _rows = []
+        try:
+            _c = db()
+            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status='Completato' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
+            _c.close()
+            _seen = set()
+            for _it in _items:
+                if _it["product_id"] in _seen: continue
+                _seen.add(_it["product_id"])
+                _rows.append([{"text": ("🔁 Renew: " if _en else "🔁 Rinnova: ") + (_it["name"] or "")[:28], "web_app": {"url": PUBLIC_URL + "/?add=" + str(_it["product_id"]) + "&days=" + str(_it["duration_days"] or 0)}}])
+        except Exception: pass
+        _kb = {"inline_keyboard": _rows + [[{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "welcome"}]]} if _rows else with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user))
+        edit_msg(chat, mid, my_orders(user.get("id"), lang_of(user)), _kb, has_photo)
     elif data == "myid":
         edit_msg(chat, mid, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>", with_back(welcome_keyboard(role)), has_photo)
     elif data == "payments":
@@ -521,9 +557,23 @@ def handle_callback(cq):
         _rows = ([[{"text": "📤 Condividi il mio link", "url": "https://t.me/share/url?url=" + _q(_rlink) + "&text=" + _q("Prova Rainbow Service Shop: abbonamenti streaming premium 🌈")}]] if _rlink else [])
         edit_msg(chat, mid, referral_text(user), with_back({"inline_keyboard": _rows}, "welcome", lang_of(user)), has_photo)
     elif data == "faq":
-        _st = settings(); _en = lang_of(user) == "en"
-        _faq = (_st.get("faq_text_en") if _en and (_st.get("faq_text_en") or "").strip() else _st.get("faq_text")) or ""
-        edit_msg(chat, mid, ("❓ <b>Frequently asked questions</b>\n\n" if _en else "❓ <b>Domande frequenti</b>\n\n") + html.escape(_faq), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
+        _en = lang_of(user) == "en"
+        _blocks = faq_blocks(user)
+        if _blocks:
+            _rows = [[{"text": q[:60], "callback_data": f"faq_q_{i}"}] for i, (q, a) in enumerate(_blocks)]
+            _rows.append([{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "welcome"}])
+            edit_msg(chat, mid, ("❓ <b>Frequently asked questions</b>\n\nTap a question:" if _en else "❓ <b>Domande frequenti</b>\n\nTocca una domanda:"), {"inline_keyboard": _rows}, has_photo)
+        else:
+            edit_msg(chat, mid, ("❓ <b>FAQ</b>\n\nNo questions yet." if _en else "❓ <b>FAQ</b>\n\nNessuna domanda ancora."), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
+    elif data.startswith("faq_q_"):
+        _en = lang_of(user) == "en"
+        _blocks = faq_blocks(user)
+        try: _i = int(data[6:])
+        except Exception: _i = -1
+        if 0 <= _i < len(_blocks):
+            _q, _a = _blocks[_i]
+            _kb = {"inline_keyboard": [[{"text": "❓ " + ("All questions" if _en else "Tutte le domande"), "callback_data": "faq"}], [{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "welcome"}]]}
+            edit_msg(chat, mid, f"❓ <b>{html.escape(_q)}</b>\n\n{html.escape(_a)}", _kb, has_photo)
     elif data == "support":
         _st = settings(); _en = lang_of(user) == "en"
         surl = _st.get("support_url") or "https://t.me/RainbowServiceShopBot"
@@ -541,6 +591,9 @@ def run_bot():
             {"command": "start", "description": "Avvia il bot"},
             {"command": "negozio", "description": "Apri il negozio"},
             {"command": "ordini", "description": "I miei ordini"},
+            {"command": "servizi", "description": "I miei servizi e scadenze"},
+            {"command": "profilo", "description": "Il mio profilo e livello VIP"},
+            {"command": "saldo", "description": "Il mio saldo"},
             {"command": "id", "description": "Il mio ID Telegram"}]})
         api_call("setMyShortDescription", {"short_description": "Rainbow Service Shop: abbonamenti streaming premium, ordini in pochi tocchi."})
         api_call("setMyDescription", {"description": "Benvenuto in Rainbow Service Shop 🌈\nAbbonamenti streaming premium con attivazione rapida.\n\nTocca 🛍️ APRI IL NEGOZIO per vedere il catalogo, ordina e scrivici in assistenza per l'attivazione."})
@@ -618,6 +671,12 @@ def run_bot():
                     send(chat, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>\nSe fai parte del team del negozio, comunica questo numero al proprietario per essere aggiunto come sotto-admin.", welcome_keyboard(admin_role(user.get("id"))))
                 elif text.startswith("/ordini"):
                     send(chat, my_orders(user.get("id"), lang_of(user)), welcome_keyboard(admin_role(user.get("id")), None, lang_of(user)))
+                elif text.startswith("/servizi"):
+                    send(chat, services_text(user), welcome_keyboard(admin_role(user.get("id")), None, lang_of(user)))
+                elif text.startswith("/profilo"):
+                    send(chat, profile_text(user), welcome_keyboard(admin_role(user.get("id")), None, lang_of(user)))
+                elif text.startswith("/saldo"):
+                    send(chat, balance_text(user), welcome_keyboard(admin_role(user.get("id")), None, lang_of(user)))
                 elif text.startswith("/start") or text.startswith("/negozio") or text.startswith("/menu"):
                     if PUBLIC_URL:
                         try: api_call("setChatMenuButton", {"chat_id": chat, "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": PUBLIC_URL}}})
