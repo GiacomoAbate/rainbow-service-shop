@@ -454,6 +454,10 @@ def payments_text(telegram_id):
 "Dopo l'ordine ti scriviamo qui su Telegram per l'attivazione e le credenziali.")
 
 def with_back(kb, target="welcome", lang="it"):
+    for _row in kb["inline_keyboard"]:
+        for _b in _row:
+            if "Indietro" in (_b.get("text") or "") or "Back" in (_b.get("text") or ""):
+                return kb
     rows = list(kb["inline_keyboard"]) + [[{"text": "⬅️ Back" if lang == "en" else "⬅️ Indietro", "callback_data": target}]]
     return {"inline_keyboard": rows}
 
