@@ -363,9 +363,23 @@ def edit_msg(chat_id, message_id, text, kb=None, has_photo=False):
     send(chat_id, text, kb)
     return False
 
+_flood = {}
+def flood_ok(uid):
+    import time as _t
+    now = _t.time()
+    hits = [t for t in _flood.get(uid, []) if now - t < 10]
+    if len(hits) >= 25:
+        _flood[uid] = hits
+        return False
+    hits.append(now); _flood[uid] = hits
+    return True
+
 def handle_callback(cq):
     data = cq.get("data") or ""
     user = cq.get("from") or {}
+    if not flood_ok((cq.get("from") or {}).get("id")):
+        api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⏳ Troppo veloce: aspetta un attimo", "show_alert": True})
+        return
     msg0 = cq.get("message") or {}
     chat = (msg0.get("chat") or {}).get("id")
     mid = msg0.get("message_id")
@@ -447,6 +461,7 @@ def run_bot():
                 user = msg.get("from") or {}
                 text = (msg.get("text") or "").strip()
                 if not chat: continue
+                if not flood_ok(user.get("id")): continue
                 payload = text[7:].strip() if text.startswith("/start ") else ""
                 record_user(user, payload)
                 if chat in PENDING_SUPPORT and text and not text.startswith("/"):
