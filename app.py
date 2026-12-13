@@ -145,6 +145,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS admin_logs(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT DEFAULT '', created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS backups(id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, size_bytes INTEGER NOT NULL, payload TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS scheduled_broadcasts(id INTEGER PRIMARY KEY, text TEXT DEFAULT '', photo TEXT DEFAULT '', segment TEXT DEFAULT 'all', send_at INTEGER NOT NULL, sent INTEGER DEFAULT 0, created_by TEXT DEFAULT '', created_at INTEGER NOT NULL);
     """)
     pmig = c.execute("SELECT value FROM settings WHERE key='payment_text_v2'").fetchone()
     if not pmig:
@@ -430,6 +431,30 @@ def notify_customer_status(order, status):
         }
     if status in msgs: notify_telegram(cust["telegram_id"], msgs[status])
 
+def broadcast_job():
+    while True:
+        try:
+            c = db(); now = int(time.time())
+            due = c.execute("SELECT * FROM scheduled_broadcasts WHERE sent=0 AND send_at<=? ORDER BY send_at LIMIT 3", (now,)).fetchall()
+            for b in due:
+                try:
+                    import bot as _bot
+                    recips = _bot.segment_recipients(b["segment"] or "all")
+                    ok = 0
+                    for tid in recips:
+                        try:
+                            if b["photo"]: _bot.api_call("sendPhoto", {"chat_id": tid, "photo": b["photo"], "caption": (b["text"] or "")[:1024], "parse_mode": "HTML"})
+                            else: _bot.send(tid, b["text"] or "")
+                            ok += 1
+                        except Exception: pass
+                    c.execute("UPDATE scheduled_broadcasts SET sent=1 WHERE id=?", (b["id"],)); c.commit()
+                    oc = owner_chat(c)
+                    if oc: notify_telegram(oc, f"📣 <b>Broadcast programmato inviato</b>\nConsegnato a {ok} utenti.")
+                except Exception: pass
+            c.close()
+        except Exception: pass
+        time.sleep(60)
+
 def expiry_job():
     while True:
         try:
@@ -476,6 +501,7 @@ def expiry_job():
 @app.on_event("startup")
 def _start_expiry_job():
     threading.Thread(target=expiry_job, daemon=True).start()
+threading.Thread(target=broadcast_job, daemon=True).start()
 
 # ---------- Backup automatico ----------
 BACKUP_TABLES = ("settings", "categories", "products", "admins", "customers", "orders",
@@ -805,6 +831,35 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
 
 class PhotoIn(BaseModel):
     data_url: str
+
+class ImportIn(BaseModel):
+    text: str
+
+@app.post("/api/products/import")
+def import_products(body: ImportIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
+    created = 0; errors = []
+    c = db()
+    for ln, line in enumerate((body.text or "").splitlines(), 1):
+        line = line.strip()
+        if not line: continue
+        parts = [x.strip() for x in line.split("|")]
+        if len(parts) < 3: errors.append(f"Riga {ln}: servono almeno Nome | Categoria | Prezzo"); continue
+        name, cat = parts[0], parts[1] or "Generale"
+        try: price = int(round(float(parts[2].replace(",", ".")) * 100))
+        except Exception: errors.append(f"Riga {ln}: prezzo non valido"); continue
+        if not name or price <= 0: errors.append(f"Riga {ln}: nome o prezzo mancante"); continue
+        dur = 0; desc = ""
+        if len(parts) > 3:
+            try: dur = int(parts[3])
+            except Exception: dur = 0
+        if len(parts) > 4: desc = parts[4]
+        c.execute("INSERT INTO products(name,price_cents,description,category,stock,photo_url,visible,created_at,duration_days) VALUES(?,?,?,?,?,?,?,?,?)",
+                  (name, price, desc, cat, -1, "", 1, int(time.time()), dur))
+        created += 1
+    if created: log_admin(c, admin["username"], "products_import", str(created))
+    c.commit(); c.close()
+    return {"created": created, "errors": errors}
 
 @app.post("/api/products/{pid}/photo")
 def upload_photo(pid: int, body: PhotoIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -1251,6 +1306,12 @@ def claim_bonus(x_telegram_init_data: Optional[str] = Header(None)):
     c.commit(); c.close()
     return {"balance_cents": bal, "amount_cents": amount}
 
+@app.get("/api/coupons/public")
+def coupons_public():
+    c = db(); now = int(time.time())
+    rows = c.execute("SELECT code, kind, value, min_order_cents FROM coupons WHERE active=1 AND (expires_at IS NULL OR expires_at>?) AND (max_uses=0 OR (SELECT COUNT(*) FROM coupon_uses u WHERE u.coupon_id=coupons.id) < max_uses) ORDER BY id DESC LIMIT 5", (now,)).fetchall()
+    c.close(); return {"coupons": [dict(r) for r in rows]}
+
 @app.post("/api/coupons/validate")
 def coupon_validate(body: dict, x_telegram_init_data: Optional[str] = Header(None)):
     cust, tg = tg_customer(x_telegram_init_data)
@@ -1459,6 +1520,8 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
         "orders_pending": one("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')"),
         "orders_completed": one("SELECT COUNT(*) n FROM orders WHERE status='Completato'"),
         "revenue_day": rev(now - day), "revenue_week": rev(now - 7 * day), "revenue_month": rev(now - 30 * day),
+        "conversion_pct": (min(100.0, round(100 * one("SELECT COUNT(*) n FROM customers") / max(1, one("SELECT COUNT(*) n FROM bot_users")), 1))),
+        "buyers_pct": (min(100.0, round(100 * one("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status='Completato'") / max(1, one("SELECT COUNT(*) n FROM customers")), 1))),
         "revenue_7d": [{"day": time.strftime("%d/%m", time.localtime(now - (6 - i) * day)), "cents": c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE created_at>=? AND created_at<? AND status IN ('Completato','Confermato','In lavorazione')", (now - (6 - i) * day - (now % day), now - (5 - i) * day - (now % day) if i < 6 else now + 1)).fetchone()["s"]} for i in range(7)],
         "balances_total": c.execute("SELECT COALESCE(SUM(balance_cents),0) s FROM customers").fetchone()["s"],
         "products_active": one("SELECT COUNT(*) n FROM products WHERE visible=1"),
