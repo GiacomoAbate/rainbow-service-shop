@@ -683,6 +683,37 @@ def run_bot():
                     else:
                         send(chat, f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", kb)
                     return
+                if msg.get("photo") and chat not in PENDING_BROADCAST:
+                    _fid = (msg.get("photo") or [{}])[-1].get("file_id")
+                    _en = lang_of(user) == "en"
+                    try:
+                        _c = db()
+                        _o = _c.execute("SELECT o.id FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status IN ('In attesa','Da verificare') ORDER BY o.id DESC LIMIT 1", (str(user.get("id")),)).fetchone()
+                        if _o and _fid:
+                            _f = api_call("getFile", {"file_id": _fid})
+                            _fp = ((_f or {}).get("result") or {}).get("file_path")
+                            _raw = None
+                            if _fp:
+                                import urllib.request as _ur
+                                with _ur.urlopen(f"https://api.telegram.org/file/bot{TOKEN}/{_fp}", timeout=20) as _r:
+                                    _raw = _r.read()
+                            if _raw:
+                                _c.execute("INSERT INTO order_proofs(order_id,mime,data,created_at) VALUES(?,?,?,?) ON CONFLICT(order_id) DO UPDATE SET mime=excluded.mime, data=excluded.data, created_at=excluded.created_at", (_o["id"], "image/jpeg", _raw, int(time.time())))
+                                _c.execute("UPDATE orders SET status='Da verificare' WHERE id=? AND status='In attesa'", (_o["id"],))
+                                _c.commit()
+                                _orow = _c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
+                                _ochat = (_orow["chat_id"] or _orow["telegram_id"]) if _orow else None
+                                if _ochat:
+                                    api_call("sendPhoto", {"chat_id": _ochat, "photo": _fid, "caption": f"📎 <b>Prova di pagamento</b> — ordine #{_o['id']} da verificare in Admin → Ordini.", "parse_mode": "HTML"})
+                                send(chat, (f"✅ Payment proof received for order #{_o['id']}. We will check it soon!" if _en else f"✅ Prova di pagamento ricevuta per l'ordine #{_o['id']}. La verifichiamo presto!"))
+                            else:
+                                send(chat, ("⚠️ Could not save the photo, please try from the shop profile." if _en else "⚠️ Non sono riuscito a salvare la foto, riprova dal profilo del negozio."))
+                        else:
+                            send(chat, ("📎 To send a payment proof, first place an order in the shop." if _en else "📎 Per inviare la prova di pagamento, prima fai un ordine nel negozio."))
+                        _c.close()
+                    except Exception:
+                        send(chat, ("⚠️ Something went wrong, please try again." if _en else "⚠️ Qualcosa è andato storto, riprova."))
+                    return
                 if text.startswith("/id"):
                     send(chat, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>\nSe fai parte del team del negozio, comunica questo numero al proprietario per essere aggiunto come sotto-admin.", welcome_keyboard(admin_role(user.get("id"))))
                 elif text.startswith("/ordini"):

@@ -116,6 +116,12 @@ def init_db():
     c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS restock_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
     c.execute("CREATE TABLE IF NOT EXISTS product_photos(product_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, updated_at INTEGER)")
+    c.execute("CREATE TABLE IF NOT EXISTS order_proofs(order_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, created_at INTEGER)")
+    c.execute("CREATE TABLE IF NOT EXISTS cart_state(customer_id INTEGER PRIMARY KEY, items TEXT DEFAULT '[]', updated_at INTEGER DEFAULT 0, reminded INTEGER DEFAULT 0)")
+    _ocols2 = [r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
+    if "reminded_at" not in _ocols2: c.execute("ALTER TABLE orders ADD COLUMN reminded_at INTEGER DEFAULT 0")
+    _ccols3 = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
+    if "admin_note" not in _ccols3: c.execute("ALTER TABLE customers ADD COLUMN admin_note TEXT DEFAULT ''")
     _ccols = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
     if "lang" not in _ccols: c.execute("ALTER TABLE customers ADD COLUMN lang TEXT DEFAULT 'it'")
     _pcols = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
@@ -577,6 +583,40 @@ def expiry_job():
                 from datetime import datetime as _dt
                 now_it = _dt.now(ZoneInfo("Europe/Rome"))
                 today = now_it.strftime("%Y-%m-%d")
+                # payment reminders + abandoned carts + monthly recap
+                now_ts2 = int(time.time())
+                for _o in c.execute("SELECT o.id, o.total_cents, cu.telegram_id, cu.lang FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status='In attesa' AND COALESCE(o.reminded_at,0)=0 AND o.created_at<? AND cu.telegram_id IS NOT NULL", (now_ts2 - 3*3600,)).fetchall():
+                    c.execute("UPDATE orders SET reminded_at=? WHERE id=?", (now_ts2, _o["id"])); c.commit()
+                    if (_o["lang"] or "it") == "en":
+                        notify_telegram(_o["telegram_id"], f"⏳ <b>Order #{_o['id']} is waiting for payment</b>\nTotal: {eur_fmt(_o['total_cents'])}. Open the shop and attach your payment proof, or message support to pay.")
+                    else:
+                        notify_telegram(_o["telegram_id"], f"⏳ <b>L'ordine #{_o['id']} è in attesa di pagamento</b>\nTotale: {eur_fmt(_o['total_cents'])}. Apri il negozio e allega la prova di pagamento, oppure scrivi in assistenza per pagare.")
+                for _cs in c.execute("SELECT cs.customer_id, cs.items, cs.updated_at, cu.telegram_id, cu.lang FROM cart_state cs JOIN customers cu ON cu.id=cs.customer_id WHERE cs.reminded=0 AND cs.updated_at<? AND cu.telegram_id IS NOT NULL", (now_ts2 - 86400,)).fetchall():
+                    _items = json.loads(_cs["items"] or "[]")
+                    c.execute("UPDATE cart_state SET reminded=1 WHERE customer_id=?", (_cs["customer_id"],)); c.commit()
+                    if not _items: continue
+                    _recent = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND created_at>=?", (_cs["customer_id"], _cs["updated_at"])).fetchone()["n"]
+                    if _recent: continue
+                    _names = []
+                    for _it in _items[:3]:
+                        _pr = c.execute("SELECT name FROM products WHERE id=?", (_it.get("product_id"),)).fetchone()
+                        if _pr: _names.append(_pr["name"])
+                    _txt = ", ".join(_names)
+                    if (_cs["lang"] or "it") == "en":
+                        notify_telegram(_cs["telegram_id"], f"🛒 <b>Your cart is waiting!</b>\n{_txt}\nOpen the shop to complete your order whenever you like.")
+                    else:
+                        notify_telegram(_cs["telegram_id"], f"🛒 <b>Il tuo carrello ti aspetta!</b>\n{_txt}\nApri il negozio per completare l'ordine quando vuoi.")
+                _mk = now_it.strftime("%Y-%m")
+                if now_it.day == 1 and now_it.hour >= 9 and st.get("last_recap") != _mk:
+                    set_setting(c, "last_recap", _mk); c.commit()
+                    _mstart = int(_dt(now_it.year, now_it.month, 1, tzinfo=ZoneInfo("Europe/Rome")).timestamp()) if False else now_ts2 - 31*86400
+                    _rev = c.execute("SELECT COALESCE(SUM(total_cents),0) s, COUNT(*) n FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (_mstart,)).fetchone()
+                    _nb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY customer_id) WHERE fc>=?", (_mstart,)).fetchone()["n"]
+                    _exp = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (now_ts2 + 30*86400,)).fetchone()["n"]
+                    _orow2 = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
+                    _ochat2 = OWNER_CHAT_ID or ((_orow2["chat_id"] or _orow2["telegram_id"]) if _orow2 else "")
+                    if _ochat2:
+                        notify_telegram(_ochat2, f"📅 <b>Riepilogo mensile negozio</b>\n\n💶 Incassi ultimo mese: <b>{eur_fmt(_rev['s'])}</b> ({_rev['n']} ordini)\n🛍️ Nuovi clienti: <b>{_nb}</b>\n⏰ Servizi in scadenza nei prossimi 30 giorni: <b>{_exp}</b>")
                 if now_it.hour >= 9 and st.get("last_digest") != today:
                     set_setting(c, "last_digest", today); c.commit()
                     now_ts = int(time.time()); day_ago = now_ts - 86400
@@ -1058,6 +1098,71 @@ def validate_coupon(c, code, customer_id, subtotal):
     amt = subtotal * int(cp["value"]) // 100 if cp["kind"] == "percent" else min(int(cp["value"]), subtotal)
     return cp, amt
 
+
+class ProofIn(BaseModel):
+    data_url: str = ""
+
+@app.post("/api/orders/{oid}/proof")
+def upload_proof(oid: int, body: ProofIn, x_telegram_init_data: Optional[str] = Header(None)):
+    tg_user = validate_init_data(x_telegram_init_data or "")
+    if not tg_user: raise HTTPException(401, "Apri il negozio da Telegram")
+    c = db()
+    cust = c.execute("SELECT id FROM customers WHERE telegram_id=?", (str(tg_user["id"]),)).fetchone()
+    if not cust: c.close(); raise HTTPException(404, "Cliente non trovato")
+    o = c.execute("SELECT * FROM orders WHERE id=? AND customer_id=?", (oid, cust["id"])).fetchone()
+    if not o: c.close(); raise HTTPException(404, "Ordine non trovato")
+    if o["status"] in ("Annullato", "Rifiutato", "Rimborsato", "Completato"):
+        c.close(); raise HTTPException(400, "Ordine già chiuso")
+    du = body.data_url or ""
+    if not du.startswith("data:image/") or "," not in du: c.close(); raise HTTPException(400, "Immagine non valida")
+    head, b64 = du.split(",", 1)
+    mime = head[5:].split(";")[0] or "image/jpeg"
+    try: raw = base64.b64decode(b64)
+    except Exception: c.close(); raise HTTPException(400, "Immagine non valida")
+    if len(raw) > 2_000_000: c.close(); raise HTTPException(413, "Immagine troppo grande")
+    c.execute("INSERT INTO order_proofs(order_id,mime,data,created_at) VALUES(?,?,?,?) ON CONFLICT(order_id) DO UPDATE SET mime=excluded.mime, data=excluded.data, created_at=excluded.created_at", (oid, mime, raw, int(time.time())))
+    if o["status"] == "In attesa":
+        c.execute("UPDATE orders SET status='Da verificare' WHERE id=?", (oid,))
+    c.commit()
+    orow = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
+    c.close()
+    ochat = OWNER_CHAT_ID or ((orow["chat_id"] or orow["telegram_id"]) if orow else "")
+    if ochat:
+        notify_telegram(ochat, f"📎 <b>Prova di pagamento ricevuta</b>\nOrdine <b>#{oid}</b> da verificare in Admin → Ordini.")
+    return {"ok": True}
+
+@app.get("/api/admin/orders/{oid}/proof")
+def get_proof(oid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
+    c = db(); r = c.execute("SELECT mime, data FROM order_proofs WHERE order_id=?", (oid,)).fetchone(); c.close()
+    if not r: raise HTTPException(404, "Nessuna prova")
+    from fastapi.responses import Response as _Resp
+    return _Resp(content=bytes(r["data"]), media_type=r["mime"] or "image/jpeg")
+
+class NoteIn(BaseModel):
+    note: str = ""
+
+@app.patch("/api/customers/{cid}/note")
+def set_customer_note(cid: int, body: NoteIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "customers")
+    c = db(); c.execute("UPDATE customers SET admin_note=? WHERE id=?", (body.note[:500], cid)); c.commit(); c.close()
+    return {"ok": True}
+
+class CartStateIn(BaseModel):
+    items: list = []
+
+@app.post("/api/cart-state")
+def cart_state(body: CartStateIn, x_telegram_init_data: Optional[str] = Header(None)):
+    tg_user = validate_init_data(x_telegram_init_data or "")
+    if not tg_user: return {"ok": False}
+    c = db()
+    cust = c.execute("SELECT id FROM customers WHERE telegram_id=?", (str(tg_user["id"]),)).fetchone()
+    if not cust: c.close(); return {"ok": False}
+    items = [{"product_id": int(i.get("product_id") or 0), "qty": int(i.get("qty") or 1)} for i in (body.items or []) if isinstance(i, dict)][:20]
+    c.execute("INSERT INTO cart_state(customer_id,items,updated_at,reminded) VALUES(?,?,?,0) ON CONFLICT(customer_id) DO UPDATE SET items=excluded.items, updated_at=excluded.updated_at, reminded=0", (cust["id"], json.dumps(items), int(time.time())))
+    c.commit(); c.close()
+    return {"ok": True}
+
 @app.post("/api/orders")
 def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     if not body.items: raise HTTPException(400, "Carrello vuoto")
@@ -1211,7 +1316,7 @@ def order_with_items(c, r):
 def orders(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
     c = db()
-    rows = c.execute("SELECT o.*, cu.telegram_id cust_tid, bu.username cust_username FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY o.id DESC").fetchall()
+    rows = c.execute("SELECT o.*, cu.telegram_id cust_tid, bu.username cust_username , (SELECT COUNT(*) FROM order_proofs pr WHERE pr.order_id=o.id) has_proof FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY o.id DESC").fetchall()
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
 
 @app.patch("/api/orders/{oid}")
