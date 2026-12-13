@@ -136,14 +136,21 @@ def require_admin(authorization, init_data, owner_only=False):
     if owner_only and admin["role"] != "owner": raise HTTPException(403, "Solo il proprietario può farlo")
     return admin
 
-def notify_telegram(chat_id, text):
+def notify_telegram(chat_id, text, reply_markup=None):
     if not BOT_TOKEN or not chat_id: return
     try:
         import httpx
-        httpx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-                   json={"chat_id": chat_id, "text": text}, timeout=10)
+        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+        if reply_markup: payload["reply_markup"] = reply_markup
+        httpx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json=payload, timeout=10)
     except Exception:
         pass
+
+def eur_fmt(cents):
+    return f"€{cents/100:.2f}".replace(".", ",")
+
+def esc_html(t):
+    return str(t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 # ---------- Schemas ----------
 class SetupOwner(BaseModel):
@@ -369,9 +376,20 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     owner_row = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
     c.close()
     owner_chat = OWNER_CHAT_ID or (owner_row["chat_id"] or owner_row["telegram_id"] if owner_row else "")
-    msg = f"Nuovo ordine #{oid} da {body.customer_name}: {total/100:.2f} €"
-    if owner_chat: notify_telegram(owner_chat, msg)
-    if seller and seller["chat_id"] and str(seller["chat_id"]) != str(owner_chat): notify_telegram(seller["chat_id"], msg)
+    uname = (tg or {}).get("username")
+    who = esc_html(body.customer_name)
+    if uname: who += f" (@{esc_html(uname)})"
+    lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p*q)}</b>" for _, n, p, q in items)
+    msg = (f"🔔 <b>NUOVO ORDINE #{oid}</b>\n\n"
+           f"👤 Cliente: <b>{who}</b>\n")
+    if body.phone: msg += f"📞 Telefono: {esc_html(body.phone)}\n"
+    if seller: msg += f"🧑‍💼 Venditore: {esc_html(seller['name'])}\n"
+    msg += f"\n🛒 <b>Prodotti:</b>\n{lines}\n\n💰 <b>TOTALE: {eur_fmt(total)}</b>"
+    if body.note: msg += f"\n\n📝 Nota: {esc_html(body.note)}"
+    msg += "\n\n✉️ Scrivi al cliente su Telegram per attivazione e credenziali."
+    kb = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
+    if owner_chat: notify_telegram(owner_chat, msg, kb)
+    if seller and seller["chat_id"] and str(seller["chat_id"]) != str(owner_chat): notify_telegram(seller["chat_id"], msg, kb)
     return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q in items]}
 
 def order_with_items(c, r):
