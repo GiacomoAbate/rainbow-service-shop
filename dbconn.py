@@ -80,7 +80,17 @@ class _SharedTurso:
         except Exception:
             _shared_lock.release(); raise
     def execute(self, sql, params=()):
-        return self._c.execute(sql, params)
+        try:
+            return self._c.execute(sql, params)
+        except sqlite3.IntegrityError:
+            raise
+        except Exception:
+            # Dead/stuck shared connection: rebuild it and retry once.
+            try: self._c.close()
+            except Exception: pass
+            _shared["conn"] = _TursoConn()
+            self._c = _shared["conn"]
+            return self._c.execute(sql, params)
     def executescript(self, script):
         return self._c.executescript(script)
     def commit(self):
