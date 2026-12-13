@@ -849,7 +849,32 @@ def profile(x_telegram_init_data: Optional[str] = Header(None)):
     ref_stats = c.execute("SELECT COUNT(*) total, COALESCE(SUM(bonus_paid),0) valid FROM referrals WHERE referrer_telegram_id=?", (cust["telegram_id"],)).fetchone()
     c.close()
     now = int(time.time())
+    suggestions = []
+    for r in subs:
+        exp = int(r["expires_at"])
+        if r["status"] == "active" and 0 <= exp - now <= 5 * 86400:
+            suggestions.append({"type": "renew", "product_id": r["product_id"], "text": f"⏳ {r['product_name']} scade tra {max(0,(exp-now)//86400)} giorni: rinnova ora e conserva i giorni residui."})
+        elif r["status"] != "active" or exp < now:
+            suggestions.append({"type": "renew", "product_id": r["product_id"], "text": f"⏰ {r['product_name']} è scaduto: riattivalo in un tocco."})
+    if int(cust["balance_cents"]) > 0:
+        suggestions.append({"type": "balance", "text": f"👑 Hai {eur_fmt(int(cust['balance_cents']))} di saldo: usalo nel prossimo ordine, anche in parte."})
+    if lvl == "Bronze" and spent > 0:
+        suggestions.append({"type": "vip", "text": f"⭐ Ti mancano {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent)} per diventare Silver e avere il {st.get('vip_silver_pct',5)}% di sconto."})
+    elif lvl == "Silver":
+        suggestions.append({"type": "vip", "text": f"⭐ Ti mancano {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent)} per diventare Gold e avere il {st.get('vip_gold_pct',10)}% di sconto."})
+    owned_active = {r["product_id"] for r in subs if r["status"] == "active" and int(r["expires_at"]) > now}
+    bought_cats = [r["category"] for r in c.execute("SELECT DISTINCT p.category FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN products p ON p.id=oi.product_id WHERE o.customer_id=?", (cust["id"],)).fetchall()]
+    recs = []
+    if bought_cats:
+        ph = ",".join("?" * len(bought_cats))
+        recs = c.execute(f"SELECT * FROM products WHERE visible=1 AND category IN ({ph}) ORDER BY id DESC LIMIT 6", bought_cats).fetchall()
+    if len(recs) < 3:
+        top = c.execute("SELECT p.* FROM products p LEFT JOIN order_items oi ON oi.product_id=p.id WHERE p.visible=1 GROUP BY p.id ORDER BY COALESCE(SUM(oi.qty),0) DESC, p.id DESC LIMIT 6").fetchall()
+        seen = {r["id"] for r in recs}
+        recs = list(recs) + [r for r in top if r["id"] not in seen]
+    recommended = [dict(r) for r in recs if r["id"] not in owned_active][:3]
     return {"customer": dict(cust), "vip_level": lvl, "vip_pct": pct, "spent_cents": spent,
+            "suggestions": suggestions[:4], "recommended": recommended,
             "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400)} for r in subs],
             "orders": [dict(r) for r in orders], "movements": [dict(r) for r in moves],
             "referral_code": ref_code, "referrals_total": ref_stats["total"], "referrals_valid": ref_stats["valid"],
