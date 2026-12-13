@@ -230,6 +230,15 @@ def init_db():
             c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       ("Crediti JOYTV", 6000, None, "Crediti per il pannello rivenditori JOYTV. Dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati. Prezzo a tranche: i primi 75 crediti a 2,00 \u20ac, dal 76\u00b0 al 150\u00b0 a 1,00 \u20ac, dal 151\u00b0 a 1,50 \u20ac.", "Pannelli", -1, "", 1, int(time.time()), 0, "[]", json.dumps(_tiers), "tranche"))
         c.commit()
+    _ev = c.execute("SELECT value FROM settings WHERE key='emby_v1'").fetchone()
+    if not _ev or _ev["value"] != "1":
+        c.execute("INSERT INTO settings(key,value) VALUES('emby_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+        _ex2 = c.execute("SELECT id FROM products WHERE name='Crediti Emby'").fetchone()
+        if not _ex2:
+            _tiers2 = [{"min": 10, "max": 25, "unit_cents": 200, "label": ""}, {"min": 26, "max": 60, "unit_cents": 149, "label": ""}, {"min": 61, "max": 0, "unit_cents": 120, "label": ""}]
+            c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      ("Crediti Emby", 2000, None, "Crediti per il pannello rivenditori Emby. Dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati. Prezzo a tranche: i primi 25 crediti a 2,00 \u20ac, dal 26\u00b0 al 60\u00b0 a 1,49 \u20ac, dal 61\u00b0 a 1,20 \u20ac.", "Pannelli", -1, "", 1, int(time.time()), 0, "[]", json.dumps(_tiers2), "tranche"))
+        c.commit()
     _poff = c.execute("SELECT value FROM settings WHERE key='promo_off_v1'").fetchone()
     if not _poff:
         c.execute("UPDATE settings SET value='0' WHERE key='promo_enabled'")
