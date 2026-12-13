@@ -253,6 +253,12 @@ def init_db():
                     c.execute("INSERT INTO product_photos(product_id,mime,data,updated_at) VALUES(?,?,?,?)", (_pr["id"], "image/jpeg", _fp.read_bytes(), int(time.time())))
                     c.execute("UPDATE products SET photo_url=? WHERE id=?", (f"/api/photos/{_pr['id']}?v=1", _pr["id"]))
         c.commit()
+    _edv = c.execute("SELECT value FROM settings WHERE key='en_desc_v1'").fetchone()
+    if not _edv or _edv["value"] != "1":
+        c.execute("INSERT INTO settings(key,value) VALUES('en_desc_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+        c.execute("UPDATE products SET description_en=? WHERE name='Crediti JOYTV'", ("Credits for the JOYTV reseller panel. After your order we send you the panel login credentials with your credits loaded, via support. Tranche pricing: the first 75 credits at \u20ac2.00, credits 76\u2013150 at \u20ac1.00, from 151 at \u20ac1.50.",))
+        c.execute("UPDATE products SET description_en=? WHERE name='Crediti Emby'", ("Credits for the Emby reseller panel. After your order we send you the panel login credentials with your credits loaded, via support. Tranche pricing: the first 25 credits at \u20ac2.00, credits 26\u201360 at \u20ac1.49, from 61 at \u20ac1.20.",))
+        c.commit()
     _poff = c.execute("SELECT value FROM settings WHERE key='promo_off_v1'").fetchone()
     if not _poff:
         c.execute("UPDATE settings SET value='0' WHERE key='promo_enabled'")
@@ -674,6 +680,17 @@ def expiry_job():
 def _start_expiry_job():
     threading.Thread(target=expiry_job, daemon=True).start()
 threading.Thread(target=broadcast_job, daemon=True).start()
+def _translate_backfill():
+    try:
+        c = db()
+        rows = c.execute("SELECT id, description FROM products WHERE (description_en IS NULL OR description_en='') AND description<>''").fetchall()
+        for r in rows:
+            en = translate_it_en(r["description"])
+            if en: c.execute("UPDATE products SET description_en=? WHERE id=?", (en, r["id"])); c.commit()
+        c.close()
+    except Exception:
+        pass
+threading.Thread(target=_translate_backfill, daemon=True).start()
 
 # ---------- Backup automatico ----------
 BACKUP_TABLES = ("settings", "categories", "products", "admins", "customers", "orders",
@@ -1003,9 +1020,31 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
     if not (admin and admin["role"] == "owner"): _resp_cache["products_pub"] = (time.time(), out)
     return out
 
+def translate_it_en(text):
+    text = (text or "").strip()
+    if not text: return ""
+    try:
+        import httpx
+        r = httpx.get("https://api.mymemory.translated.net/get", params={"q": text[:450], "langpair": "it|en"}, timeout=8, trust_env=False)
+        d = r.json()
+        out = ((d.get("responseData") or {}).get("translatedText") or "").strip()
+        if out and not any(x in out.upper() for x in ("INVALID", "QUERY LENGTH", "MYMEMORY", "WARNING", "QUOTA")): return out
+    except Exception:
+        pass
+    return ""
+
+class TranslateIn(BaseModel):
+    text: str = ""
+
+@app.post("/api/translate")
+def translate_ep(body: TranslateIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
+    return {"text": translate_it_en(body.text)}
+
 @app.post("/api/products")
 def create_product(body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
+    if body.description and not body.description_en: body.description_en = translate_it_en(body.description)
     validate_product_input(body)
     c = db()
     plans = clean_plans(body.plans); tiers = clean_tiers(body.credit_tiers)
@@ -1035,6 +1074,7 @@ def notify_me(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
 @app.patch("/api/products/{pid}")
 def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
+    if body.description and not body.description_en: body.description_en = translate_it_en(body.description)
     validate_product_input(body)
     c = db()
     plans = clean_plans(body.plans); tiers = clean_tiers(body.credit_tiers)
