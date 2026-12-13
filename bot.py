@@ -326,6 +326,10 @@ def welcome_caption(user):
     try:
         _c = db(); _w = _c.execute("SELECT code FROM coupons WHERE code='BENVENUTO10' AND active=1").fetchone(); _c.close()
         if _w: maint += ("\n\n🎟️ <b>10% off your first order</b> with code <b>BENVENUTO10</b>" if lang_of(user) == "en" else "\n\n🎟️ <b>-10% sul primo ordine</b> con il codice <b>BENVENUTO10</b>")
+        _st = settings()
+        if _st.get("promo_enabled") == "1" and int(time.time()) <= int(_st.get("promo_until") or 0):
+            _pct = int(_st.get("promo_pct") or 0)
+            maint += (f"\n\n🎄 <b>{_st.get('promo_name','Promo')} is on!</b>" + (f" <b>-{_pct}%</b> on everything," if _pct else "") + " free bonus days on 3/6/12-month plans and free reseller credits. Open the shop!" if lang_of(user) == "en" else f"\n\n🎄 <b>{_st.get('promo_name','Promo')} attiva!</b>" + (f" <b>-{_pct}%</b> su tutto," if _pct else "") + " giorni gratis sui piani 3/6/12 mesi e crediti reseller in omaggio. Apri il negozio!")
     except Exception: pass
     if _st.get("maintenance") == "1":
         maint = ("\n\n🛠 <b>Shop under maintenance</b>\n" + html.escape(_st.get("maintenance_msg") or "")) if lang_of(user) == "en" else ("\n\n🛠 <b>Negozio in manutenzione</b>\n" + html.escape(_st.get("maintenance_msg") or ""))

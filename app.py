@@ -114,6 +114,7 @@ def init_db():
     if "blocked" not in cols:
         c.execute("ALTER TABLE customers ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)")
+    c.execute("CREATE TABLE IF NOT EXISTS restock_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
     c.execute("CREATE TABLE IF NOT EXISTS product_photos(product_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, updated_at INTEGER)")
     _ccols = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
     if "lang" not in _ccols: c.execute("ALTER TABLE customers ADD COLUMN lang TEXT DEFAULT 'it'")
@@ -125,6 +126,7 @@ def init_db():
     _oicols = [r["name"] for r in c.execute("PRAGMA table_info(order_items)").fetchall()]
     if "duration_days" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN duration_days INTEGER DEFAULT 0")
     if "plan_label" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN plan_label TEXT DEFAULT ''")
+    if "bonus_qty" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN bonus_qty INTEGER DEFAULT 0")
     bcols = [r["name"] for r in c.execute("PRAGMA table_info(bot_users)")]
     if "referral_code" not in bcols:
         c.execute("ALTER TABLE bot_users ADD COLUMN referral_code TEXT")
@@ -187,6 +189,8 @@ def init_db():
                 "bonus_daily_enabled": "0", "bonus_daily_cents": "10",
                 "vip_silver_cents": "5000", "vip_gold_cents": "15000", "vip_silver_pct": "5", "vip_gold_pct": "10", "vip_reseller_pct": "15",
                 "notify_expiry": "1",
+                "promo_enabled": "1", "promo_name": "🎄 Promo Natale", "promo_until": "1798325999", "promo_pct": "15",
+                "promo_d90": "15", "promo_d180": "30", "promo_d365": "60", "promo_cr_every": "30", "promo_cr_bonus": "5",
                 "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Ti scriviamo noi in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine.\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti acquistati si sommano al tuo saldo crediti, visibile nel Profilo.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
                 "support_url": "https://t.me/RainbowServiceShopBot",
@@ -337,6 +341,28 @@ def log_admin(c, actor, action, detail=""):
 def customer_spent(c, customer_id):
     r = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (customer_id,)).fetchone()
     return int(r["s"])
+
+def promo_active(st):
+    try: return st.get("promo_enabled") == "1" and int(time.time()) <= int(st.get("promo_until") or 0)
+    except Exception: return False
+
+def promo_bonus_days(st, days):
+    if not promo_active(st) or not days: return 0
+    days = int(days)
+    if days >= 365: return int(st.get("promo_d365") or 0)
+    if days >= 180: return int(st.get("promo_d180") or 0)
+    if days >= 90: return int(st.get("promo_d90") or 0)
+    return 0
+
+def promo_credit_bonus(st, qty):
+    if not promo_active(st): return 0
+    every = int(st.get("promo_cr_every") or 0); bonus = int(st.get("promo_cr_bonus") or 0)
+    return (int(qty) // every) * bonus if every > 0 and bonus > 0 else 0
+
+def promo_price(st, cents):
+    if not promo_active(st): return int(cents)
+    pct = max(0, min(90, int(st.get("promo_pct") or 0)))
+    return int(cents) - int(cents) * pct // 100
 
 def vip_level(c, cust):
     st = get_settings(c)
@@ -683,7 +709,7 @@ class SettingsIn(BaseModel):
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
     vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None
-    notify_expiry: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None
+    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None
 
 # ---------- Routes ----------
 @app.get("/api/health")
@@ -820,8 +846,10 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
         # Public catalog: never show nameless or 0 € rows (e.g. leftover tests).
         rows = c.execute("SELECT * FROM products WHERE visible=1 AND TRIM(name)<>'' AND price_cents>0 ORDER BY category,name").fetchall()
     sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT product_id, SUM(qty) q FROM order_items GROUP BY product_id").fetchall()}
+    try: alerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM restock_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
+    except Exception: alerts = {}
     c.close()
-    out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0)} for r in rows]}
+    out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0), "alerts": alerts.get(r["id"], 0)} for r in rows]}
     if not (admin and admin["role"] == "owner"): _resp_cache["products_pub"] = (time.time(), out)
     return out
 
@@ -841,6 +869,19 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     return dict(r) | {"visible": bool(r["visible"])}
 
+@app.post("/api/products/{pid}/notify-me")
+def notify_me(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
+    c = db()
+    pr = c.execute("SELECT id FROM products WHERE id=?", (pid,)).fetchone()
+    if not pr: c.close(); raise HTTPException(404, "Prodotto non trovato")
+    tid = str(cust["telegram_id"])
+    ex = c.execute("SELECT id FROM restock_alerts WHERE product_id=? AND telegram_id=? AND notified=0", (pid, tid)).fetchone()
+    if not ex:
+        c.execute("INSERT INTO restock_alerts(product_id,customer_id,telegram_id,created_at) VALUES(?,?,?,?)", (pid, cust["id"], tid, int(time.time())))
+    c.commit(); c.close(); return {"ok": True, "already": bool(ex)}
+
 @app.patch("/api/products/{pid}")
 def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
@@ -851,9 +892,17 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
     price = min(pl["price_cents"] for pl in plans) if plans else (tiers[0]["unit_cents"] * tiers[0]["min"] if tiers else body.price_cents)
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
+    _old = c.execute("SELECT stock FROM products WHERE id=?", (pid,)).fetchone()
     c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=? WHERE id=?",
               (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), pid))
     log_admin(c, admin["username"], "product_update", body.name)
+    if _old and int(_old["stock"] or 0) == 0 and stock != 0:
+        try:
+            for a in c.execute("SELECT ra.*, cu.lang clang FROM restock_alerts ra LEFT JOIN customers cu ON cu.id=ra.customer_id WHERE ra.product_id=? AND ra.notified=0", (pid,)).fetchall():
+                _en = (a["clang"] or "it") == "en"
+                notify_telegram(a["telegram_id"], (f"🔔 <b>Back in stock!</b>\n\n<b>{esc_html(body.name)}</b> is available again in the shop." if _en else f"🔔 <b>Di nuovo disponibile!</b>\n\n<b>{esc_html(body.name)}</b> è tornato disponibile nel negozio."), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?add=" + str(pid)}}]]} if PUBLIC_URL else None)
+            c.execute("UPDATE restock_alerts SET notified=1 WHERE product_id=? AND notified=0", (pid,))
+        except Exception: pass
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone(); c.close()
     if not r: raise HTTPException(404, "Prodotto non trovato")
     return dict(r) | {"visible": bool(r["visible"])}
@@ -978,9 +1027,10 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
             if unit is None:
                 _ranges = ", ".join(f"{t['min']}–{t['max']}" if t["max"] else f"{t['min']}+" for t in tiers)
                 c.close(); raise HTTPException(400, f"Quantità crediti non valida per {p['name']}: fasce disponibili {_ranges}")
-            price = unit; dur = 0; iname = f"{p['name']} ({it.qty} crediti)"; plabel = "crediti"
+            price = promo_price(st, unit); dur = 0; bqty = promo_credit_bonus(st, it.qty)
+            iname = f"{p['name']} ({it.qty} crediti)" + (f" +{bqty} gratis 🎁" if bqty else ""); plabel = "crediti"
             subtotal += price * it.qty
-            items.append((p["id"], iname, price, it.qty, dur, plabel))
+            items.append((p["id"], iname, price, it.qty, dur, plabel, bqty))
             continue
         if plans:
             idx = it.plan if 0 <= it.plan < len(plans) else 0
@@ -988,8 +1038,11 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
             price = int(pl["price_cents"]); dur = int(pl["days"]); iname = f"{p['name']} — {pl['label']}"; plabel = pl["label"]
         else:
             price = int(p["price_cents"]); dur = int(p["duration_days"] or 0); iname = p["name"]; plabel = ""
+        _bd = promo_bonus_days(st, dur)
+        if _bd: dur += _bd; iname += f" +{_bd}gg gratis 🎁"
+        price = promo_price(st, price)
         subtotal += price * it.qty
-        items.append((p["id"], iname, price, it.qty, dur, plabel))
+        items.append((p["id"], iname, price, it.qty, dur, plabel, 0))
     tid = str(tg.get("id")) if tg else None
     cust = None
     if tid: cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (tid,)).fetchone()
@@ -1013,7 +1066,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     total = subtotal - discount
     if recent:
         prev_items = c.execute("SELECT product_id, qty FROM order_items WHERE order_id=?", (recent["id"],)).fetchall()
-        if sorted((i["product_id"], i["qty"]) for i in prev_items) == sorted((pid_, q) for pid_, _, _, q, _, _ in items):
+        if sorted((i["product_id"], i["qty"]) for i in prev_items) == sorted((it_[0], it_[3]) for it_ in items):
             c.close(); raise HTTPException(409, "Ordine già inviato pochi istanti fa")
     paid = False; balance_used = 0
     if body.pay_with_balance:
@@ -1026,8 +1079,8 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
                     (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt >= vip_amt else None), "saldo" if paid else ("saldo_parziale" if balance_used else "manuale"), balance_used))
     oid = cur.lastrowid
     low_stock = []
-    for pid_, name, price, qty, dur, plabel in items:
-        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label) VALUES(?,?,?,?,?,?,?)", (oid, pid_, name, price, qty, dur, plabel))
+    for pid_, name, price, qty, dur, plabel, bqty in items:
+        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty) VALUES(?,?,?,?,?,?,?,?)", (oid, pid_, name, price, qty, dur, plabel, bqty))
         prow = c.execute("SELECT stock FROM products WHERE id=?", (pid_,)).fetchone()
         prev_stock = int(prow["stock"]) if prow else -1
         c.execute("UPDATE products SET stock=CASE WHEN stock>0 THEN stock-? ELSE stock END WHERE id=?", (qty, pid_))
@@ -1054,7 +1107,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     uname = (tg or {}).get("username")
     who = esc_html(body.customer_name)
     if uname: who += f" (@{esc_html(uname)})"
-    lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p*q)}</b>" for _, n, p, q, _d, _pl in items)
+    lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p*q)}</b>" for _, n, p, q, _d, _pl, _bq in items)
     msg = (f"🔔 <b>NUOVO ORDINE #{oid}</b>\n\n"
            f"👤 Cliente: <b>{who}</b>\n")
     if seller: msg += f"🧑‍💼 Venditore: {esc_html(seller['name'])}\n"
@@ -1076,11 +1129,11 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         notify_telegram(tid, f"🧾 <b>Ordine #{oid} ricevuto!</b>\nTotale: <b>{eur_fmt(total)}</b>\nSaldo usato: {eur_fmt(balance_used)}\n<b>Da pagare: {eur_fmt(total - balance_used)}</b>\n\nTi scriviamo qui per completare il pagamento.")
     if tid:
         _en = tg_lang(tg) == "en"
-        _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p*q)}</b>" for _, n, p, q, _d, _pl in items)
+        _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p*q)}</b>" for _, n, p, q, _d, _pl, _bq in items)
         _pay = "" if paid else ("\n\n💳 To pay, open <b>Payments</b> in the bot or message support: we activate your service right after payment." if _en else "\n\n💳 Per pagare apri <b>Pagamenti</b> nel bot o scrivici in assistenza: attiviamo il servizio subito dopo il pagamento.")
         _msg = (f"✅ <b>Order #{oid} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{_pay}" if _en else f"✅ <b>Ordine #{oid} ricevuto!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{_pay}")
         notify_telegram(tid, _msg, {"inline_keyboard": [[{"text": "💬 Support" if _en else "💬 Assistenza", "url": st.get("support_url") or "https://t.me/RainbowServiceShopBot"}]]})
-    return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q, _d, _pl in items], "discount_cents": discount, "paid": paid}
+    return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q, _d, _pl, _bq in items], "discount_cents": discount, "paid": paid}
 
 def order_with_items(c, r):
     items = c.execute("SELECT * FROM order_items WHERE order_id=?", (r["id"],)).fetchall()
@@ -1090,7 +1143,7 @@ def order_with_items(c, r):
 def orders(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
     c = db()
-    rows = c.execute("SELECT * FROM orders ORDER BY id DESC").fetchall()
+    rows = c.execute("SELECT o.*, cu.telegram_id cust_tid FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id ORDER BY o.id DESC").fetchall()
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
 
 @app.patch("/api/orders/{oid}")
@@ -1110,12 +1163,12 @@ def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Heade
             r2 = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
             activate_subscriptions(c, r2)
             maybe_pay_referral(c, r2)
-            _cr = c.execute("SELECT COALESCE(SUM(qty),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
+            _cr = c.execute("SELECT COALESCE(SUM(qty+COALESCE(bonus_qty,0)),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
             if _cr and r2["customer_id"]:
                 c.execute("UPDATE customers SET credits=COALESCE(credits,0)+? WHERE id=?", (int(_cr), r2["customer_id"]))
                 log_admin(c, admin["username"], "credits_add", f"ordine #{oid} +{_cr} crediti cliente {r2['customer_id']}")
         if old_status == "Completato" and body.status in ("Annullato", "Rifiutato", "Rimborsato"):
-            _cr = c.execute("SELECT COALESCE(SUM(qty),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
+            _cr = c.execute("SELECT COALESCE(SUM(qty+COALESCE(bonus_qty,0)),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
             if _cr and r["customer_id"]:
                 c.execute("UPDATE customers SET credits=MAX(0,COALESCE(credits,0)-?) WHERE id=?", (int(_cr), r["customer_id"]))
                 log_admin(c, admin["username"], "credits_remove", f"ordine #{oid} -{_cr} crediti cliente {r['customer_id']}")
