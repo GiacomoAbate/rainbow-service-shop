@@ -189,7 +189,7 @@ def init_db():
                 "bonus_daily_enabled": "0", "bonus_daily_cents": "10",
                 "vip_silver_cents": "5000", "vip_gold_cents": "15000", "vip_silver_pct": "5", "vip_gold_pct": "10", "vip_reseller_pct": "15",
                 "notify_expiry": "1",
-                "promo_enabled": "1", "promo_name": "🎄 Promo Natale", "promo_until": "1798325999", "promo_pct": "15",
+                "promo_enabled": "0", "promo_name": "🎄 Promo Natale", "promo_until": "1798325999", "promo_pct": "15",
                 "promo_d90": "15", "promo_d180": "30", "promo_d365": "60", "promo_cr_every": "30", "promo_cr_bonus": "5",
                 "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Ti scriviamo noi in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine.\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti acquistati si sommano al tuo saldo crediti, visibile nel Profilo.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
@@ -204,6 +204,10 @@ def init_db():
     _OLD_FAQ_EN = "🛒 How do I buy?\nPick a product in the catalog, add it to the cart and confirm your order.\n\n💳 How do I pay?\nPay with your shop balance or via support: after ordering we message you on Telegram.\n\n🔁 How do I renew?\nBuy the same service again: remaining days are kept.\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%).\n\n🎁 Referral\nInvite a friend with your link: €1 for you and €1 for them on their first purchase."
     c.execute("UPDATE settings SET value=? WHERE key='faq_text' AND value=?", (defaults["faq_text"], _OLD_FAQ_IT))
     c.execute("UPDATE settings SET value=? WHERE key='faq_text_en' AND value=?", (defaults["faq_text_en"], _OLD_FAQ_EN))
+    _poff = c.execute("SELECT value FROM settings WHERE key='promo_off_v1'").fetchone()
+    if not _poff:
+        c.execute("UPDATE settings SET value='0' WHERE key='promo_enabled'")
+        c.execute("INSERT INTO settings(key,value) VALUES('promo_off_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
     _cpcols = [r["name"] for r in c.execute("PRAGMA table_info(coupons)").fetchall()]
     if "first_order" not in _cpcols: c.execute("ALTER TABLE coupons ADD COLUMN first_order INTEGER DEFAULT 0")
     wmig = c.execute("SELECT value FROM settings WHERE key='welcome_coupon_v1'").fetchone()
