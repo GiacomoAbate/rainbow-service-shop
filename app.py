@@ -172,6 +172,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS admin_logs(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT DEFAULT '', created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS backups(id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, size_bytes INTEGER NOT NULL, payload TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS announcements(id INTEGER PRIMARY KEY, title TEXT DEFAULT '', text TEXT DEFAULT '', pinned INTEGER DEFAULT 0, active INTEGER DEFAULT 1, created_by TEXT DEFAULT '', created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS scheduled_broadcasts(id INTEGER PRIMARY KEY, text TEXT DEFAULT '', photo TEXT DEFAULT '', segment TEXT DEFAULT 'all', send_at INTEGER NOT NULL, sent INTEGER DEFAULT 0, created_by TEXT DEFAULT '', created_at INTEGER NOT NULL);
     """)
     pmig = c.execute("SELECT value FROM settings WHERE key='payment_text_v2'").fetchone()
@@ -1555,6 +1556,43 @@ class ManualOrderIn(BaseModel):
     total_override_cents: Optional[int] = None
 
 SEGMENT_LABELS = {"all": "Tutti gli utenti", "customers": "Clienti (hanno comprato)", "silver": "Silver e superiori", "gold": "Gold e Reseller", "expiring": "Scadenza entro 7 giorni", "expired": "Scaduti", "inactive": "Inattivi da 30 giorni"}
+
+@app.get("/api/announcements")
+def announcements_public():
+    c = db(); rows = c.execute("SELECT id,title,text,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 20").fetchall(); c.close()
+    return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
+
+class AnnouncementIn(BaseModel):
+    title: str = ""
+    text: str
+    pinned: bool = False
+
+@app.get("/api/admin/announcements")
+def announcements_admin(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    c = db(); rows = c.execute("SELECT * FROM announcements ORDER BY pinned DESC, id DESC LIMIT 30").fetchall(); c.close()
+    return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "pinned": r["pinned"], "active": r["active"], "created_at": r["created_at"], "created_by": r["created_by"]} for r in rows]}
+
+@app.post("/api/admin/announcements")
+def announcements_create(body: AnnouncementIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    if not (body.text or "").strip(): raise HTTPException(400, "Scrivi il testo dell'annuncio")
+    c = db(); cur = c.execute("INSERT INTO announcements(title,text,pinned,active,created_by,created_at) VALUES(?,?,?,1,?,?)", ((body.title or "").strip()[:120], body.text.strip()[:2000], 1 if body.pinned else 0, admin["username"], int(time.time())))
+    log_admin(c, admin["username"], "announcement", f"#{cur.lastrowid}")
+    c.commit(); c.close(); return {"ok": True, "id": cur.lastrowid}
+
+@app.patch("/api/admin/announcements/{aid}")
+def announcements_patch(aid: int, body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    c = db()
+    if "active" in body: c.execute("UPDATE announcements SET active=? WHERE id=?", (1 if body["active"] else 0, aid))
+    if "pinned" in body: c.execute("UPDATE announcements SET pinned=? WHERE id=?", (1 if body["pinned"] else 0, aid))
+    c.commit(); c.close(); return {"ok": True}
+
+@app.delete("/api/admin/announcements/{aid}")
+def announcements_delete(aid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    c = db(); c.execute("DELETE FROM announcements WHERE id=?", (aid,)); c.commit(); c.close(); return {"ok": True}
 
 @app.get("/api/broadcast/segments")
 def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
