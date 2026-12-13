@@ -225,6 +225,19 @@ def db():
     import dbconn
     return dbconn.connect(DB_PATH)
 
+def admin_perms(telegram_id):
+    try:
+        c = db()
+        r = c.execute("SELECT role, permissions FROM admins WHERE telegram_id=? AND active=1", (str(telegram_id),)).fetchone()
+        c.close()
+        if not r: return []
+        if r["role"] == "owner": return ["orders","services","customers","products","coupons","bonus","broadcast","stats"]
+        import json as _json
+        v = _json.loads(r["permissions"] or "[]")
+        return v if isinstance(v, list) else []
+    except Exception:
+        return []
+
 def admin_role(telegram_id):
     try:
         c = db()
@@ -248,10 +261,16 @@ def mention(user):
     name = html.escape(user.get("first_name") or "amico")
     return f'<a href="tg://user?id={user.get("id")}">{name}</a>'
 
-def welcome_keyboard(role):
+def welcome_keyboard(role, perms=None):
     rows = []
     if PUBLIC_URL:
         rows.append([{"text": "💎 APRI IL CATALOGO", "web_app": {"url": PUBLIC_URL}}])
+    if role == "subadmin" and PUBLIC_URL:
+        rows.append([{"text": "⚙️ Pannello Aiutante", "web_app": {"url": PUBLIC_URL + "/?admin=1"}}])
+        extra = []
+        if perms and "broadcast" in perms: extra.append({"text": "📣 Broadcast", "callback_data": "broadcast"})
+        if perms and "stats" in perms: extra.append({"text": "📊 Statistiche", "callback_data": "stats"})
+        if extra: rows.append(extra)
     if role == "owner" and PUBLIC_URL:
         rows.append([{"text": "⚙️ Pannello Admin", "web_app": {"url": PUBLIC_URL + "/?admin=1"}},
                      {"text": "👥 Gestione Utenti", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=customers"}}])
@@ -286,7 +305,7 @@ def welcome_caption(user):
 def send_welcome(chat_id, user):
     role = admin_role(user.get("id"))
     caption = welcome_caption(user)
-    kb = welcome_keyboard(role)
+    kb = welcome_keyboard(role, admin_perms(user.get('id')))
     if PUBLIC_URL:
         api_call("sendPhoto", {"chat_id": chat_id, "photo": PUBLIC_URL + "/welcome.jpg",
                                "caption": caption, "parse_mode": "HTML", "reply_markup": kb})
@@ -351,7 +370,7 @@ def handle_callback(cq):
     mid = msg0.get("message_id")
     has_photo = bool(msg0.get("photo"))
     role = admin_role(user.get("id"))
-    if data == "stats" and role == "owner":
+    if data == "stats" and (role == "owner" or "stats" in admin_perms(user.get("id"))):
         api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": stats_alert_text(), "show_alert": True})
     else:
         api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
@@ -363,9 +382,9 @@ def handle_callback(cq):
         edit_msg(chat, mid, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>", with_back(welcome_keyboard(role)), has_photo)
     elif data == "payments":
         edit_msg(chat, mid, payments_text(user.get("id")), with_back(welcome_keyboard(role)), has_photo)
-    elif data == "stats" and role == "owner":
+    elif data == "stats" and (role == "owner" or "stats" in admin_perms(user.get("id"))):
         edit_msg(chat, mid, stats_text(), with_back(welcome_keyboard(role)), has_photo)
-    elif data == "broadcast" and role == "owner":
+    elif data == "broadcast" and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
         kb = {"inline_keyboard": [
             [{"text": "👥 Tutti", "callback_data": "bcseg_all"}, {"text": "🛒 Clienti", "callback_data": "bcseg_customers"}],
             [{"text": "🥈 Silver+", "callback_data": "bcseg_silver"}, {"text": "🥇 Gold+", "callback_data": "bcseg_gold"}],
@@ -373,16 +392,16 @@ def handle_callback(cq):
             [{"text": "😴 Inattivi 30gg", "callback_data": "bcseg_inactive"}],
             [{"text": "❌ Annulla", "callback_data": "broadcast_cancel"}]]}
         edit_msg(chat, mid, "📣 <b>Nuovo broadcast</b>\n\nA chi vuoi inviarlo?", kb, has_photo)
-    elif data.startswith("bcseg_") and role == "owner":
+    elif data.startswith("bcseg_") and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
         segment = data[6:]
         PENDING_BROADCAST[chat] = {"step": "await_content", "segment": segment, "mid": mid, "photo": has_photo}
         edit_msg(chat, mid, f"📣 Destinatari: <b>{len(segment_recipients(segment))}</b>\n\nInvia ora il messaggio: testo, oppure foto con didascalia.\n\nScrivi /annulla per annullare.", {"inline_keyboard": [[{"text": "❌ Annulla", "callback_data": "broadcast_cancel"}]]}, has_photo)
-    elif data == "broadcast_confirm" and role == "owner":
+    elif data == "broadcast_confirm" and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
         pending = PENDING_BROADCAST.pop(chat, None)
         if pending and pending.get("step") == "await_confirm":
             edit_msg(chat, mid, "⏳ Invio in corso…", None, has_photo)
             do_broadcast(chat, pending, mid, has_photo)
-    elif data == "broadcast_cancel" and role == "owner":
+    elif data == "broadcast_cancel" and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
         PENDING_BROADCAST.pop(chat, None)
         edit_msg(chat, mid, "❌ Broadcast annullato.", welcome_keyboard(role), has_photo)
     elif data == "users" and role == "owner":
@@ -391,7 +410,7 @@ def handle_callback(cq):
         edit_msg(chat, mid, "📋 <b>Esportazione in corso…</b>\n\nTi invio qui sotto i file con clienti e ordini.", with_back(welcome_keyboard(role)), has_photo)
         export_csv(chat)
     elif data == "welcome":
-        edit_msg(chat, mid, welcome_caption(user), welcome_keyboard(role), has_photo)
+        edit_msg(chat, mid, welcome_caption(user), welcome_keyboard(role, admin_perms(user.get("id"))), has_photo)
     elif data == "profile":
         edit_msg(chat, mid, profile_text(user), with_back(welcome_keyboard(role)), has_photo)
     elif data == "balance":

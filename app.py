@@ -96,10 +96,13 @@ def init_db():
         c.execute("INSERT INTO settings(key,value) VALUES('payment_text',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                   ("Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte.",))
         c.execute("INSERT INTO settings(key,value) VALUES('payment_text_v2','1')")
-    smig = c.execute("SELECT value FROM settings WHERE key='subadmins_removed'").fetchone()
-    if not smig:
-        c.execute("UPDATE admins SET active=0 WHERE role='subadmin'")
-        c.execute("INSERT INTO settings(key,value) VALUES('subadmins_removed','1')")
+    if "permissions" not in acols:
+        c.execute("ALTER TABLE admins ADD COLUMN permissions TEXT DEFAULT ''")
+    hmig = c.execute("SELECT value FROM settings WHERE key='helpers_v1'").fetchone()
+    if not hmig:
+        c.execute("UPDATE admins SET active=1 WHERE role='subadmin'")
+        c.execute("UPDATE admins SET permissions='[\"orders\",\"services\",\"customers\"]' WHERE role='subadmin' AND (permissions IS NULL OR permissions='')")
+        c.execute("INSERT INTO settings(key,value) VALUES('helpers_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
         c.commit()
     vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
     if not vmig:
@@ -146,7 +149,9 @@ def rowdict(r): return dict(r) if r else None
 
 def admin_public(r):
     if not r: return None
-    d = dict(r); d.pop("pin_hash", None); d["active"] = bool(d["active"]); return d
+    d = dict(r); d.pop("pin_hash", None); d["active"] = bool(d["active"])
+    d["permissions"] = admin_perms(r) if "permissions" in d else []
+    return d
 
 def get_settings(c):
     return {r["key"]: r["value"] for r in c.execute("SELECT key,value FROM settings")}
@@ -191,11 +196,22 @@ def current_admin(authorization: Optional[str], x_telegram_init_data: Optional[s
         c.close(); return r, None
     c.close(); return None, None
 
+PERMS = ["orders", "services", "customers", "products", "coupons", "bonus", "broadcast", "stats"]
+def admin_perms(admin):
+    if admin["role"] == "owner": return list(PERMS)
+    try:
+        v = json.loads(admin["permissions"] or "[]")
+        return [p for p in v if p in PERMS] if isinstance(v, list) else []
+    except Exception:
+        return []
 def require_admin(authorization, init_data, owner_only=False):
     admin, _ = current_admin(authorization, init_data)
     if not admin: raise HTTPException(401, "Accesso admin richiesto")
     if owner_only and admin["role"] != "owner": raise HTTPException(403, "Solo il proprietario può farlo")
     return admin
+def require_perm(admin, perm):
+    if perm not in admin_perms(admin):
+        raise HTTPException(403, "Non hai il permesso per questa sezione: chiedi al proprietario")
 
 def notify_telegram(chat_id, text, reply_markup=None):
     if not BOT_TOKEN or not chat_id: return
@@ -436,9 +452,9 @@ class ProductIn(BaseModel):
     description: str = ""; category: str = "Generale"; stock: int = 0
     photo_url: str = ""; visible: bool = True; duration_days: int = 0
 class AdminIn(BaseModel):
-    name: str; username: str = ""; pin: str = ""; telegram_id: str = ""; chat_id: str = ""
+    name: str; username: str = ""; pin: str = ""; telegram_id: str = ""; chat_id: str = ""; permissions: list = []
 class AdminPatch(BaseModel):
-    name: Optional[str] = None; active: Optional[bool] = None; pin: Optional[str] = None
+    name: Optional[str] = None; active: Optional[bool] = None; pin: Optional[str] = None; permissions: Optional[list] = None
     telegram_id: Optional[str] = None; chat_id: Optional[str] = None
 class OrderItemIn(BaseModel):
     product_id: int; qty: int = 1
@@ -603,7 +619,7 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
 
 @app.post("/api/products")
 def create_product(body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     validate_product_input(body)
     c = db()
     cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -614,7 +630,7 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
 
 @app.patch("/api/products/{pid}")
 def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     validate_product_input(body)
     c = db()
     c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=? WHERE id=?",
@@ -626,7 +642,7 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
 
 @app.delete("/api/products/{pid}")
 def delete_product(pid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    require_perm(require_admin(authorization, x_telegram_init_data), "products")
     c = db(); c.execute("DELETE FROM products WHERE id=?", (pid,)); c.commit(); c.close()
     return {"ok": True}
 
@@ -753,21 +769,16 @@ def order_with_items(c, r):
 
 @app.get("/api/orders")
 def orders(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
     c = db()
-    if admin["role"] == "owner":
-        rows = c.execute("SELECT * FROM orders ORDER BY id DESC").fetchall()
-    else:
-        rows = c.execute("SELECT * FROM orders WHERE seller_admin_id=? ORDER BY id DESC", (admin["id"],)).fetchall()
+    rows = c.execute("SELECT * FROM orders ORDER BY id DESC").fetchall()
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
 
 @app.patch("/api/orders/{oid}")
 def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
-    if admin["role"] != "owner" and r["seller_admin_id"] != admin["id"]:
-        c.close(); raise HTTPException(403, "Ordine di un altro venditore")
     old_status = r["status"]
     if body.status: c.execute("UPDATE orders SET status=? WHERE id=?", (body.status, oid))
     if body.seller_admin_id is not None:
@@ -792,13 +803,9 @@ def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Heade
 
 @app.get("/api/customers")
 def customers(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "customers")
     c = db()
-    if admin["role"] == "owner":
-        rows = c.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
-    else:
-        rows = c.execute("SELECT DISTINCT cu.* FROM customers cu LEFT JOIN orders o ON o.customer_id=cu.id WHERE cu.seller_admin_id=? OR o.seller_admin_id=? ORDER BY cu.id DESC",
-                         (admin["id"], admin["id"])).fetchall()
+    rows = c.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
     out = []
     for r in rows:
         d = dict(r); lvl, pct = vip_level(c, r)
@@ -809,7 +816,7 @@ def customers(authorization: Optional[str] = Header(None), x_telegram_init_data:
 
 @app.patch("/api/customers/{cid}/block")
 def block_customer(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    require_perm(require_admin(authorization, x_telegram_init_data), "customers")
     c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
     new_val = 0 if r["blocked"] else 1
@@ -836,7 +843,6 @@ def admins(authorization: Optional[str] = Header(None), x_telegram_init_data: Op
 @app.post("/api/admins")
 def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
-    raise HTTPException(403, "I sotto-admin sono stati rimossi: i reseller sono clienti normali")
     tid = (body.telegram_id or "").strip()
     if tid and not tid.isdigit(): raise HTTPException(400, "ID Telegram non valido: deve essere un numero")
     c = db()
@@ -861,8 +867,8 @@ def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_t
     while c.execute("SELECT 1 FROM admins WHERE username=?", (username,)).fetchone():
         username = f"{ubase}-{n}"; n += 1
     try:
-        cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code,telegram_id,chat_id,has_pin) VALUES(?,?,?,?,?,?,?,?)",
-                        (username, body.name, pin_hash, "subadmin", code, tid or None, body.chat_id or tid or None, has_pin))
+        cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code,telegram_id,chat_id,has_pin,permissions) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (username, body.name, pin_hash, "subadmin", code, tid or None, body.chat_id or tid or None, has_pin, json.dumps([p for p in (body.permissions or []) if p in PERMS])))
     except sqlite3.IntegrityError:
         c.close(); raise HTTPException(409, "Nome utente già esistente")
     c.commit(); r = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
@@ -875,6 +881,7 @@ def patch_admin(aid: int, body: AdminPatch, authorization: Optional[str] = Heade
     if not r: c.close(); raise HTTPException(404, "Admin non trovato")
     if body.name: c.execute("UPDATE admins SET name=? WHERE id=?", (body.name, aid))
     if body.active is not None: c.execute("UPDATE admins SET active=? WHERE id=?", (int(body.active), aid))
+    if body.permissions is not None: c.execute("UPDATE admins SET permissions=? WHERE id=?", (json.dumps([p for p in body.permissions if p in PERMS]), aid))
     if body.pin:
         if len(body.pin) < 6: c.close(); raise HTTPException(400, "PIN di almeno 6 cifre")
         c.execute("UPDATE admins SET pin_hash=?, has_pin=1 WHERE id=?", (hash_pin(body.pin), aid))
@@ -999,13 +1006,13 @@ def coupon_validate(body: dict, x_telegram_init_data: Optional[str] = Header(Non
 
 @app.get("/api/coupons")
 def coupons_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    require_perm(require_admin(authorization, x_telegram_init_data), "coupons")
     c = db(); rows = c.execute("SELECT cp.*, (SELECT COUNT(*) FROM coupon_uses u WHERE u.coupon_id=cp.id) uses FROM coupons cp ORDER BY id DESC").fetchall(); c.close()
     return {"coupons": [dict(r) for r in rows]}
 
 @app.post("/api/coupons")
 def coupon_create(body: CouponIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "coupons")
     c = db()
     try:
         cur = c.execute("INSERT INTO coupons(code,kind,value,expires_at,max_uses,max_per_customer,min_order_cents,active,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -1018,7 +1025,7 @@ def coupon_create(body: CouponIn, authorization: Optional[str] = Header(None), x
 
 @app.patch("/api/coupons/{cid}")
 def coupon_patch(cid: int, body: CouponIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "coupons")
     c = db()
     c.execute("UPDATE coupons SET code=?,kind=?,value=?,expires_at=?,max_uses=?,max_per_customer=?,min_order_cents=?,active=? WHERE id=?",
               (body.code.strip().upper(), body.kind, body.value, body.expires_at, body.max_uses, body.max_per_customer, body.min_order_cents, int(body.active), cid))
@@ -1029,7 +1036,7 @@ def coupon_patch(cid: int, body: CouponIn, authorization: Optional[str] = Header
 
 @app.delete("/api/coupons/{cid}")
 def coupon_delete(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "coupons")
     c = db(); c.execute("DELETE FROM coupons WHERE id=?", (cid,))
     log_admin(c, admin["username"], "coupon_delete", str(cid))
     c.commit(); c.close(); return {"ok": True}
@@ -1057,7 +1064,7 @@ def vip_set(cid: int, body: VipIn, authorization: Optional[str] = Header(None), 
 
 @app.get("/api/subscriptions")
 def subscriptions_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
     c = db()
     if admin["role"] == "owner":
         rows = c.execute("SELECT s.*, cu.name customer_name FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id ORDER BY s.expires_at ASC").fetchall()
@@ -1067,7 +1074,7 @@ def subscriptions_list(authorization: Optional[str] = Header(None), x_telegram_i
 
 @app.patch("/api/subscriptions/{sid}/credentials")
 def sub_credentials(sid: int, body: CredentialsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
     c = db(); r = c.execute("SELECT s.*, cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.id=?", (sid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Servizio non trovato")
     if admin["role"] != "owner" and r["seller_admin_id"] != admin["id"]: c.close(); raise HTTPException(403, "Servizio di un altro venditore")
@@ -1079,7 +1086,7 @@ def sub_credentials(sid: int, body: CredentialsIn, authorization: Optional[str] 
 
 @app.patch("/api/subscriptions/{sid}/extend")
 def sub_extend(sid: int, body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
     days = int(body.get("days", 0))
     c = db(); r = c.execute("SELECT * FROM subscriptions WHERE id=?", (sid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Servizio non trovato")
@@ -1096,7 +1103,7 @@ def categories_list():
 
 @app.post("/api/categories")
 def category_create(body: CategoryIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     c = db()
     try:
         cur = c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,?,?)", (body.name.strip(), body.sort, int(body.hidden)))
@@ -1108,7 +1115,7 @@ def category_create(body: CategoryIn, authorization: Optional[str] = Header(None
 
 @app.patch("/api/categories/{cid}")
 def category_patch(cid: int, body: CategoryIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     c = db(); c.execute("UPDATE categories SET name=?,sort=?,hidden=? WHERE id=?", (body.name.strip(), body.sort, int(body.hidden), cid))
     log_admin(c, admin["username"], "category_update", body.name)
     c.commit(); r = c.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone(); c.close()
@@ -1117,14 +1124,14 @@ def category_patch(cid: int, body: CategoryIn, authorization: Optional[str] = He
 
 @app.delete("/api/categories/{cid}")
 def category_delete(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     c = db(); c.execute("DELETE FROM categories WHERE id=?", (cid,))
     log_admin(c, admin["username"], "category_delete", str(cid))
     c.commit(); c.close(); return {"ok": True}
 
 @app.post("/api/bonus/distribute")
 def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "bonus")
     if body.amount_cents <= 0: raise HTTPException(400, "Importo non valido")
     c = db(); rows = c.execute("SELECT * FROM customers WHERE blocked=0").fetchall()
     targets = []
@@ -1143,7 +1150,7 @@ def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None),
 
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    require_perm(require_admin(authorization, x_telegram_init_data), "stats")
     c = db(); now = int(time.time()); day = 86400
     def one(sql, args=()): return c.execute(sql, args).fetchone()["n"]
     def rev(since): return c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')", (since,)).fetchone()["s"]
