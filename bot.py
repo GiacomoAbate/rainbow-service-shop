@@ -325,14 +325,14 @@ def welcome_keyboard(role, perms=None, lang="it", shop_url=None):
     rows = []
     if PUBLIC_URL:
         rows.append([{"text": "🛍️ OPEN THE SHOP" if en else "🛍️ APRI IL NEGOZIO", "web_app": {"url": shop_url or SHOP_URL}}])
-    rows.append([{"text": "📦 My Orders" if en else "📦 I Miei Ordini", "callback_data": "orders"},
-                 {"text": "📺 My Services" if en else "📺 I Miei Servizi", "callback_data": "services"}])
+    rows.append([{"text": "📦 My Orders" if en else "📦 I miei ordini", "callback_data": "orders"},
+                 {"text": "📺 My Services" if en else "📺 I miei servizi", "callback_data": "services"}])
     rows.append([{"text": "👤 Profile" if en else "👤 Profilo", "callback_data": "profile"},
                  {"text": "👑 Balance" if en else "👑 Saldo", "callback_data": "balance"}])
     rows.append([{"text": "🎁 Referral", "callback_data": "referral"},
                  {"text": "❓ FAQ", "callback_data": "faq"}])
     rows.append([{"text": "🆘 Support" if en else "🆘 Assistenza", "callback_data": "support"},
-                 {"text": "🆔 My ID" if en else "🆔 Il Mio ID", "callback_data": "myid"}])
+                 {"text": "🆔 My ID" if en else "🆔 Il mio ID", "callback_data": "myid"}])
     if role in ("owner", "subadmin"):
         rows.append([{"text": "⚙️ Impostazioni", "callback_data": "settings"}])
     return {"inline_keyboard": rows}
@@ -345,7 +345,7 @@ def settings_keyboard(role, perms=None):
     if role == "owner" or "broadcast" in perms: row2.append({"text": "📣 Broadcast", "callback_data": "broadcast"})
     if row2: rows.append(row2)
     if role == "owner":
-        rows.append([{"text": "👥 Utenti", "callback_data": "users"},
+        rows.append([{"text": "👥 Utenti e clienti", "callback_data": "users"},
                      {"text": "📋 Esporta liste", "callback_data": "export"}])
     rows.append([{"text": "⬅️ Indietro", "callback_data": "welcome"}])
     return {"inline_keyboard": rows}
@@ -486,11 +486,23 @@ def handle_callback(cq):
         api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
     if not chat: return
     record_user(user)
-    if data.startswith(("ordok_", "orddone_", "ordcanc_")):
+    if data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
         _oid = data.split("_", 1)[1]
-        _st = {"ordok": "Confermato", "orddone": "Completato", "ordcanc": "Annullato"}[data.split("_")[0]]
+        _act = data.split("_")[0]
         if not (role == "owner" or "orders" in admin_perms(user.get("id"))):
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⛔ Non hai il permesso per gestire gli ordini", "show_alert": True}); return
+        if _act in ("orddone", "ordcanc"):
+            _q = ("🎉 Completare l'ordine #" + _oid + "? Il servizio verrà attivato o rinnovato per il cliente.") if _act == "orddone" else ("❌ Annullare l'ordine #" + _oid + "? Se il cliente ha usato il saldo, gli verrà rimborsato.")
+            _kbq = {"inline_keyboard": [[{"text": "✅ Sì, continua", "callback_data": _act + "ok_" + _oid}, {"text": "⬅️ No, lascia così", "callback_data": "ordkeep_" + _oid}]]}
+            api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
+            edit_msg(chat, mid, (msg0.get("text") or "") + "\n\n" + _q, _kbq, has_photo)
+            return
+        if _act == "ordkeep":
+            api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Nessuna modifica"})
+            _kb0 = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
+            edit_msg(chat, mid, (msg0.get("text") or "").split("\n\n🎉 Completare")[0].split("\n\n❌ Annullare")[0], _kb0, has_photo)
+            return
+        _st = {"ordok": "Confermato", "orddoneok": "Completato", "ordcancok": "Annullato"}[_act]
         try:
             import app as _app
             _app.apply_order_status(int(_oid), _st, "bot:" + str(user.get("id")))
