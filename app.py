@@ -1048,12 +1048,17 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         subtotal += price * it.qty
         items.append((p["id"], iname, price, it.qty, dur, plabel, 0))
     tid = str(tg.get("id")) if tg else None
+    if tg:
+        _tname = " ".join(x for x in [(tg.get("first_name") or "").strip(), (tg.get("last_name") or "").strip()] if x)
+        if _tname: body.customer_name = _tname
     cust = None
     if tid: cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (tid,)).fetchone()
     if cust and cust["blocked"]:
         c.close(); raise HTTPException(403, "Non puoi effettuare ordini. Contatta il proprietario del negozio.")
     if cust:
         cid = cust["id"]
+        if tg and body.customer_name and cust["name"] != body.customer_name:
+            c.execute("UPDATE customers SET name=? WHERE id=?", (body.customer_name, cid))
         if seller: c.execute("UPDATE customers SET seller_admin_id=?, name=? WHERE id=?", (seller["id"], body.customer_name, cid))
     else:
         cur = c.execute("INSERT INTO customers(name,phone,telegram_id,seller_admin_id,created_at) VALUES(?,?,?,?,?)",
@@ -1147,7 +1152,7 @@ def order_with_items(c, r):
 def orders(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
     c = db()
-    rows = c.execute("SELECT o.*, cu.telegram_id cust_tid FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id ORDER BY o.id DESC").fetchall()
+    rows = c.execute("SELECT o.*, cu.telegram_id cust_tid, bu.username cust_username FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY o.id DESC").fetchall()
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
 
 @app.patch("/api/orders/{oid}")
