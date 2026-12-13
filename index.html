@@ -30,6 +30,7 @@ nav.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;marg
 .row{display:flex;gap:8px;align-items:center;justify-content:space-between}.hidden{display:none!important}
 .bar{position:fixed;bottom:0;left:0;right:0;background:rgba(16,16,23,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:10px 14px;display:flex;gap:8px;justify-content:space-between;align-items:center}
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;font-size:14px}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;z-index:80;padding:18px}.mbox{background:linear-gradient(180deg,#1d1d27,#15151d);border:1px solid #3a3a4d;border-radius:18px;padding:20px;max-width:360px;width:100%;text-align:center;box-shadow:0 14px 40px rgba(0,0,0,.5)}.mbox h3{margin:0 0 8px;font-size:18px}.mbox p{color:#b9b9c9;font-size:14px;margin:0 0 16px;line-height:1.45}.mrow{display:flex;gap:10px}.mrow button{flex:1}
 .toast{background:var(--card2);border:1px solid var(--line);color:var(--txt);padding:10px;border-radius:12px;margin:8px 0}
 label{display:block;font-size:12px;color:var(--mut);margin:8px 0 2px;font-weight:600;letter-spacing:.02em}
 details summary{cursor:pointer;padding:6px 0}
@@ -152,6 +153,10 @@ const eur = c => (c/100).toFixed(2).replace('.',',')+' €';
 const esc = s => String(s??'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 function headers(){const h={'Content-Type':'application/json'}; if(token)h['Authorization']='Bearer '+token; if(tg&&tg.initData)h['X-Telegram-Init-Data']=tg.initData; return h;}
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}}); const d=await r.json().catch(()=>({})); if(!r.ok)throw new Error(d.detail||('Errore '+r.status)); return d;}
+let _cmResolve=null;
+function askConfirm(text, okLabel){return new Promise(res=>{_cmResolve=res; document.getElementById('cmText').textContent=text; document.getElementById('cmYes').textContent=okLabel||'Conferma'; const m=document.getElementById('confirmModal'); m.classList.remove('hidden'); m.style.display='flex';});}
+function cmClose(v){const m=document.getElementById('confirmModal'); m.classList.add('hidden'); m.style.display='none'; if(_cmResolve){_cmResolve(v); _cmResolve=null;}}
+document.addEventListener('DOMContentLoaded',()=>{document.getElementById('cmYes').onclick=()=>cmClose(true); document.getElementById('cmNo').onclick=()=>cmClose(false); document.getElementById('confirmModal').addEventListener('click',e=>{if(e.target.id==='confirmModal')cmClose(false);});});
 function toast(t){document.getElementById('msg').innerHTML='<div class="toast">'+esc(t)+'</div>'; setTimeout(()=>document.getElementById('msg').innerHTML='',3500);}
 function show(v){const ld=document.getElementById('loader'); if(ld)ld.style.display='none'; const adm=(v==='admin'||v==='login'); ['searchRow','shopNote','cartBar','bottomNav','cartPill'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display=adm?'none':'';}); document.body.style.paddingBottom=adm?'24px':'';['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
  document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView',profile:'profileView',support:'supportView'}[v]).classList.remove('hidden');
@@ -271,23 +276,25 @@ async function saveProduct(){try{await api('/api/products',{method:'POST',body:J
  description:document.getElementById('pDesc').value,category:document.getElementById('pCat').value,stock:document.getElementById('pUnlimited').checked?-1:(+document.getElementById('pStock').value||0),
  photo_url:document.getElementById('pPhoto').value,visible:document.getElementById('pVis').checked,duration_days:+document.getElementById('pDur').value||0})}); toast('Prodotto salvato'); renderProducts();}catch(e){toast(e.message);}}
 async function addCategory(){try{await api('/api/categories',{method:'POST',body:JSON.stringify({name:document.getElementById('newCat').value})}); toast('Categoria aggiunta'); renderProducts();}catch(e){toast(e.message);}}
-async function delCategory(id){await api('/api/categories/'+id,{method:'DELETE'}); renderProducts();}
+async function delCategory(id){if(!await askConfirm('Eliminare questa categoria? I prodotti resteranno, ma senza categoria.','🗑️ Elimina'))return; await api('/api/categories/'+id,{method:'DELETE'}); renderProducts();}
 async function loadCategories(){try{const d=await api('/api/categories'); const cats=d.categories||[];
  const dl=document.getElementById('catList'); if(dl)dl.innerHTML=cats.map(c=>`<option value="${esc(c.name)}">`).join('');
  const ca=document.getElementById('catAdmin'); if(ca)ca.innerHTML=cats.map(c=>`<div class="card row"><span>${esc(c.name)}${c.hidden?' · nascosta':''}</span><button class="danger" onclick="delCategory(${c.id})">Elimina</button></div>`).join('')||'<p class="mut">Nessuna categoria</p>';}catch(e){}}
-async function delP(id){await api('/api/products/'+id,{method:'DELETE'}); renderProducts();}
+async function delP(id){if(!await askConfirm('Eliminare questo prodotto dal catalogo? L\'azione non si può annullare.','🗑️ Elimina'))return; await api('/api/products/'+id,{method:'DELETE'}); renderProducts();}
 async function toggleP(id){const p=products.find(x=>x.id===id); await api('/api/products/'+id,{method:'PATCH',body:JSON.stringify({...p,visible:!p.visible})}); renderProducts();}
 let orderFilter='all';
 async function renderOrders(){const d=await api('/api/orders'); const orders=d.orders;
  document.getElementById('tab-orders').innerHTML='<h2 class="sect">📦 Ordini</h2>'+(orders.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${eur(o.total_cents)} · ${esc(o.status)}${o.discount_cents?` · sconto -${eur(o.discount_cents)}`:''}${o.payment_method==='saldo'?' · 💰 pagato con saldo':(o.payment_method==='saldo_parziale'?` · 💰 saldo ${eur(o.balance_used_cents||0)} + resto in assistenza`:' · pagamento manuale')}<br><span class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}</span>${o.note?`<br><span class="mut">📝 ${esc(o.note)}</span>`:''}<div style="margin-top:6px"><select onchange="setStatus(${o.id},this.value)">${['In attesa','Da verificare','Confermato','In lavorazione','Completato','Rifiutato','Annullato','Rimborsato'].map(st=>`<option ${st===o.status?'selected':''}>${st}</option>`).join('')}</select></div></div>`).join('')||'<p class="mut">Nessun ordine</p>');}
-async function setStatus(id,v){await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({status:v})}); renderOrders();}
+async function setStatus(id,v){const imp={'Completato':'Completare l\'ordine? Il servizio verrà attivato o rinnovato per il cliente.','Annullato':'Annullare l\'ordine? Se il cliente ha usato il saldo, gli verrà rimborsato.','Rifiutato':'Rifiutare l\'ordine? Se il cliente ha usato il saldo, gli verrà rimborsato.','Rimborsato':'Segnare l\'ordine come rimborsato? Il saldo usato verrà restituito al cliente.'};
+ if(imp[v] && !await askConfirm(imp[v],'Conferma')){renderOrders(); return;}
+ await api('/api/orders/'+id,{method:'PATCH',body:JSON.stringify({status:v})}); renderOrders();}
 async function renderCustomers(){const d=await api('/api/customers'); const owner=me.role==='owner';
  document.getElementById('tab-customers').innerHTML='<h2>👥 Clienti</h2>'+(d.customers.map(c=>`<div class="card row"><span><b>${esc(c.name)}</b>${c.blocked?' 🚫':''}<br><span class="mut">👑 ${esc(c.vip_level||'Bronze')} · speso ${eur(c.spent_cents||0)} · ${c.orders_count||0} ordini · saldo ${eur(c.balance_cents||0)}</span></span><span>${owner?`<button class="sec" onclick="adjustBalance(${c.id})">Saldo ±</button> <button class="sec" onclick="setVip(${c.id})">VIP</button> `:''}<button class="sec" onclick="toggleBlock(${c.id})">${c.blocked?'Sblocca':'Blocca'}</button></span></div>`).join('')||'<p class="mut">Nessun cliente</p>');}
-async function adjustBalance(id){const v=prompt('Importo in € da aggiungere (negativo per sottrarre), es. 10 oppure -5'); if(v===null)return; const cents=Math.round(parseFloat(v.replace(',','.'))*100); if(!cents)return toast('Importo non valido');
+async function adjustBalance(id){const v=prompt('Importo in € da aggiungere (negativo per sottrarre), es. 10 oppure -5'); if(v===null)return; const cents=Math.round(parseFloat(v.replace(',','.'))*100); if(!cents)return toast('Importo non valido'); if(!await askConfirm((cents>0?'Accreditare ':'Sottrarre ')+eur(Math.abs(cents))+(cents>0?' al saldo del cliente?':' dal saldo del cliente?'),'Conferma'))return;
  const reason=prompt('Motivazione (facoltativa)','')||''; try{await api('/api/customers/'+id+'/balance-adjust',{method:'PATCH',body:JSON.stringify({delta_cents:cents,reason})}); toast('Saldo aggiornato'); renderCustomers();}catch(e){toast(e.message);}}
 async function setVip(id){const v=prompt('Livello VIP: Bronze, Silver, Gold, Reseller (vuoto = automatico)',''); if(v===null)return;
  try{await api('/api/customers/'+id+'/vip',{method:'PATCH',body:JSON.stringify({level:v.trim()})}); toast('VIP aggiornato'); renderCustomers();}catch(e){toast(e.message);}}
-async function toggleBlock(id){try{await api('/api/customers/'+id+'/block',{method:'PATCH',body:'{}'}); renderCustomers();}catch(e){toast(e.message);}}
+async function toggleBlock(id){if(!await askConfirm('Bloccare o sbloccare questo cliente? Un cliente bloccato non può più ordinare.','Conferma'))return; try{await api('/api/customers/'+id+'/block',{method:'PATCH',body:'{}'}); renderCustomers();}catch(e){toast(e.message);}}
 const PERM_LABELS={orders:'📦 Ordini',services:'📺 Servizi e credenziali',customers:'👥 Clienti',products:'🛍️ Prodotti e categorie',coupons:'🎟️ Coupon',bonus:'🎁 Bonus',broadcast:'📣 Broadcast',stats:'📊 Statistiche'};
 function permChecks(prefix,sel){return Object.entries(PERM_LABELS).map(([k,l])=>`<label class="chk"><input type="checkbox" class="${prefix}" value="${k}" ${sel.includes(k)?'checked':''}> ${l}</label>`).join('');}
 async function renderTeam(){const d=await api('/api/admins');
@@ -303,7 +310,7 @@ async function renderTeam(){const d=await api('/api/admins');
  <div style="margin-top:6px">${permChecks('perm-'+a.id,a.permissions||[])}</div>
  <div class="row" style="margin-top:6px"><button onclick="savePerms(${a.id})">💾 Salva permessi</button><button class="sec" onclick="resetPin(${a.id})">PIN riserva</button><button class="sec" onclick="toggleAdmin(${a.id},${a.active?0:1})">${a.active?'Disattiva':'Attiva'}</button><button class="danger" onclick="delAdmin(${a.id})">Elimina</button></div></div>`).join('')||'<p class="mut">Nessun aiutante ancora.</p>';}
 function adminMode(){const id=document.getElementById('aMode').value==='id'; document.getElementById('aIdBox').classList.toggle('hidden',!id); document.getElementById('aCredBox').classList.toggle('hidden',id);}
-async function savePerms(id){const perms=[...document.querySelectorAll('.perm-'+id+':checked')].map(x=>x.value); try{await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({permissions:perms})}); toast('Permessi aggiornati');}catch(e){toast(e.message);}}
+async function savePerms(id){if(!await askConfirm('Salvare i nuovi permessi di questo aiutante?','💾 Salva'))return; const perms=[...document.querySelectorAll('.perm-'+id+':checked')].map(x=>x.value); try{await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({permissions:perms})}); toast('Permessi aggiornati');}catch(e){toast(e.message);}}
 async function addAdmin(){try{const mode=document.getElementById('aMode').value;
  const perms=[...document.querySelectorAll('.aPerm:checked')].map(x=>x.value);
  const body={name:document.getElementById('aName').value,permissions:perms};
@@ -311,8 +318,8 @@ async function addAdmin(){try{const mode=document.getElementById('aMode').value;
  else{body.username=document.getElementById('aUser').value.trim(); body.pin=document.getElementById('aPin').value; body.telegram_id=document.getElementById('aTg2').value.trim();}
  await api('/api/admins',{method:'POST',body:JSON.stringify(body)}); toast('Aiutante aggiunto'); renderTeam();}catch(e){toast(e.message);}}
 async function resetPin(id){const pin=prompt('Nuovo PIN di riserva (min. 6 cifre)'); if(!pin)return; try{await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({pin})}); toast('PIN impostato'); renderTeam();}catch(e){toast(e.message);}}
-async function toggleAdmin(id,on){await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({active:!!on})}); renderTeam();}
-async function delAdmin(id){await api('/api/admins/'+id,{method:'DELETE'}); renderTeam();}
+async function toggleAdmin(id,on){if(!on && !await askConfirm('Disattivare questo aiutante? Non potrà più entrare nel pannello finché non lo riattivi.','Disattiva'))return; await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({active:!!on})}); renderTeam();}
+async function delAdmin(id){if(!await askConfirm('Eliminare questo aiutante? Perderà subito l\'accesso al pannello.','🗑️ Elimina'))return; await api('/api/admins/'+id,{method:'DELETE'}); renderTeam();}
 async function renderSettings(){const s=await api('/api/settings');
  document.getElementById('tab-settings').innerHTML=`<h2 class="sect">⚙️ Impostazioni negozio</h2>
  <label>Nome negozio</label><input id="stName" value="${esc(s.shop_name||'Rainbow Service Shop')}">
@@ -342,7 +349,7 @@ async function renderSettings(){const s=await api('/api/settings');
  <p class="mut">Bot: <a href="https://t.me/RainbowServiceShopBot" target="_blank">https://t.me/RainbowServiceShopBot</a></p>`;}
 async function setMyPin(){try{await api('/api/me/pin',{method:'PATCH',body:JSON.stringify({pin:document.getElementById('myPin').value})}); toast('PIN di riserva impostato'); await load(); renderSettings();}catch(e){toast(e.message);}}
 async function removeMyPin(){try{await api('/api/me/pin',{method:'PATCH',body:JSON.stringify({pin:''})}); toast('PIN rimosso'); await load(); renderSettings();}catch(e){toast(e.message);}}
-async function saveSettings(){await api('/api/settings',{method:'PUT',body:JSON.stringify({shop_name:document.getElementById('stName').value,telegram_username:document.getElementById('stUser').value,delivery_note:document.getElementById('stNote').value,
+async function saveSettings(){if(!await askConfirm('Salvare le impostazioni del negozio? Le modifiche saranno subito attive per i clienti.','💾 Salva'))return; await api('/api/settings',{method:'PUT',body:JSON.stringify({shop_name:document.getElementById('stName').value,telegram_username:document.getElementById('stUser').value,delivery_note:document.getElementById('stNote').value,
  maintenance:document.getElementById('stMaint').checked?'1':'0',maintenance_msg:document.getElementById('stMaintMsg').value,
  vip_silver_cents:String(Math.round(parseFloat(document.getElementById('stVipS').value||'150')*100)),vip_silver_pct:document.getElementById('stVipSP').value,
  vip_gold_cents:String(Math.round(parseFloat(document.getElementById('stVipG').value||'300')*100)),vip_gold_pct:document.getElementById('stVipGP').value,vip_reseller_pct:document.getElementById('stVipRP').value,
@@ -379,7 +386,7 @@ async function renderServices(){const d=await api('/api/subscriptions'); const n
  <span class="mut">Scadenza: ${new Date(s.expires_at*1000).toLocaleDateString('it-IT')} · ${s.status==='active'&&s.expires_at>now?('✅ attivo, '+Math.max(0,Math.floor((s.expires_at-now)/86400))+' giorni'):'⏰ scaduto'}</span>
  <div class="row" style="margin-top:6px"><button class="sec" onclick="extendSub(${s.id})">🔁 Prolunga</button><button class="danger" onclick="delSub(${s.id})">Elimina</button></div></div>`).join('')||'<p class="mut">Nessun servizio</p>');}
 async function addSub(){try{await api('/api/subscriptions',{method:'POST',body:JSON.stringify({customer_name:document.getElementById('nsName').value,telegram_id:document.getElementById('nsTg').value,product_name:document.getElementById('nsProd').value,expires_at:document.getElementById('nsExp').value})}); toast('Servizio aggiunto'); renderServices();}catch(e){toast(e.message);}}
-async function delSub(id){if(!confirm('Eliminare questo servizio?'))return; try{await api('/api/subscriptions/'+id,{method:'DELETE'}); toast('Eliminato'); renderServices();}catch(e){toast(e.message);}}
+async function delSub(id){if(!await askConfirm('Eliminare questo servizio? Non riceverà più i promemoria di scadenza.','🗑️ Elimina'))return; try{await api('/api/subscriptions/'+id,{method:'DELETE'}); toast('Eliminato'); renderServices();}catch(e){toast(e.message);}}
 async function extendSub(id){const v=prompt('Giorni da aggiungere','30'); if(!v)return; try{await api('/api/subscriptions/'+id+'/extend',{method:'PATCH',body:JSON.stringify({days:+v})}); toast('Servizio prolungato'); renderServices();}catch(e){toast(e.message);}}
 async function renderCoupons(){const d=await api('/api/coupons');
  document.getElementById('tab-coupons').innerHTML=`<h2>🎟️ Crea coupon</h2><div class="formcard">
@@ -397,14 +404,14 @@ async function saveCoupon(){try{const exp=document.getElementById('cpExp').value
  min_order_cents:Math.round(parseFloat(document.getElementById('cpMin').value||'0')*100),active:true})}); toast('Coupon creato'); renderCoupons();}catch(e){toast(e.message);}}
 async function toggleCoupon(id){const d=await api('/api/coupons'); const c=d.coupons.find(x=>x.id===id); if(!c)return;
  await api('/api/coupons/'+id,{method:'PATCH',body:JSON.stringify({...c,active:!c.active})}); renderCoupons();}
-async function delCoupon(id){await api('/api/coupons/'+id,{method:'DELETE'}); renderCoupons();}
+async function delCoupon(id){if(!await askConfirm('Eliminare questo coupon? I clienti non potranno più usarlo.','🗑️ Elimina'))return; await api('/api/coupons/'+id,{method:'DELETE'}); renderCoupons();}
 async function renderBonus(){document.getElementById('tab-bonus').innerHTML=`<h2>🎁 Distribuisci bonus</h2><div class="formcard">
  <div class="fgrid"><div><label>💶 Importo €</label><input id="bnAmt" type="number" step="0.01" value="1"></div><div><label>👥 Destinatari</label><select id="bnTarget"><option value="all">Tutti i clienti</option><option value="silver">Silver e superiori</option><option value="gold">Gold e superiori</option><option value="reseller">Solo Reseller</option></select></div></div>
  <label>📝 Motivazione</label><input id="bnReason" value="Bonus promozionale">
  <button class="full" onclick="distributeBonus()">🎁 Distribuisci bonus</button></div>
  <p class="mut">Il bonus giornaliero e il referral si configurano in Negozio → Impostazioni.</p>`;}
 async function distributeBonus(){const amt=Math.round(parseFloat(document.getElementById('bnAmt').value||'0')*100); if(!amt)return toast('Importo non valido');
- if(!confirm('Distribuire '+eur(amt)+' ai destinatari scelti?'))return;
+ if(!await askConfirm('Distribuire '+eur(amt)+' di bonus ai destinatari scelti? Il saldo verrà accreditato subito.','🎁 Distribuisci'))return;
  try{const d=await api('/api/bonus/distribute',{method:'POST',body:JSON.stringify({amount_cents:amt,target:document.getElementById('bnTarget').value,reason:document.getElementById('bnReason').value})});
  toast('Bonus inviato a '+d.recipients+' clienti');}catch(e){toast(e.message);}}
 async function renderLogs(){const d=await api('/api/logs');
@@ -443,4 +450,5 @@ function enterShop(){const sp=document.getElementById('splash'); if(sp){sp.class
  let welcomed=false; try{welcomed=localStorage.getItem('rainbow_welcomed')==='1';}catch(e){}
  const sp=document.getElementById('splash'); if(!welcomed && !me && sp){sp.classList.remove('hidden'); sp.style.display='flex';}
 })().catch(e=>toast(e.message));
-</script></body></html>
+</script><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3>⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
+</body></html>
