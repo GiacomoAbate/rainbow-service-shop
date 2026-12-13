@@ -354,7 +354,10 @@ async function openProfile(){show('profile'); const box=document.getElementById(
 async function claimBonus(){try{const d=await api('/api/profile/bonus',{method:'POST',body:'{}'}); toast('Bonus ricevuto: +'+eur(d.amount_cents)); openProfile();}catch(e){toast(e.message);}}
 function renewSub(pid){if(pid){cart[pid]=(cart[pid]||0)+1; renderCart(); show('cart'); toast('Servizio aggiunto al carrello per il rinnovo');}}
 
+function enterShop(){document.getElementById('splash').classList.add('hidden'); try{localStorage.setItem('rainbow_welcomed','1');}catch(e){}}
 load().then(()=>{const q=new URLSearchParams(location.search);
+ let welcomed=false; try{welcomed=localStorage.getItem('rainbow_welcomed')==='1';}catch(e){}
+ if(!welcomed && !me) document.getElementById('splash').classList.remove('hidden');
  if(q.get('admin')){if(me){renderAdmin(q.get('tab')||undefined); show('admin');} else show('login');}
  else if(me&&q.get('view')!=='shop'){renderAdmin(); show('admin');}}).catch(e=>toast(e.message));
 </script></body></html>
