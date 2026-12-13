@@ -105,7 +105,7 @@ th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.03em
  <h2 class="sect" id="orderDataTitle">🧾 Dati per l'ordine</h2>
  <label id="lblName">Nome</label><input id="cName">
  <label id="lblNote">Nota</label><textarea id="cNote"></textarea>
- <label id="lblCoupon">Coupon (facoltativo)</label><div class="row"><input id="cCoupon" placeholder="Codice coupon"><button class="sec" id="applyCouponBtn" onclick="applyCoupon()">Applica</button></div>
+ <label id="lblCoupon">Coupon (facoltativo)</label><div class="row"><input id="cCoupon" placeholder="Codice coupon"><button class="sec" id="applyCouponBtn" onclick="applyCoupon()">Applica</button></div><div id="couponChips"></div>
  <div id="cartTotals"></div>
  <label id="lblPay">Pagamento</label><select id="cPay"><option value="manuale" id="payManualOpt">Paga tramite assistenza (ti scriviamo noi)</option><option value="saldo" id="paySaldoOpt">Usa il saldo disponibile (anche in parte)</option></select>
  <div class="mut" id="payInfo"></div>
@@ -277,7 +277,11 @@ function shareProduct(id){const p=products.find(x=>x.id===id); const url='https:
 function reorder(oid){const d=window._lastProfile; if(!d)return; const o=d.orders.find(x=>x.id===oid); if(!o||!o.items)return; let added=0;
  o.items.forEach(i=>{const p=products.find(x=>x.id===i.product_id); if(!p)return; let k=String(p.id); if(p.plans&&p.plans.length){let idx=p.plans.findIndex(pl=>pl.days===i.duration_days); if(idx<0)idx=0; k=p.id+':'+idx;} cart[k]=(cart[k]||0)+(i.qty||1); added++;});
  if(added){renderCart(); show('cart'); toast(t('renewadded'));} else toast(t('noproducts'));}
-function renderCart(){try{localStorage.setItem('rainbow_cart',JSON.stringify(cart));}catch(e){} const n=Object.values(cart).reduce((a,b)=>a+b,0);
+let _pubCoupons=null;
+async function loadCouponChips(){const box=document.getElementById('couponChips'); if(!box)return; try{if(_pubCoupons===null){const d=await api('/api/coupons/public'); _pubCoupons=d.coupons||[];}
+ box.innerHTML=_pubCoupons.length?('<div class="mut" style="margin-top:6px">🎟️ '+t('couponsavail')+' ('+t('taptoapply')+'):</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">'+_pubCoupons.map(c=>'<button class="sec" onclick="useCoupon(\''+esc(c.code)+'\')">'+esc(c.code)+' · '+(c.kind==='percent'?c.value+'%':'-'+eur(c.value))+'</button>').join('')+'</div>'):'';}catch(e){}}
+function useCoupon(code){document.getElementById('cCoupon').value=code; applyCoupon();}
+function renderCart(){try{localStorage.setItem('rainbow_cart',JSON.stringify(cart));}catch(e){} loadCouponChips(); const n=Object.values(cart).reduce((a,b)=>a+b,0);
  const bdg=document.getElementById('cartBadge'); if(bdg){bdg.textContent=n; bdg.classList.toggle('hidden',!n);}
  document.getElementById('cartInfo').textContent=n?`${n} ${t('items')} · ${eur(cartTotal())}`:t('cartempty');
  document.getElementById('cartPillTotal').textContent=eur(cartTotal());
@@ -331,6 +335,9 @@ async function renderProducts(){const d=await api('/api/products'); products=d.p
  <label class="chk"><input type="checkbox" id="pUnlimited" checked> Disponibilità illimitata</label>
  <label class="chk"><input type="checkbox" id="pVis" checked> Visibile in catalogo</label>
  <button class="full" onclick="saveProduct()">💾 Salva prodotto</button></div>
+ <h2>📥 Importa prodotti in blocco</h2><div class="formcard"><p class="mut">Una riga per prodotto: <b>Nome | Categoria | Prezzo | Giorni durata | Descrizione</b> (durata e descrizione facoltative). Esempio:<br>Netflix Premium | Streaming | 5,50 | 30 | Account privato 4K</p>
+ <textarea id="importText" rows="5" placeholder="Nome | Categoria | Prezzo | Giorni | Descrizione"></textarea>
+ <button class="full" onclick="importProducts()">📥 Importa</button></div>
  <h2>🗂️ Categorie</h2><div class="row"><input id="newCat" placeholder="Nuova categoria"><button class="sec" onclick="addCategory()">Aggiungi</button></div><div id="catAdmin"></div>
  <h2>📋 Prodotti</h2>`+
  d.products.map(p=>`<div class="card row"><span><b>${esc(p.name)}</b> · ${(p.credit_tiers&&p.credit_tiers.length)?('crediti: '+p.credit_tiers.map(tr=>tr.min+(tr.max?('–'+tr.max):'+')+' a '+eur(tr.unit_cents)).join(' · ')):((p.plans&&p.plans.length)?('piani: '+p.plans.map(pl=>esc(pl.label)+' '+eur(pl.price_cents)).join(' · ')):eur(p.price_cents))} · ${esc(p.category)} · ${p.duration_days?('durata '+p.duration_days+'gg · '):''}${p.stock<0?'illimitato':('stock '+p.stock)} ${p.visible?'':'· nascosto'}</span>
@@ -376,6 +383,9 @@ async function saveProduct(){try{const plans=priceMode==='plans'?collectPlans():
  if(pendingPhoto&&np&&np.id){try{await api('/api/products/'+np.id+'/photo',{method:'POST',body:JSON.stringify({data_url:pendingPhoto})});}catch(e){toast('Prodotto salvato, ma foto non caricata: '+e.message);} pendingPhoto='';}
  toast('Prodotto salvato'); renderProducts(); load();}catch(e){toast(e.message);}}
 async function dupP(id){const p=products.find(x=>x.id===id); if(!p)return; try{await api('/api/products',{method:'POST',body:JSON.stringify({name:p.name+' (copia)',price_cents:p.price_cents,compare_at_cents:p.compare_at_cents,description:p.description||'',category:p.category,stock:p.stock,photo_url:'',visible:false,duration_days:p.duration_days||0,plans:p.plans||[],credit_tiers:p.credit_tiers||[]})}); toast('Prodotto duplicato (nascosto): modificalo e rendilo visibile'); renderProducts();}catch(e){toast(e.message);}}
+async function importProducts(){const txt=document.getElementById('importText').value.trim(); if(!txt)return toast('Incolla almeno una riga');
+ if(!await askConfirm('Importare i prodotti incollati? Verranno creati subito e visibili nel catalogo.','Importa'))return;
+ try{const d=await api('/api/products/import',{method:'POST',body:JSON.stringify({text:txt})}); toast('Importati '+d.created+' prodotti'+(d.errors&&d.errors.length?(' · '+d.errors.length+' righe con errori'):'')); if(d.errors&&d.errors.length)alert(d.errors.join('\n')); renderProducts(); load();}catch(e){toast(e.message);}}
 async function addCategory(){try{await api('/api/categories',{method:'POST',body:JSON.stringify({name:document.getElementById('newCat').value})}); toast('Categoria aggiunta'); renderProducts();}catch(e){toast(e.message);}}
 async function delCategory(id){if(!await askConfirm('Eliminare questa categoria? I prodotti resteranno, ma senza categoria.','🗑️ Elimina'))return; await api('/api/categories/'+id,{method:'DELETE'}); renderProducts();}
 async function loadCategories(){try{const d=await api('/api/categories'); const cats=d.categories||[];
@@ -471,6 +481,7 @@ async function renderDashboard(){const d=await api('/api/dashboard');
  document.getElementById('tab-dashboard').innerHTML='<h2 class="sect">📊 Panoramica</h2><div class="grid">'+
  card('🤖','Utenti bot',d.users)+card('👥','Clienti',d.customers)+card('🆕','Ordini in attesa',d.orders_pending)+card('✅','Ordini completati',d.orders_completed)+'</div>'+
  '<h2 class="sect">💶 Incassi</h2><div class="grid">'+card('📅','Oggi',eur(d.revenue_day))+card('🗓️','7 giorni',eur(d.revenue_week))+card('📆','30 giorni',eur(d.revenue_month))+card('👑','Saldi clienti',eur(d.balances_total))+'</div>'+
+ '<div class="grid">'+card('🎯','Conversione bot→clienti',(d.conversion_pct??0)+'%')+card('🛒','Clienti che comprano',(d.buyers_pct??0)+'%')+'</div>'+
  ((d.revenue_7d&&d.revenue_7d.length)?('<div class="card"><b>📈 Ultimi 7 giorni</b><div style="display:flex;align-items:flex-end;gap:6px;height:90px;margin-top:10px">'+d.revenue_7d.map(r=>{const mx=Math.max(1,...d.revenue_7d.map(x=>x.cents)); const h=Math.max(4,Math.round(r.cents/mx*70)); return '<div style="flex:1;text-align:center"><div class="mut" style="font-size:10px">'+eur(r.cents)+'</div><div style="height:'+h+'px;background:linear-gradient(180deg,#f5c542,#b8860b);border-radius:6px 6px 0 0"></div><div class="mut" style="font-size:10px">'+r.day+'</div></div>';}).join('')+'</div></div>'):'')+
  '<h2 class="sect">📺 Servizi e premi</h2><div class="grid">'+card('✅','Servizi attivi',d.subs_active)+card('⏳','In scadenza (3gg)',d.subs_expiring)+card('🎁','Referral validi',d.referrals_valid)+card('🏆','Bonus distribuiti',eur(d.bonus_total))+'</div>'+
  '<h2 class="sect">🏆 Prodotti più venduti</h2>'+(d.top_products.map(p=>`<div class="card row"><span>🛍️ ${esc(p.name)}</span><b>${p.q} venduti · ${eur(p.s)}</b></div>`).join('')||'<p class="mut">Nessuna vendita</p>')+
