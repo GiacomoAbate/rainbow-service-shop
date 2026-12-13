@@ -109,6 +109,9 @@ def init_db():
     if "lang" not in _ccols: c.execute("ALTER TABLE customers ADD COLUMN lang TEXT DEFAULT 'it'")
     _pcols = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
     if "plans" not in _pcols: c.execute("ALTER TABLE products ADD COLUMN plans TEXT DEFAULT '[]'")
+    if "credit_tiers" not in _pcols: c.execute("ALTER TABLE products ADD COLUMN credit_tiers TEXT DEFAULT '[]'")
+    _ccols2 = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
+    if "credits" not in _ccols2: c.execute("ALTER TABLE customers ADD COLUMN credits INTEGER DEFAULT 0")
     _oicols = [r["name"] for r in c.execute("PRAGMA table_info(order_items)").fetchall()]
     if "duration_days" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN duration_days INTEGER DEFAULT 0")
     if "plan_label" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN plan_label TEXT DEFAULT ''")
@@ -550,7 +553,37 @@ class Login(BaseModel):
 class ProductIn(BaseModel):
     name: str; price_cents: int; compare_at_cents: Optional[int] = None
     description: str = ""; category: str = "Generale"; stock: int = 0
-    photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []
+    photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []; credit_tiers: list = []
+
+def clean_tiers(tiers):
+    out = []
+    for t in (tiers or [])[:6]:
+        try:
+            mn = int(t.get("min") or 0); mx = int(t.get("max") or 0); unit = int(t.get("unit_cents") or 0)
+        except Exception:
+            raise HTTPException(400, "Fascia crediti non valida")
+        if mn <= 0 or unit <= 0 or (mx and mx < mn): raise HTTPException(400, "Ogni fascia deve avere quantità minima e prezzo per credito maggiori di zero")
+        out.append({"min": mn, "max": mx, "unit_cents": unit})
+    out = sorted(out, key=lambda x: x["min"])
+    for i in range(1, len(out)):
+        prev = out[i - 1]
+        if prev["max"] and out[i]["min"] <= prev["max"]:
+            raise HTTPException(400, "Le fasce crediti si sovrappongono: controlla i valori da/a")
+        if not prev["max"]:
+            raise HTTPException(400, "Solo l'ultima fascia può essere senza massimo")
+    return out
+
+def parse_tiers(p):
+    try:
+        v = json.loads(p["credit_tiers"] or "[]")
+        return v if isinstance(v, list) else []
+    except Exception:
+        return []
+
+def tier_unit(tiers, qty):
+    for t in tiers:
+        if qty >= int(t["min"]) and (not int(t["max"]) or qty <= int(t["max"])): return int(t["unit_cents"])
+    return None
 
 def clean_plans(plans):
     out = []
@@ -735,18 +768,20 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
         # Public catalog: never show nameless or 0 € rows (e.g. leftover tests).
         rows = c.execute("SELECT * FROM products WHERE visible=1 AND TRIM(name)<>'' AND price_cents>0 ORDER BY category,name").fetchall()
     sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT product_id, SUM(qty) q FROM order_items GROUP BY product_id").fetchall()}
-    c.close(); return {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "sales": sales.get(r["id"], 0)} for r in rows]}
+    c.close(); return {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0)} for r in rows]}
 
 @app.post("/api/products")
 def create_product(body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     validate_product_input(body)
     c = db()
-    plans = clean_plans(body.plans)
-    price = min(pl["price_cents"] for pl in plans) if plans else body.price_cents
+    plans = clean_plans(body.plans); tiers = clean_tiers(body.credit_tiers)
+    if tiers: plans = []
+    price = min(pl["price_cents"] for pl in plans) if plans else (tiers[0]["unit_cents"] * tiers[0]["min"] if tiers else body.price_cents)
     dur = plans[0]["days"] if plans else body.duration_days
-    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (body.name, price, body.compare_at_cents, body.description, body.category, body.stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans)))
+    stock = -1 if tiers else body.stock
+    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers)))
     log_admin(c, admin["username"], "product_create", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     return dict(r) | {"visible": bool(r["visible"])}
@@ -756,11 +791,13 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     validate_product_input(body)
     c = db()
-    plans = clean_plans(body.plans)
-    price = min(pl["price_cents"] for pl in plans) if plans else body.price_cents
+    plans = clean_plans(body.plans); tiers = clean_tiers(body.credit_tiers)
+    if tiers: plans = []
+    price = min(pl["price_cents"] for pl in plans) if plans else (tiers[0]["unit_cents"] * tiers[0]["min"] if tiers else body.price_cents)
     dur = plans[0]["days"] if plans else body.duration_days
-    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=? WHERE id=?",
-              (body.name, price, body.compare_at_cents, body.description, body.category, body.stock, body.photo_url, int(body.visible), dur, json.dumps(plans), pid))
+    stock = -1 if tiers else body.stock
+    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=? WHERE id=?",
+              (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), pid))
     log_admin(c, admin["username"], "product_update", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone(); c.close()
     if not r: raise HTTPException(404, "Prodotto non trovato")
@@ -847,7 +884,17 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         if it.qty < 1: c.close(); raise HTTPException(400, "Quantità non valida")
         if int(p["stock"]) == 0: c.close(); raise HTTPException(400, f"{p['name']} è esaurito")
         if int(p["stock"]) > 0 and it.qty > int(p["stock"]): c.close(); raise HTTPException(400, f"Disponibilità insufficiente per {p['name']}")
+        tiers = parse_tiers(p)
         plans = parse_plans(p)
+        if tiers:
+            unit = tier_unit(tiers, it.qty)
+            if unit is None:
+                _ranges = ", ".join(f"{t['min']}–{t['max']}" if t["max"] else f"{t['min']}+" for t in tiers)
+                c.close(); raise HTTPException(400, f"Quantità crediti non valida per {p['name']}: fasce disponibili {_ranges}")
+            price = unit; dur = 0; iname = f"{p['name']} ({it.qty} crediti)"; plabel = "crediti"
+            subtotal += price * it.qty
+            items.append((p["id"], iname, price, it.qty, dur, plabel))
+            continue
         if plans:
             idx = it.plan if 0 <= it.plan < len(plans) else 0
             pl = plans[idx]
@@ -976,6 +1023,15 @@ def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Heade
             r2 = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
             activate_subscriptions(c, r2)
             maybe_pay_referral(c, r2)
+            _cr = c.execute("SELECT COALESCE(SUM(qty),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
+            if _cr and r2["customer_id"]:
+                c.execute("UPDATE customers SET credits=COALESCE(credits,0)+? WHERE id=?", (int(_cr), r2["customer_id"]))
+                log_admin(c, admin["username"], "credits_add", f"ordine #{oid} +{_cr} crediti cliente {r2['customer_id']}")
+        if old_status == "Completato" and body.status in ("Annullato", "Rifiutato", "Rimborsato"):
+            _cr = c.execute("SELECT COALESCE(SUM(qty),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
+            if _cr and r["customer_id"]:
+                c.execute("UPDATE customers SET credits=MAX(0,COALESCE(credits,0)-?) WHERE id=?", (int(_cr), r["customer_id"]))
+                log_admin(c, admin["username"], "credits_remove", f"ordine #{oid} -{_cr} crediti cliente {r['customer_id']}")
         if body.status in ("Annullato", "Rifiutato", "Rimborsato") and int(r["balance_used_cents"] or 0) > 0:
             already = c.execute("SELECT id FROM balance_movements WHERE order_id=? AND type='rimborso'", (oid,)).fetchone()
             if not already:
@@ -998,6 +1054,21 @@ def customers(authorization: Optional[str] = Header(None), x_telegram_init_data:
         d["orders_count"] = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=?", (r["id"],)).fetchone()["n"]
         out.append(d)
     c.close(); return {"customers": out}
+
+class CreditsAdjust(BaseModel):
+    delta: int; reason: str = ""
+
+@app.patch("/api/customers/{cid}/credits-adjust")
+def credits_adjust(cid: int, body: CreditsAdjust, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data)
+    if admin["role"] != "owner": raise HTTPException(403, "Solo il proprietario modifica i crediti")
+    c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+    if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
+    new_val = max(0, int(r["credits"] or 0) + int(body.delta))
+    c.execute("UPDATE customers SET credits=? WHERE id=?", (new_val, cid))
+    log_admin(c, admin["username"], "credits_adjust", f"cliente {cid} {body.delta:+d} -> {new_val} {body.reason}")
+    c.commit(); c.close()
+    return {"credits": new_val}
 
 @app.patch("/api/customers/{cid}/block")
 def block_customer(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
