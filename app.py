@@ -410,6 +410,25 @@ def expiry_job():
                         c.execute("UPDATE subscriptions SET notified_3d=1 WHERE id=?", (sub["id"],))
                         if tid: notify_telegram(tid, f"⏳ <b>Scadenza vicina</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade il {fmt_date(exp)} (tra {max(1,(exp-now)//86400)} giorni). Rinnova in anticipo: i giorni residui vengono conservati.")
                 c.commit()
+            # Riepilogo giornaliero al proprietario (una volta al giorno, dal mattino)
+            try:
+                from zoneinfo import ZoneInfo
+                from datetime import datetime as _dt
+                now_it = _dt.now(ZoneInfo("Europe/Rome"))
+                today = now_it.strftime("%Y-%m-%d")
+                if now_it.hour >= 9 and st.get("last_digest") != today:
+                    set_setting(c, "last_digest", today); c.commit()
+                    now_ts = int(time.time()); day_ago = now_ts - 86400
+                    o24 = c.execute("SELECT COUNT(*) n, COALESCE(SUM(total_cents),0) tot FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (day_ago,)).fetchone()
+                    pend = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare','In lavorazione')").fetchone()["n"]
+                    exp3 = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (now_ts + 3*86400,)).fetchone()["n"]
+                    newc = c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=?", (day_ago,)).fetchone()["n"]
+                    orow = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
+                    ochat = OWNER_CHAT_ID or ((orow["chat_id"] or orow["telegram_id"]) if orow else "")
+                    if ochat:
+                        notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> ({eur_fmt(o24['tot'])})\n⏳ Ordini da gestire: <b>{pend}</b>\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n👥 Nuovi clienti: <b>{newc}</b>\n\nBuona giornata! 🛍️")
+            except Exception:
+                pass
             c.close()
         except Exception:
             pass
@@ -766,9 +785,16 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at,discount_cents,coupon_code,payment_method,balance_used_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt >= vip_amt else None), "saldo" if paid else ("saldo_parziale" if balance_used else "manuale"), balance_used))
     oid = cur.lastrowid
+    low_stock = []
     for pid_, name, price, qty in items:
         c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty) VALUES(?,?,?,?,?)", (oid, pid_, name, price, qty))
+        prow = c.execute("SELECT stock FROM products WHERE id=?", (pid_,)).fetchone()
+        prev_stock = int(prow["stock"]) if prow else -1
         c.execute("UPDATE products SET stock=CASE WHEN stock>0 THEN stock-? ELSE stock END WHERE id=?", (qty, pid_))
+        if prev_stock > 0:
+            new_stock = prev_stock - qty
+            if new_stock <= 0: low_stock.append(f"❌ <b>{esc_html(name)}</b>: esaurito (0 posti)")
+            elif new_stock <= 2 and prev_stock > 2: low_stock.append(f"⚠️ <b>{esc_html(name)}</b>: restano solo {new_stock} posti")
     if cp and cp_amt >= vip_amt:
         c.execute("INSERT INTO coupon_uses(coupon_id,customer_id,order_id,created_at) VALUES(?,?,?,?)", (cp["id"], cid, oid, int(time.time())))
     subs_created = []
@@ -783,6 +809,8 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     owner_row = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
     c.close()
     owner_chat = OWNER_CHAT_ID or (owner_row["chat_id"] or owner_row["telegram_id"] if owner_row else "")
+    if low_stock and owner_chat:
+        notify_telegram(owner_chat, "📦 <b>Scorte in esaurimento</b>\n\n" + "\n".join(low_stock) + "\n\nControlla Admin → Prodotti per aggiornare la disponibilità.")
     uname = (tg or {}).get("username")
     who = esc_html(body.customer_name)
     if uname: who += f" (@{esc_html(uname)})"
