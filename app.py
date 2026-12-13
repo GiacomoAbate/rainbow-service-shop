@@ -326,6 +326,43 @@ def eur_fmt(cents):
 def esc_html(t):
     return str(t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
+def ensure_identity_tables(c):
+    c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
+
+def log_identity(c, tid, name, username):
+    """Track name/username changes: the Telegram ID is the permanent key, old identities stay linked."""
+    if not tid: return
+    try:
+        ensure_identity_tables(c)
+        now = int(time.time())
+        bu = c.execute("SELECT username, first_name FROM bot_users WHERE telegram_id=?", (str(tid),)).fetchone()
+        if bu:
+            if username and bu["username"] and bu["username"] != username:
+                c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (str(tid), "username", bu["username"], username, now))
+            if name and bu["first_name"] and bu["first_name"] != name:
+                c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (str(tid), "name", bu["first_name"], name, now))
+            c.execute("UPDATE bot_users SET username=COALESCE(?,username), first_name=COALESCE(?,first_name), last_seen=? WHERE telegram_id=?", (username, name, now, str(tid)))
+        cu = c.execute("SELECT id, name FROM customers WHERE telegram_id=?", (str(tid),)).fetchone()
+        if cu and name and cu["name"] and cu["name"] != name:
+            c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (str(tid), "name", cu["name"], name, now))
+            c.execute("UPDATE customers SET name=? WHERE id=?", (name, cu["id"]))
+    except Exception:
+        pass
+
+def prev_identities(c, tid, limit=3):
+    try:
+        rows = c.execute("SELECT field, old_value FROM identity_history WHERE telegram_id=? AND old_value IS NOT NULL AND old_value<>'' ORDER BY id DESC LIMIT 12", (str(tid),)).fetchall()
+    except Exception:
+        return []
+    seen, out = set(), []
+    for r in rows:
+        v = ("@" + r["old_value"]) if r["field"] == "username" else r["old_value"]
+        if v not in seen:
+            seen.add(v); out.append(v)
+        if len(out) >= limit: break
+    return out
+
 
 # ---------- V3 helpers ----------
 def get_settings(c=None):
@@ -752,7 +789,12 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
 @app.get("/api/me")
 def me(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin, tg = current_admin(authorization, x_telegram_init_data)
-    c = db(); has_owner = c.execute("SELECT COUNT(*) n FROM admins WHERE role='owner'").fetchone()["n"] > 0; c.close()
+    c = db(); has_owner = c.execute("SELECT COUNT(*) n FROM admins WHERE role='owner'").fetchone()["n"] > 0
+    if tg:
+        _nm = " ".join(x for x in [(tg.get("first_name") or "").strip(), (tg.get("last_name") or "").strip()] if x)
+        log_identity(c, str(tg.get("id")), _nm or None, tg.get("username"))
+        c.commit()
+    c.close()
     return {"admin": admin_public(admin), "telegram_user": tg, "has_owner": has_owner}
 
 @app.post("/api/setup/owner")
@@ -1057,8 +1099,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         c.close(); raise HTTPException(403, "Non puoi effettuare ordini. Contatta il proprietario del negozio.")
     if cust:
         cid = cust["id"]
-        if tg and body.customer_name and cust["name"] != body.customer_name:
-            c.execute("UPDATE customers SET name=? WHERE id=?", (body.customer_name, cid))
+        if tg: log_identity(c, tid, body.customer_name, tg.get("username"))
         if seller: c.execute("UPDATE customers SET seller_admin_id=?, name=? WHERE id=?", (seller["id"], body.customer_name, cid))
     else:
         cur = c.execute("INSERT INTO customers(name,phone,telegram_id,seller_admin_id,created_at) VALUES(?,?,?,?,?)",
@@ -1114,8 +1155,16 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     if low_stock and owner_chat:
         notify_telegram(owner_chat, "📦 <b>Scorte in esaurimento</b>\n\n" + "\n".join(low_stock) + "\n\nControlla Admin → Prodotti per aggiornare la disponibilità.")
     uname = (tg or {}).get("username")
-    who = esc_html(body.customer_name)
-    if uname: who += f" (@{esc_html(uname)})"
+    prev_ids = []
+    if tid:
+        _c2 = db(); prev_ids = prev_identities(_c2, tid); _c2.close()
+    if tid:
+        who = f'<a href="tg://user?id={tid}">{esc_html(body.customer_name)}</a>'
+    else:
+        who = esc_html(body.customer_name)
+    if uname: who += f' · <a href="https://t.me/{esc_html(uname)}">@{esc_html(uname)}</a>'
+    if tid: who += f"\n🆔 ID Telegram: <code>{tid}</code>"
+    if prev_ids: who += f"\n↩️ Prima: {esc_html(', '.join(prev_ids))}"
     lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p*q)}</b>" for _, n, p, q, _d, _pl, _bq in items)
     msg = (f"🔔 <b>NUOVO ORDINE #{oid}</b>\n\n"
            f"👤 Cliente: <b>{who}</b>\n")
@@ -1201,6 +1250,12 @@ def customers(authorization: Optional[str] = Header(None), x_telegram_init_data:
         d = dict(r); lvl, pct = vip_level(c, r)
         d["vip_level"] = lvl; d["vip_pct"] = pct; d["spent_cents"] = customer_spent(c, r["id"])
         d["orders_count"] = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=?", (r["id"],)).fetchone()["n"]
+        d["username"] = None; d["prev_identities"] = []
+        if r["telegram_id"]:
+            ensure_identity_tables(c)
+            _bu = c.execute("SELECT username FROM bot_users WHERE telegram_id=?", (r["telegram_id"],)).fetchone()
+            if _bu: d["username"] = _bu["username"]
+            d["prev_identities"] = prev_identities(c, r["telegram_id"])
         out.append(d)
     c.close(); return {"customers": out}
 
