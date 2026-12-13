@@ -277,11 +277,11 @@ def lang_of(user):
 
 STATUS_EN = {'In attesa':'Pending','Da verificare':'To verify','Confermato':'Confirmed','In lavorazione':'Processing','Completato':'Completed','Rifiutato':'Rejected','Annullato':'Cancelled','Rimborsato':'Refunded'}
 
-def welcome_keyboard(role, perms=None, lang="it"):
+def welcome_keyboard(role, perms=None, lang="it", shop_url=None):
     en = lang == "en"
     rows = []
     if PUBLIC_URL:
-        rows.append([{"text": "🛍️ OPEN THE SHOP" if en else "🛍️ APRI IL NEGOZIO", "web_app": {"url": PUBLIC_URL}}])
+        rows.append([{"text": "🛍️ OPEN THE SHOP" if en else "🛍️ APRI IL NEGOZIO", "web_app": {"url": shop_url or PUBLIC_URL}}])
     rows.append([{"text": "📦 My Orders" if en else "📦 I Miei Ordini", "callback_data": "orders"},
                  {"text": "📺 My Services" if en else "📺 I Miei Servizi", "callback_data": "services"}])
     rows.append([{"text": "👤 Profile" if en else "👤 Profilo", "callback_data": "profile"},
@@ -337,10 +337,10 @@ def welcome_caption(user):
         "👇 <b>Seleziona un'opzione:</b>" + maint
     )
 
-def send_welcome(chat_id, user):
+def send_welcome(chat_id, user, shop_url=None):
     role = admin_role(user.get("id"))
     caption = welcome_caption(user)
-    kb = welcome_keyboard(role, admin_perms(user.get('id')))
+    kb = welcome_keyboard(role, admin_perms(user.get('id')), lang_of(user), shop_url)
     if PUBLIC_URL:
         api_call("sendPhoto", {"chat_id": chat_id, "photo": PUBLIC_URL + "/welcome.jpg",
                                "caption": caption, "parse_mode": "HTML", "reply_markup": kb})
@@ -542,6 +542,11 @@ def run_bot():
                 if not flood_ok(user.get("id")): continue
                 payload = text[7:].strip() if text.startswith("/start ") else ""
                 record_user(user, payload)
+                if payload.startswith("prod_") and PUBLIC_URL:
+                    _pid = payload[5:].strip()
+                    if _pid.isdigit():
+                        send_welcome(chat, user, PUBLIC_URL + "/?add=" + _pid + "&view=shop")
+                        continue
                 if chat in PENDING_SUPPORT and text and not text.startswith("/"):
                     PENDING_SUPPORT.pop(chat, None)
                     surl = settings().get("support_url") or "https://t.me/RainbowServiceShopBot"
