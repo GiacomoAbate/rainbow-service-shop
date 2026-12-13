@@ -382,7 +382,6 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p*q)}</b>" for _, n, p, q in items)
     msg = (f"🔔 <b>NUOVO ORDINE #{oid}</b>\n\n"
            f"👤 Cliente: <b>{who}</b>\n")
-    if body.phone: msg += f"📞 Telefono: {esc_html(body.phone)}\n"
     if seller: msg += f"🧑‍💼 Venditore: {esc_html(seller['name'])}\n"
     msg += f"\n🛒 <b>Prodotti:</b>\n{lines}\n\n💰 <b>TOTALE: {eur_fmt(total)}</b>"
     if body.note: msg += f"\n\n📝 Nota: {esc_html(body.note)}"
