@@ -96,6 +96,11 @@ def init_db():
         c.execute("INSERT INTO settings(key,value) VALUES('payment_text',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                   ("Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte.",))
         c.execute("INSERT INTO settings(key,value) VALUES('payment_text_v2','1')")
+    smig = c.execute("SELECT value FROM settings WHERE key='subadmins_removed'").fetchone()
+    if not smig:
+        c.execute("UPDATE admins SET active=0 WHERE role='subadmin'")
+        c.execute("INSERT INTO settings(key,value) VALUES('subadmins_removed','1')")
+        c.commit()
     vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
     if not vmig:
         c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
@@ -276,7 +281,25 @@ def activate_subscriptions(c, order):
                 created.append((it["name"], exp, False))
     return created
 
+def product_is_sellable(p):
+    """A product customers may see and order: it needs a name and a real price.
+
+    Guards against leftover test rows (empty name, 0 cents) staying orderable
+    in the public catalog and against free orders triggering paid bonuses.
+    """
+    return bool(str(p["name"] or "").strip()) and int(p["price_cents"] or 0) > 0
+
+def validate_product_input(body):
+    if int(body.price_cents) < 0:
+        raise HTTPException(400, "Il prezzo non può essere negativo")
+    if body.visible and not str(body.name or "").strip():
+        raise HTTPException(400, "Un prodotto visibile deve avere un nome")
+    if body.visible and int(body.price_cents) <= 0:
+        raise HTTPException(400, "Un prodotto visibile deve avere un prezzo maggiore di 0 € (per prepararlo senza mostrarlo, disattiva Visibile)")
+
 def maybe_pay_referral(c, order):
+    # The referral bonus pays on a real first purchase, never on a 0 € order.
+    if int(order["total_cents"] or 0) <= 0: return
     st = get_settings(c)
     if st.get("referral_enabled", "1") != "1": return
     cust = c.execute("SELECT * FROM customers WHERE id=?", (order["customer_id"],)).fetchone()
@@ -574,12 +597,14 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
     if admin and admin["role"] == "owner":
         rows = c.execute("SELECT * FROM products ORDER BY category,name").fetchall()
     else:
-        rows = c.execute("SELECT * FROM products WHERE visible=1 ORDER BY category,name").fetchall()
+        # Public catalog: never show nameless or 0 € rows (e.g. leftover tests).
+        rows = c.execute("SELECT * FROM products WHERE visible=1 AND TRIM(name)<>'' AND price_cents>0 ORDER BY category,name").fetchall()
     c.close(); return {"products": [dict(r) | {"visible": bool(r["visible"])} for r in rows]}
 
 @app.post("/api/products")
 def create_product(body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    validate_product_input(body)
     c = db()
     cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (body.name, body.price_cents, body.compare_at_cents, body.description, body.category, body.stock, body.photo_url, int(body.visible), int(time.time()), body.duration_days))
@@ -590,6 +615,7 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
 @app.patch("/api/products/{pid}")
 def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    validate_product_input(body)
     c = db()
     c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=? WHERE id=?",
               (body.name, body.price_cents, body.compare_at_cents, body.description, body.category, body.stock, body.photo_url, int(body.visible), body.duration_days, pid))
@@ -638,7 +664,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     subtotal = 0; items = []
     for it in body.items:
         p = c.execute("SELECT * FROM products WHERE id=? AND visible=1", (it.product_id,)).fetchone()
-        if not p: c.close(); raise HTTPException(400, f"Prodotto {it.product_id} non disponibile")
+        if not p or not product_is_sellable(p): c.close(); raise HTTPException(400, f"Prodotto {it.product_id} non disponibile")
         if it.qty < 1: c.close(); raise HTTPException(400, "Quantità non valida")
         if int(p["stock"]) == 0: c.close(); raise HTTPException(400, f"{p['name']} è esaurito")
         if int(p["stock"]) > 0 and it.qty > int(p["stock"]): c.close(); raise HTTPException(400, f"Disponibilità insufficiente per {p['name']}")
@@ -810,6 +836,7 @@ def admins(authorization: Optional[str] = Header(None), x_telegram_init_data: Op
 @app.post("/api/admins")
 def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
+    raise HTTPException(403, "I sotto-admin sono stati rimossi: i reseller sono clienti normali")
     tid = (body.telegram_id or "").strip()
     if tid and not tid.isdigit(): raise HTTPException(400, "ID Telegram non valido: deve essere un numero")
     c = db()
