@@ -59,7 +59,7 @@ details summary{cursor:pointer;padding:6px 0}
  <label>Nota</label><textarea id="cNote"></textarea>
  <label>Coupon (facoltativo)</label><div class="row"><input id="cCoupon" placeholder="Codice coupon"><button class="sec" onclick="applyCoupon()">Applica</button></div>
  <div id="cartTotals"></div>
- <label>Pagamento</label><select id="cPay"><option value="manuale">Paga tramite assistenza (ti scriviamo noi)</option><option value="saldo">Paga con il saldo</option></select>
+ <label>Pagamento</label><select id="cPay"><option value="manuale">Paga tramite assistenza (ti scriviamo noi)</option><option value="saldo">Usa il saldo disponibile (anche in parte)</option></select>
  <div class="mut" id="payInfo"></div>
  <button id="orderBtn" style="width:100%">Invia ordine</button>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al catalogo</button>
@@ -146,7 +146,8 @@ async function applyCoupon(){const code=document.getElementById('cCoupon').value
 function renderCartTotals(){const sub=cartTotal(); const vipAmt=myProfile?Math.floor(sub*(myProfile.vip_pct||0)/100):0;
  const cpAmt=appliedCoupon?appliedCoupon.discount:0; const disc=Math.max(vipAmt,cpAmt); const tot=sub-disc;
  document.getElementById('cartTotals').innerHTML=`<div class="card"><div class="row"><span>Subtotale</span><b>${eur(sub)}</b></div>${disc?`<div class="row"><span>Sconto ${vipAmt>=cpAmt?('VIP '+(myProfile?myProfile.vip_level:'')):('coupon '+appliedCoupon.code)}</span><b>-${eur(disc)}</b></div>`:''}<div class="row"><span>Totale</span><b style="color:var(--gold)">${eur(tot)}</b></div></div>`;
- document.getElementById('payInfo').textContent=myProfile?('Il tuo saldo: '+eur(myProfile.customer.balance_cents)+(myProfile.customer.balance_cents>=tot?' · sufficiente per pagare con saldo':' · insufficiente per questo ordine')):'Apri il negozio da Telegram per usare il saldo.';}
+ const bal=myProfile?myProfile.customer.balance_cents:0;
+ document.getElementById('payInfo').textContent=myProfile?('Il tuo saldo: '+eur(bal)+(bal>=tot?' · copre tutto l\'ordine':(bal>0?(' · copre '+eur(bal)+', restano '+eur(tot-bal)+' da pagare in assistenza'):' · il saldo si accumula con bonus e referral'))):'Apri il negozio da Telegram per usare il saldo.';}
 function renderCart(){const n=Object.values(cart).reduce((a,b)=>a+b,0);
  document.getElementById('cartInfo').textContent=n?`${n} articoli · ${eur(cartTotal())}`:'Carrello vuoto';
  document.getElementById('cartPillTotal').textContent=eur(cartTotal());

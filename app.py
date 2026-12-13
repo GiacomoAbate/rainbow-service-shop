@@ -77,6 +77,8 @@ def init_db():
         c.execute("ALTER TABLE orders ADD COLUMN coupon_code TEXT")
     if "payment_method" not in ocols:
         c.execute("ALTER TABLE orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'manuale'")
+    if "balance_used_cents" not in ocols:
+        c.execute("ALTER TABLE orders ADD COLUMN balance_used_cents INTEGER NOT NULL DEFAULT 0")
     c.executescript("""
     CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, sort INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS subscriptions(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, product_id INTEGER, product_name TEXT NOT NULL, order_id INTEGER, seller_admin_id INTEGER, started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', credentials TEXT DEFAULT '', notified_3d INTEGER NOT NULL DEFAULT 0, notified_0d INTEGER NOT NULL DEFAULT 0, notified_expired INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
@@ -86,6 +88,11 @@ def init_db():
     CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS admin_logs(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT DEFAULT '', created_at INTEGER NOT NULL);
     """)
+    pmig = c.execute("SELECT value FROM settings WHERE key='payment_text_v2'").fetchone()
+    if not pmig:
+        c.execute("INSERT INTO settings(key,value) VALUES('payment_text',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                  ("Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte.",))
+        c.execute("INSERT INTO settings(key,value) VALUES('payment_text_v2','1')")
     vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
     if not vmig:
         c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
@@ -104,7 +111,7 @@ def init_db():
                 "notify_expiry": "1",
                 "faq_text": "🛒 Come acquisto?\nScegli il prodotto nel catalogo, aggiungilo al carrello e conferma l'ordine.\n\n💳 Come pago?\nPuoi pagare con il saldo interno oppure tramite assistenza: dopo l'ordine ti scriviamo su Telegram.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio: i giorni residui vengono conservati.\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%).\n\n🎁 Referral\nInvita un amico con il tuo link: 1€ per te e 1€ per lui al primo acquisto.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
-                "payment_text": "Per ricaricare il saldo o pagare un ordine scrivici in assistenza: ti diamo i dati per PayPal, bonifico, carta regalo Amazon o crypto. Appena riceviamo il pagamento accreditiamo il saldo."}
+                "payment_text": "Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte."}
     for k, v in defaults.items():
         c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
     c.commit(); c.close()
@@ -597,15 +604,15 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         prev_items = c.execute("SELECT product_id, qty FROM order_items WHERE order_id=?", (recent["id"],)).fetchall()
         if sorted((i["product_id"], i["qty"]) for i in prev_items) == sorted((pid_, q) for pid_, _, _, q in items):
             c.close(); raise HTTPException(409, "Ordine già inviato pochi istanti fa")
-    paid = False
+    paid = False; balance_used = 0
     if body.pay_with_balance:
-        if not tid: c.close(); raise HTTPException(400, "Per pagare con il saldo apri il negozio da Telegram")
-        if int(cust["balance_cents"]) < total:
-            c.close(); raise HTTPException(400, f"Saldo insufficiente: hai {eur_fmt(int(cust['balance_cents']))}")
-        paid = True
+        if not tid: c.close(); raise HTTPException(400, "Per usare il saldo apri il negozio da Telegram")
+        balance_used = min(int(cust["balance_cents"]), total)
+        if balance_used <= 0: c.close(); raise HTTPException(400, "Non hai saldo disponibile")
+        paid = balance_used >= total
     status = "Confermato" if paid else "In attesa"
-    cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at,discount_cents,coupon_code,payment_method) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt >= vip_amt else None), "saldo" if paid else "manuale"))
+    cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at,discount_cents,coupon_code,payment_method,balance_used_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt >= vip_amt else None), "saldo" if paid else ("saldo_parziale" if balance_used else "manuale"), balance_used))
     oid = cur.lastrowid
     for pid_, name, price, qty in items:
         c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty) VALUES(?,?,?,?,?)", (oid, pid_, name, price, qty))
@@ -613,8 +620,9 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     if cp and cp_amt >= vip_amt:
         c.execute("INSERT INTO coupon_uses(coupon_id,customer_id,order_id,created_at) VALUES(?,?,?,?)", (cp["id"], cid, oid, int(time.time())))
     subs_created = []
+    if balance_used:
+        add_balance(c, cid, -balance_used, "acquisto", f"Pagamento ordine #{oid}", oid, "cliente")
     if paid:
-        add_balance(c, cid, -total, "acquisto", f"Pagamento ordine #{oid}", oid, "cliente")
         order_row = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
         subs_created = activate_subscriptions(c, order_row)
         maybe_pay_referral(c, order_row)
@@ -633,7 +641,9 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     msg += f"\n🛒 <b>Prodotti:</b>\n{lines}\n"
     if discount: msg += f"🏷️ Sconto ({'VIP ' + lvl if vip_amt >= cp_amt else 'coupon ' + cp['code']}): <b>-{eur_fmt(discount)}</b>\n"
     msg += f"\n💰 <b>TOTALE: {eur_fmt(total)}</b>"
-    msg += "\n💳 Pagato con saldo ✅" if paid else "\n💳 Pagamento da concordare con il cliente"
+    if paid: msg += "\n💳 Pagato interamente con saldo ✅"
+    elif balance_used: msg += f"\n💳 Saldo usato: {eur_fmt(balance_used)} · <b>da incassare: {eur_fmt(total - balance_used)}</b>"
+    else: msg += "\n💳 Pagamento da concordare con il cliente"
     if body.note: msg += f"\n\n📝 Nota: {esc_html(body.note)}"
     msg += "\n\n✉️ Scrivi al cliente su Telegram per attivazione e credenziali."
     kb = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
@@ -642,6 +652,8 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     if paid and tid:
         sub_txt = "".join(f"\n📺 {esc_html(n)} attivo fino al {fmt_date(exp)}" for n, exp, _ in subs_created)
         notify_telegram(tid, f"✅ <b>Ordine #{oid} pagato con saldo!</b>\nTotale: <b>{eur_fmt(total)}</b>{sub_txt}\n\nTi scriviamo qui per le credenziali.")
+    elif balance_used and tid:
+        notify_telegram(tid, f"🧾 <b>Ordine #{oid} ricevuto!</b>\nTotale: <b>{eur_fmt(total)}</b>\nSaldo usato: {eur_fmt(balance_used)}\n<b>Da pagare: {eur_fmt(total - balance_used)}</b>\n\nTi scriviamo qui per completare il pagamento.")
     return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q in items], "discount_cents": discount, "paid": paid}
 
 def order_with_items(c, r):
@@ -677,6 +689,12 @@ def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Heade
             r2 = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
             activate_subscriptions(c, r2)
             maybe_pay_referral(c, r2)
+        if body.status in ("Annullato", "Rifiutato", "Rimborsato") and int(r["balance_used_cents"] or 0) > 0:
+            already = c.execute("SELECT id FROM balance_movements WHERE order_id=? AND type='rimborso'", (oid,)).fetchone()
+            if not already:
+                add_balance(c, r["customer_id"], int(r["balance_used_cents"]), "rimborso", f"Rimborso ordine #{oid}", oid, admin["username"])
+                c.execute("UPDATE subscriptions SET status='expired' WHERE order_id=?", (oid,))
+                log_admin(c, admin["username"], "balance_refund", f"ordine #{oid} {r['balance_used_cents']}")
     c.commit(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close()
     if body.status and body.status != old_status: notify_customer_status(r, body.status)
     return out
