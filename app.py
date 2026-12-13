@@ -114,6 +114,8 @@ def init_db():
     if "blocked" not in cols:
         c.execute("ALTER TABLE customers ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)")
+    if "views" not in [r[1] for r in c.execute("PRAGMA table_info(products)").fetchall()]:
+        c.execute("ALTER TABLE products ADD COLUMN views INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS restock_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
     c.execute("CREATE TABLE IF NOT EXISTS product_photos(product_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, updated_at INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS order_proofs(order_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, created_at INTEGER)")
@@ -194,7 +196,7 @@ def init_db():
     defaults = {"shop_name": "Rainbow Service Shop", "telegram_username": "RainbowServiceShopBot",
                 "delivery_note": "Dopo l'ordine ti scriviamo su Telegram per attivazione e credenziali.",
                 "delivery_note_en": "After ordering we will message you on Telegram for activation and credentials.",
-                "maintenance": "0", "maintenance_msg": "Negozio in manutenzione, torniamo presto!",
+                "maintenance": "0", "credits_discounts": "1", "maintenance_msg": "Negozio in manutenzione, torniamo presto!",
                 "referral_enabled": "1", "referral_amount_cents": "100",
                 "bonus_daily_enabled": "0", "bonus_daily_cents": "10",
                 "vip_silver_cents": "5000", "vip_gold_cents": "15000", "vip_silver_pct": "5", "vip_gold_pct": "10", "vip_reseller_pct": "15",
@@ -669,15 +671,16 @@ def expiry_job():
                 if now_it.hour >= 9 and st.get("last_digest") != today:
                     set_setting(c, "last_digest", today); c.commit()
                     now_ts = int(time.time()); day_ago = now_ts - 86400
-                    o24 = c.execute("SELECT COUNT(*) n, COALESCE(SUM(total_cents),0) tot FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (day_ago,)).fetchone()
-                    pend = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare','In lavorazione')").fetchone()["n"]
+                    o24 = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) tot FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (day_ago,)).fetchone()
+                    pend = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
+                    lav = c.execute("SELECT COUNT(*) n FROM orders WHERE status='In lavorazione'").fetchone()["n"]
                     exp3 = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (now_ts + 3*86400,)).fetchone()["n"]
                     newc = c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=?", (day_ago,)).fetchone()["n"]
                     newb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY customer_id) WHERE fc>=?", (day_ago,)).fetchone()["n"]
                     orow = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
                     ochat = OWNER_CHAT_ID or ((orow["chat_id"] or orow["telegram_id"]) if orow else "")
                     if ochat:
-                        notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> ({eur_fmt(o24['tot'])})\n⏳ Ordini da gestire: <b>{pend}</b>\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n🙋 Nuovi utenti: <b>{newc}</b>\n🛍️ Nuovi clienti: <b>{newb}</b>\n\nBuona giornata! 🛍️")
+                        notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> · Incassi confermati: <b>{eur_fmt(o24['tot'])}</b>\n⏳ Ordini da gestire: <b>{pend}</b>{f' · 🔧 In lavorazione: <b>{lav}</b>' if lav else ''}\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n🙋 Nuovi utenti: <b>{newc}</b>\n🛍️ Nuovi clienti: <b>{newb}</b>\n\nBuona giornata! 🛍️")
             except Exception:
                 pass
             c.close()
@@ -875,7 +878,7 @@ class OrderPatch(BaseModel):
     status: Optional[str] = None; seller_admin_id: Optional[int] = None
 class SettingsIn(BaseModel):
     shop_name: Optional[str] = None; telegram_username: Optional[str] = None; delivery_note: Optional[str] = None; delivery_note_en: Optional[str] = None
-    maintenance: Optional[str] = None; maintenance_msg: Optional[str] = None
+    maintenance: Optional[str] = None; maintenance_msg: Optional[str] = None; credits_discounts: Optional[str] = None
     referral_enabled: Optional[str] = None; referral_amount_cents: Optional[str] = None
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
@@ -1021,7 +1024,7 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
     else:
         # Public catalog: never show nameless or 0 € rows (e.g. leftover tests).
         rows = c.execute("SELECT * FROM products WHERE visible=1 AND TRIM(name)<>'' AND price_cents>0 ORDER BY category,name").fetchall()
-    sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT product_id, SUM(qty) q FROM order_items GROUP BY product_id").fetchall()}
+    sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT oi.product_id, COUNT(DISTINCT oi.order_id) q FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY oi.product_id").fetchall()}
     try: alerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM restock_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
     except Exception: alerts = {}
     c.close()
@@ -1066,6 +1069,11 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
     log_admin(c, admin["username"], "product_create", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     return dict(r) | {"visible": bool(r["visible"])}
+
+@app.post("/api/products/{pid}/view")
+def product_view(pid: int):
+    c = db(); c.execute("UPDATE products SET views=COALESCE(views,0)+1 WHERE id=?", (pid,)); c.commit(); c.close()
+    return {"ok": True}
 
 @app.post("/api/products/{pid}/notify-me")
 def notify_me(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
@@ -1190,13 +1198,13 @@ def validate_coupon(c, code, customer_id, subtotal):
     now = int(time.time())
     if cp["expires_at"] and int(cp["expires_at"]) < now: raise HTTPException(400, "Coupon scaduto")
     if subtotal < int(cp["min_order_cents"]): raise HTTPException(400, f"Coupon valido da {eur_fmt(int(cp['min_order_cents']))}")
-    uses = c.execute("SELECT COUNT(*) n FROM coupon_uses WHERE coupon_id=?", (cp["id"],)).fetchone()["n"]
+    uses = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (cp["id"],)).fetchone()["n"]
     if cp["max_uses"] and uses >= int(cp["max_uses"]): raise HTTPException(400, "Coupon esaurito")
     if customer_id:
-        mine = c.execute("SELECT COUNT(*) n FROM coupon_uses WHERE coupon_id=? AND customer_id=?", (cp["id"], customer_id)).fetchone()["n"]
+        mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (cp["id"], customer_id)).fetchone()["n"]
         if mine >= int(cp["max_per_customer"]): raise HTTPException(400, "Hai già usato questo coupon")
         if int(cp["first_order"] or 0):
-            done = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status='Completato'", (customer_id,)).fetchone()["n"]
+            done = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (customer_id,)).fetchone()["n"]
             if done: raise HTTPException(400, "Coupon valido solo sul primo ordine")
     amt = subtotal * int(cp["value"]) // 100 if cp["kind"] == "percent" else min(int(cp["value"]), subtotal)
     return cp, amt
@@ -1289,7 +1297,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     seller = None
     if body.seller_code:
         seller = c.execute("SELECT * FROM admins WHERE seller_code=? AND role='subadmin' AND active=1", (body.seller_code,)).fetchone()
-    subtotal = 0; items = []
+    subtotal = 0; credits_subtotal = 0; items = []
     for it in body.items:
         p = c.execute("SELECT * FROM products WHERE id=? AND visible=1", (it.product_id,)).fetchone()
         if not p or not product_is_sellable(p): c.close(); raise HTTPException(400, f"Prodotto {it.product_id} non disponibile")
@@ -1307,7 +1315,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
             price = promo_price(st, _tot); dur = 0; bqty = promo_credit_bonus(st, it.qty)
             _lvl = credit_level(tiers, it.qty)
             iname = f"{p['name']} ({it.qty} crediti" + (f" · {_lvl}" if _lvl else "") + ")" + (f" +{bqty} gratis 🎁" if bqty else ""); plabel = "crediti"
-            subtotal += price
+            subtotal += price; credits_subtotal += price
             items.append((p["id"], iname, price, it.qty, dur, plabel, bqty))
             continue
         if plans:
@@ -1342,8 +1350,9 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     recent = c.execute("SELECT id FROM orders WHERE customer_id=? AND total_cents=? AND created_at>? ORDER BY id DESC", (cid, subtotal, int(time.time()) - 120)).fetchone()
     # discounts: best single between VIP and coupon
     lvl, vip_pct = vip_level(c, cust)
-    vip_amt = subtotal * vip_pct // 100
-    cp, cp_amt = validate_coupon(c, body.coupon_code, cid, subtotal)
+    disc_base = subtotal if st.get("credits_discounts", "1") == "1" else max(0, subtotal - credits_subtotal)
+    vip_amt = disc_base * vip_pct // 100
+    cp, cp_amt = validate_coupon(c, body.coupon_code, cid, disc_base)
     discount = max(vip_amt, cp_amt)
     total = subtotal - discount
     if recent:
@@ -1462,6 +1471,9 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
             if _cr and r["customer_id"]:
                 c.execute("UPDATE customers SET credits=MAX(0,COALESCE(credits,0)-?) WHERE id=?", (int(_cr), r["customer_id"]))
                 log_admin(c, actor, "credits_remove", f"ordine #{oid} -{_cr} crediti cliente {r['customer_id']}")
+        if status in ("Annullato", "Rifiutato", "Rimborsato") and old_status not in ("Annullato", "Rifiutato", "Rimborsato"):
+            for _it in c.execute("SELECT product_id, qty FROM order_items WHERE order_id=?", (oid,)).fetchall():
+                c.execute("UPDATE products SET stock=CASE WHEN stock>=0 THEN stock+? ELSE stock END WHERE id=?", (int(_it["qty"]), _it["product_id"]))
         if status in ("Annullato", "Rifiutato", "Rimborsato") and int(r["balance_used_cents"] or 0) > 0:
             already = c.execute("SELECT id FROM balance_movements WHERE order_id=? AND type='rimborso'", (oid,)).fetchone()
             if not already:
@@ -1729,7 +1741,7 @@ def claim_bonus(x_telegram_init_data: Optional[str] = Header(None)):
 @app.get("/api/coupons/public")
 def coupons_public():
     c = db(); now = int(time.time())
-    rows = c.execute("SELECT code, kind, value, min_order_cents FROM coupons WHERE active=1 AND (expires_at IS NULL OR expires_at>?) AND (max_uses=0 OR (SELECT COUNT(*) FROM coupon_uses u WHERE u.coupon_id=coupons.id) < max_uses) ORDER BY id DESC LIMIT 5", (now,)).fetchall()
+    rows = c.execute("SELECT code, kind, value, min_order_cents FROM coupons WHERE active=1 AND (expires_at IS NULL OR expires_at>?) AND (max_uses=0 OR (SELECT COUNT(*) FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=coupons.id AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))) < max_uses) ORDER BY id DESC LIMIT 5", (now,)).fetchall()
     c.close(); return {"coupons": [dict(r) for r in rows]}
 
 @app.post("/api/coupons/validate")
@@ -1745,7 +1757,7 @@ def coupon_validate(body: dict, x_telegram_init_data: Optional[str] = Header(Non
 @app.get("/api/coupons")
 def coupons_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "coupons")
-    c = db(); rows = c.execute("SELECT cp.*, (SELECT COUNT(*) FROM coupon_uses u WHERE u.coupon_id=cp.id) uses FROM coupons cp ORDER BY id DESC").fetchall(); c.close()
+    c = db(); rows = c.execute("SELECT cp.*, (SELECT COUNT(*) FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=cp.id AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))) uses FROM coupons cp ORDER BY id DESC").fetchall(); c.close()
     return {"coupons": [dict(r) for r in rows]}
 
 @app.post("/api/coupons")
@@ -1937,9 +1949,9 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
       (SELECT COUNT(*) FROM customers) customers,
       (SELECT COUNT(*) FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')) orders_pending,
       (SELECT COUNT(*) FROM orders WHERE status='Completato') orders_completed,
-      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')) revenue_day,
-      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')) revenue_week,
-      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')) revenue_month,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_day,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_week,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_month,
       (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) buyers,
       (SELECT COALESCE(SUM(balance_cents),0) FROM customers) balances_total,
       (SELECT COUNT(*) FROM products WHERE visible=1) products_active,
@@ -1950,8 +1962,8 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
       (SELECT COALESCE(SUM(delta_cents),0) FROM balance_movements WHERE type IN ('bonus','referral')) bonus_total
     """, (now - day, now - 7 * day, now - 30 * day, now, now, now + 3 * day)).fetchone()
     base = now - (now % day)
-    r7 = {int(r["d"]): int(r["s"] or 0) for r in c.execute("SELECT CAST((created_at-?)/86400 AS INTEGER) d, SUM(total_cents) s FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione') GROUP BY d", (base - 6 * day, base - 6 * day)).fetchall()}
-    top = c.execute("SELECT name, SUM(qty) q, SUM(CASE WHEN plan_label='crediti' THEN price_cents ELSE price_cents*qty END) s FROM order_items GROUP BY name ORDER BY q DESC LIMIT 5").fetchall()
+    r7 = {int(r["d"]): int(r["s"] or 0) for r in c.execute("SELECT CAST((created_at-?)/86400 AS INTEGER) d, SUM(total_cents) s FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY d", (base - 6 * day, base - 6 * day)).fetchall()}
+    top = c.execute("SELECT oi.name, COUNT(DISTINCT oi.order_id) q, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY oi.name ORDER BY q DESC, s DESC LIMIT 5").fetchall()
     top_rev = c.execute("SELECT oi.name, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY oi.name ORDER BY s DESC LIMIT 5").fetchall()
     expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at<? ORDER BY s.expires_at LIMIT 10", (now + 7 * day,)).fetchall()
     inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY cu.id HAVING last_o<? LIMIT 10", (now - 30 * day,)).fetchall()
@@ -1968,6 +1980,8 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
         "conversion_pct": (min(100.0, round(100 * customers / max(1, users), 1))),
         "buyers_pct": (min(100.0, round(100 * int(agg["buyers"] or 0) / max(1, customers), 1))),
         "top_revenue": [{"name": r["name"], "cents": int(r["s"] or 0), "orders": int(r["n"] or 0)} for r in top_rev],
+        "top_views": [{"name": r["name"], "views": int(r["views"] or 0), "orders": int(r["orders"] or 0)} for r in c.execute("SELECT p.name, p.views, (SELECT COUNT(DISTINCT oi.order_id) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=p.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) orders FROM products p WHERE COALESCE(p.views,0)>0 ORDER BY p.views DESC LIMIT 5").fetchall()],
+        "pending_old": int(c.execute("SELECT COUNT(*) n FROM orders WHERE status='In attesa' AND created_at<?", (int(time.time()) - 86400,)).fetchone()["n"] or 0),
         "revenue_7d": [{"day": time.strftime("%d/%m", time.localtime(base - (6 - i) * day)), "cents": r7.get(i, 0)} for i in range(7)],
         "balances_total": int(agg["balances_total"] or 0),
         "products_active": int(agg["products_active"] or 0),
@@ -1989,6 +2003,32 @@ def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Opti
     return {"logs": [dict(r) for r in rows]}
 
 @app.get("/api/export.json")
+@app.get("/api/admin/export/orders.csv")
+def export_orders_csv(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data)
+    if admin["role"] != "owner": raise HTTPException(403, "Solo il proprietario esporta")
+    import csv as _csv, io as _io
+    from fastapi.responses import Response as _Resp
+    c = db(); rows = c.execute("SELECT o.id, o.created_at, o.customer_name, o.status, o.total_cents, o.discount_cents, o.payment_method, o.balance_used_cents, o.coupon_code, bu.username, cu.telegram_id FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY o.id DESC").fetchall(); c.close()
+    buf = _io.StringIO(); w = _csv.writer(buf, delimiter=";")
+    w.writerow(["Ordine", "Data", "Cliente", "Username", "Telegram ID", "Stato", "Totale EUR", "Sconto EUR", "Pagamento", "Saldo usato EUR", "Coupon"])
+    for r in rows:
+        w.writerow([r["id"], time.strftime("%Y-%m-%d %H:%M", time.localtime(int(r["created_at"] or 0))), r["customer_name"], r["username"] or "", r["telegram_id"] or "", r["status"], f"{(r['total_cents'] or 0)/100:.2f}", f"{(r['discount_cents'] or 0)/100:.2f}", r["payment_method"] or "", f"{(r['balance_used_cents'] or 0)/100:.2f}", r["coupon_code"] or ""])
+    return _Resp(content=buf.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=ordini.csv"})
+
+@app.get("/api/admin/export/customers.csv")
+def export_customers_csv(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data)
+    if admin["role"] != "owner": raise HTTPException(403, "Solo il proprietario esporta")
+    import csv as _csv, io as _io
+    from fastapi.responses import Response as _Resp
+    c = db(); rows = c.execute("SELECT cu.name, bu.username, cu.telegram_id, cu.balance_cents, cu.created_at, (SELECT COUNT(*) FROM orders o WHERE o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) orders_n, (SELECT COALESCE(SUM(o.total_cents),0) FROM orders o WHERE o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) spent FROM customers cu LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY spent DESC").fetchall(); c.close()
+    buf = _io.StringIO(); w = _csv.writer(buf, delimiter=";")
+    w.writerow(["Nome", "Username", "Telegram ID", "Cliente dal", "Ordini validi", "Speso EUR", "Saldo EUR"])
+    for r in rows:
+        w.writerow([r["name"], r["username"] or "", r["telegram_id"] or "", time.strftime("%Y-%m-%d", time.localtime(int(r["created_at"] or 0))), r["orders_n"], f"{(r['spent'] or 0)/100:.2f}", f"{(r['balance_cents'] or 0)/100:.2f}"])
+    return _Resp(content=buf.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=clienti.csv"})
+
 def export_json(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db(); out = build_backup(c); c.close(); return out
