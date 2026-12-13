@@ -127,6 +127,8 @@ def init_db():
     _pcols = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
     if "plans" not in _pcols: c.execute("ALTER TABLE products ADD COLUMN plans TEXT DEFAULT '[]'")
     if "credit_tiers" not in _pcols: c.execute("ALTER TABLE products ADD COLUMN credit_tiers TEXT DEFAULT '[]'")
+    _pcols2 = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
+    if "credit_mode" not in _pcols2: c.execute("ALTER TABLE products ADD COLUMN credit_mode TEXT DEFAULT 'fasce'")
     _ccols2 = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
     if "credits" not in _ccols2: c.execute("ALTER TABLE customers ADD COLUMN credits INTEGER DEFAULT 0")
     _oicols = [r["name"] for r in c.execute("PRAGMA table_info(order_items)").fetchall()]
@@ -219,6 +221,15 @@ def init_db():
         if _fe and "add to your credit balance" in _fe["value"]:
             c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("faq_text_en", _fe["value"].replace("Purchased credits add to your credit balance, shown in your Profile.", "Credits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the more you buy, the less each one costs): after your order we send you the panel login credentials with your credits loaded, via support.")))
         c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("faq_credits_v1", "1"))
+    _jv = c.execute("SELECT value FROM settings WHERE key='joytv_v1'").fetchone()
+    if not _jv or _jv["value"] != "1":
+        c.execute("INSERT INTO settings(key,value) VALUES('joytv_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+        _ex = c.execute("SELECT id FROM products WHERE name='Crediti JOYTV'").fetchone()
+        if not _ex:
+            _tiers = [{"min": 30, "max": 75, "unit_cents": 200, "label": "Reseller"}, {"min": 76, "max": 150, "unit_cents": 100, "label": "Top Reseller"}, {"min": 151, "max": 0, "unit_cents": 150, "label": "Master"}]
+            c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      ("Crediti JOYTV", 6000, None, "Crediti per il pannello rivenditori JOYTV. Dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati. Prezzo a tranche: i primi 75 crediti a 2,00 \u20ac, dal 76\u00b0 al 150\u00b0 a 1,00 \u20ac, dal 151\u00b0 a 1,50 \u20ac.", "Pannelli", -1, "", 1, int(time.time()), 0, "[]", json.dumps(_tiers), "tranche"))
+        c.commit()
     _poff = c.execute("SELECT value FROM settings WHERE key='promo_off_v1'").fetchone()
     if not _poff:
         c.execute("UPDATE settings SET value='0' WHERE key='promo_enabled'")
@@ -717,7 +728,7 @@ class Login(BaseModel):
 class ProductIn(BaseModel):
     name: str; price_cents: int; compare_at_cents: Optional[int] = None
     description: str = ""; category: str = "Generale"; stock: int = 0
-    photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []; credit_tiers: list = []
+    photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []; credit_tiers: list = []; credit_mode: str = "fasce"
 
 def clean_tiers(tiers):
     out = []
@@ -727,7 +738,7 @@ def clean_tiers(tiers):
         except Exception:
             raise HTTPException(400, "Fascia crediti non valida")
         if mn <= 0 or unit <= 0 or (mx and mx < mn): raise HTTPException(400, "Ogni fascia deve avere quantità minima e prezzo per credito maggiori di zero")
-        out.append({"min": mn, "max": mx, "unit_cents": unit})
+        out.append({"min": mn, "max": mx, "unit_cents": unit, "label": str(t.get("label") or "").strip()[:30]})
     out = sorted(out, key=lambda x: x["min"])
     for i in range(1, len(out)):
         prev = out[i - 1]
@@ -748,6 +759,26 @@ def tier_unit(tiers, qty):
     for t in tiers:
         if qty >= int(t["min"]) and (not int(t["max"]) or qty <= int(t["max"])): return int(t["unit_cents"])
     return None
+
+def credit_total(tiers, mode, qty):
+    if not tiers or qty < int(tiers[0]["min"]): return None
+    if mode == "tranche":
+        total = 0; prev_max = 0
+        for t in tiers:
+            mx = int(t["max"]) or 10**9
+            if qty <= prev_max: break
+            total += (min(qty, mx) - prev_max) * int(t["unit_cents"])
+            prev_max = mx
+        if qty > prev_max and int(tiers[-1]["max"]): return None
+        return total
+    unit = tier_unit(tiers, qty)
+    return unit * qty if unit is not None else None
+
+def credit_level(tiers, qty):
+    for t in tiers:
+        if qty >= int(t["min"]) and (not int(t["max"]) or qty <= int(t["max"])): return str(t.get("label") or "")
+    return ""
+
 
 def clean_plans(plans):
     out = []
@@ -956,11 +987,11 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
     c = db()
     plans = clean_plans(body.plans); tiers = clean_tiers(body.credit_tiers)
     if tiers: plans = []
-    price = min(pl["price_cents"] for pl in plans) if plans else (tiers[0]["unit_cents"] * tiers[0]["min"] if tiers else body.price_cents)
+    price = min(pl["price_cents"] for pl in plans) if plans else ((credit_total(tiers, body.credit_mode, tiers[0]["min"]) or tiers[0]["unit_cents"] * tiers[0]["min"]) if tiers else body.price_cents)
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
-    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers)))
+    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce"))
     log_admin(c, admin["username"], "product_create", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     return dict(r) | {"visible": bool(r["visible"])}
@@ -985,12 +1016,12 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
     c = db()
     plans = clean_plans(body.plans); tiers = clean_tiers(body.credit_tiers)
     if tiers: plans = []
-    price = min(pl["price_cents"] for pl in plans) if plans else (tiers[0]["unit_cents"] * tiers[0]["min"] if tiers else body.price_cents)
+    price = min(pl["price_cents"] for pl in plans) if plans else ((credit_total(tiers, body.credit_mode, tiers[0]["min"]) or tiers[0]["unit_cents"] * tiers[0]["min"]) if tiers else body.price_cents)
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
     _old = c.execute("SELECT stock FROM products WHERE id=?", (pid,)).fetchone()
-    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=? WHERE id=?",
-              (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), pid))
+    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=? WHERE id=?",
+              (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", pid))
     log_admin(c, admin["username"], "product_update", body.name)
     if _old and int(_old["stock"] or 0) == 0 and stock != 0:
         try:
@@ -1184,13 +1215,15 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         tiers = parse_tiers(p)
         plans = parse_plans(p)
         if tiers:
-            unit = tier_unit(tiers, it.qty)
-            if unit is None:
+            _mode = (p["credit_mode"] or "fasce") if "credit_mode" in p.keys() else "fasce"
+            _tot = credit_total(tiers, _mode, it.qty)
+            if _tot is None:
                 _ranges = ", ".join(f"{t['min']}–{t['max']}" if t["max"] else f"{t['min']}+" for t in tiers)
                 c.close(); raise HTTPException(400, f"Quantità crediti non valida per {p['name']}: fasce disponibili {_ranges}")
-            price = promo_price(st, unit); dur = 0; bqty = promo_credit_bonus(st, it.qty)
-            iname = f"{p['name']} ({it.qty} crediti)" + (f" +{bqty} gratis 🎁" if bqty else ""); plabel = "crediti"
-            subtotal += price * it.qty
+            price = promo_price(st, _tot); dur = 0; bqty = promo_credit_bonus(st, it.qty)
+            _lvl = credit_level(tiers, it.qty)
+            iname = f"{p['name']} ({it.qty} crediti" + (f" · {_lvl}" if _lvl else "") + ")" + (f" +{bqty} gratis 🎁" if bqty else ""); plabel = "crediti"
+            subtotal += price
             items.append((p["id"], iname, price, it.qty, dur, plabel, bqty))
             continue
         if plans:
