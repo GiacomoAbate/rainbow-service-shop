@@ -6,7 +6,7 @@ Both backends expose the small sqlite3-style interface the shop uses:
 execute/fetchone/fetchall/lastrowid/commit/close and dict-style rows.
 Secrets only from env: TURSO_DATABASE_URL, TURSO_AUTH_TOKEN.
 """
-import os, sqlite3
+import os, sqlite3, threading
 
 TURSO_URL = os.environ.get("TURSO_DATABASE_URL", "")
 TURSO_TOKEN = os.environ.get("TURSO_AUTH_TOKEN", "")
@@ -66,9 +66,32 @@ class _TursoConn:
         try: self._conn.close()
         except Exception: pass
 
+_shared = {"conn": None}
+_shared_lock = threading.RLock()
+
+class _SharedTurso:
+    """One persistent Turso connection, serialized per logical use."""
+    def __init__(self):
+        _shared_lock.acquire()
+        try:
+            if _shared["conn"] is None:
+                _shared["conn"] = _TursoConn()
+            self._c = _shared["conn"]
+        except Exception:
+            _shared_lock.release(); raise
+    def execute(self, sql, params=()):
+        return self._c.execute(sql, params)
+    def executescript(self, script):
+        return self._c.executescript(script)
+    def commit(self):
+        return self._c.commit()
+    def close(self):
+        try: _shared_lock.release()
+        except RuntimeError: pass
+
 def connect(db_path):
     if TURSO_URL:
-        return _TursoConn()
+        return _SharedTurso()
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")

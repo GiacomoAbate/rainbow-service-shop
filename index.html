@@ -120,6 +120,18 @@ nav.tabs button{border-radius:13px;transition:all .15s ease}
 .card .acts .addb{flex:1.25}
 .card .acts .detb{flex:1}
 .card .acts .shb{flex:none;width:42px}
+.skel{border-radius:14px;background:linear-gradient(100deg,#17171f 40%,#20202c 50%,#17171f 60%);background-size:200% 100%;animation:shim 1.2s infinite;height:74px;margin:8px 0}
+@keyframes shim{from{background-position:180% 0}to{background-position:-20% 0}}
+nav.tabs button{border-radius:16px;padding:10px 2px 8px;background:linear-gradient(165deg,#1c1c27,#13131b);font-weight:600}
+nav.tabs button .ic{width:40px;height:40px;border-radius:12px;background:rgba(233,180,76,.1);border:1px solid rgba(233,180,76,.28);display:flex;align-items:center;justify-content:center;font-size:20px}
+nav.tabs button.on{box-shadow:0 6px 18px rgba(217,154,43,.35)}
+nav.tabs button.on .ic{background:rgba(23,18,5,.16);border-color:rgba(23,18,5,.25)}
+.adminhead button{border-radius:99px;padding:10px 16px}
+#logoutBtn{color:#ff9c9c;border-color:rgba(220,80,80,.4)}
+.bnav button{background:transparent;box-shadow:none;border-radius:0}
+.bnav button.on::after{content:'';width:5px;height:5px;border-radius:50%;background:var(--gold);margin-top:1px}
+.hbtns button{background:linear-gradient(165deg,#1e1e2a,#14141d);border-radius:14px}
+.card .acts .addb{width:100%;padding:12px 4px;font-size:14px}
 </style></head><body>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -284,7 +296,7 @@ function renderGrid(){const q=document.getElementById('search').value.toLowerCas
  <div style="display:flex;gap:6px;align-items:center;margin-top:6px"><button class="sec" onclick="setCreditQty(${p.id},creditQtyOf(products.find(x=>x.id===${p.id}))-1)">−</button><input type="number" value="${creditQtyOf(p)}" onchange="setCreditQty(${p.id},this.value)" style="width:80px;text-align:center"><button class="sec" onclick="setCreditQty(${p.id},creditQtyOf(products.find(x=>x.id===${p.id}))+1)">+</button><b>${eur(tierUnit(p,creditQtyOf(p))*creditQtyOf(p))}</b></div>`:''}
  ${po?`<div class="mut" style="margin-top:6px">${t('chooseplan')}:</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">${p.plans.map((pl,i)=>`<button class="sec" style="${i===po.idx?'border-color:var(--gold);color:var(--gold)':''}" onclick="selPlan[${p.id}]=${i};renderGrid()">${esc(planLabel(pl.label))} · ${eur(pl.price_cents)}</button>`).join('')}</div>`:''}
  <div style="margin-top:6px">${dur?`<span class="pill2">⏱ ${dur} ${t('days')}</span>`:''}${p.stock<0?`<span class="pill2 ok">${t('available')}</span>`:(p.stock===0?`<span class="pill2 no">${t('soldout')}</span>`:(p.stock<=3?`<span class="pill2">${t('last').replace('{n}',p.stock)}</span>`:`<span class="pill2 ok">${t('available')} (${p.stock})</span>`))}</div>
- <div class="acts"><button class="addb" onclick="add(${p.id})" ${p.stock===0?'disabled':''}>${p.stock===0?t('soldout'):t('add')}</button><button class="sec detb" onclick="openDetail(${p.id})">🔍 ${t('details')}</button><button class="sec shb" onclick="shareProduct(${p.id})">📤</button></div></div>`;}).join('')||`<p class="mut">${t('noproducts')}</p>`;}
+ <div class="acts"><button class="addb" onclick="add(${p.id})" ${p.stock===0?'disabled':''}>${p.stock===0?t('soldout'):t('add')}</button></div><div class="acts"><button class="sec detb" onclick="openDetail(${p.id})">🔍 ${t('details')}</button><button class="sec shb" onclick="shareProduct(${p.id})">📤</button></div></div>`;}).join('')||`<p class="mut">${t('noproducts')}</p>`;}
 document.getElementById('search').oninput=renderGrid;
 function add(id){const p=products.find(x=>x.id===id); if(p&&p.credit_tiers&&p.credit_tiers.length){cart[String(id)]=creditQtyOf(p); renderCart(); return;} const po=p?planOf(p):null; const k=po?(id+':'+po.idx):String(id); cart[k]=(cart[k]||0)+1; renderCart();}
 function cartTotal(){return Object.entries(cart).reduce((s,[id,q])=>s+priceOf(id,q)*q,0);}
@@ -364,7 +376,7 @@ document.getElementById('loginBtn').onclick=async()=>{try{const d=await api('/ap
  token=d.token; localStorage.setItem('shop_token',token); await load(); renderAdmin(); show('admin');}catch(e){toast(e.message);}};
 document.getElementById('logoutBtn').onclick=()=>{token=''; localStorage.removeItem('shop_token'); me=null; show('catalog');};
 function tab(name){['dashboard','products','orders','services','customers','coupons','bonus','team','logs','settings'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
- const tel=document.getElementById('tab-'+name); tel.classList.remove('hidden'); if(!tel.innerHTML.trim())tel.innerHTML='<p class="mut">⏳ Caricamento…</p>';
+ const tel=document.getElementById('tab-'+name); tel.classList.remove('hidden'); if(!tel.innerHTML.trim())tel.innerHTML='<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
  document.querySelectorAll('#adminTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===name));
  if(name==='dashboard')renderDashboard(); if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='services')renderServices(); if(name==='customers')renderCustomers(); if(name==='coupons')renderCoupons(); if(name==='bonus')renderBonus(); if(name==='team')renderTeam(); if(name==='logs')renderLogs(); if(name==='settings')renderSettings();}
 function renderAdmin(startTab){const owner=me.role==='owner';
@@ -372,7 +384,10 @@ function renderAdmin(startTab){const owner=me.role==='owner';
  const allTabs=[['dashboard','📊','Dashboard','stats'],['products','🛍️','Prodotti','products'],['orders','📦','Ordini','orders'],['services','📺','Servizi','services'],['customers','👥','Clienti','customers'],['coupons','🎟️','Coupon','coupons'],['bonus','🎁','Bonus','bonus'],['team','🧑‍🤝‍🧑','Aiutanti',null],['logs','📜','Log',null],['settings','⚙️','Negozio',null]];
  const tabs=owner?allTabs:allTabs.filter(t=>t[3]&&(me.permissions||[]).includes(t[3]));
  document.getElementById('adminTabs').innerHTML=tabs.map(([t,i,l])=>`<button data-t="${t}" onclick="tab('${t}')"><span class="ic">${i}</span>${l}</button>`).join('');
- tab(tabs.some(([t])=>t===startTab)?startTab:tabs[0][0]);}
+ tab(tabs.some(([t])=>t===startTab)?startTab:tabs[0][0]); setTimeout(()=>prefetchAdmin(tabs.map(x=>x[0])),400);}
+let _prefetched=false;
+async function prefetchAdmin(names){if(_prefetched)return; _prefetched=true; const fns={dashboard:renderDashboard,products:renderProducts,orders:renderOrders,services:renderServices,customers:renderCustomers,coupons:renderCoupons,bonus:renderBonus,team:renderTeam,logs:renderLogs,settings:renderSettings};
+ for(const n of names){const el=document.getElementById('tab-'+n); if(el&&el.classList.contains('hidden')&&fns[n]){try{await fns[n]();}catch(e){} await new Promise(r=>setTimeout(r,60));}}}
 async function renderProducts(){const d=await api('/api/products'); products=d.products; setTimeout(loadCategories,0);
  document.getElementById('tab-products').innerHTML=`<h2 id="pFormTitle">🛍️ Aggiungi prodotto</h2><div class="formcard">
  <label>🏷️ Nome</label><input id="pName" placeholder="Es. DAZN">
