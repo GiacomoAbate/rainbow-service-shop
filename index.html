@@ -194,8 +194,9 @@ async function assignSeller(id,v){await api('/api/orders/'+id,{method:'PATCH',bo
 async function renderCustomers(){const d=await api('/api/customers'); const owner=me.role==='owner';
  const sellers=owner?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
  const sName=id=>{const x=sellers.find(a=>a.id===id); return x?x.name:'Diretto';};
- document.getElementById('tab-customers').innerHTML='<h2>Clienti</h2><table><tr><th>Nome</th>'+(owner?'<th>Venditore</th>':'')+'</tr>'+
- d.customers.map(c=>`<tr><td>${esc(c.name)}</td>${owner?`<td>${esc(sName(c.seller_admin_id))}</td>`:''}</tr>`).join('')+'</table>';}
+ document.getElementById('tab-customers').innerHTML='<h2>Clienti</h2><table><tr><th>Nome</th>'+(owner?'<th>Venditore</th><th>Stato</th>':'')+'</tr>'+
+ d.customers.map(c=>`<tr><td>${esc(c.name)}${c.blocked?' 🚫':''}</td>${owner?`<td>${esc(sName(c.seller_admin_id))}</td><td><button class="sec" onclick="toggleBlock(${c.id})">${c.blocked?'Sblocca':'Blocca'}</button></td>`:''}</tr>`).join('')+'</table>';}
+async function toggleBlock(id){try{await api('/api/customers/'+id+'/block',{method:'PATCH',body:'{}'}); renderCustomers();}catch(e){toast(e.message);}}
 async function renderTeam(){const d=await api('/api/admins');
  document.getElementById('tab-team').innerHTML=`<h2>Aggiungi sotto-admin</h2>
  <label>Nome</label><input id="aName">

@@ -57,6 +57,9 @@ def init_db():
     cols = [r["name"] for r in c.execute("PRAGMA table_info(customers)")]
     if "balance_cents" not in cols:
         c.execute("ALTER TABLE customers ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0")
+    if "blocked" not in cols:
+        c.execute("ALTER TABLE customers ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
+    c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)")
     defaults = {"shop_name": "Rainbow Service Shop", "telegram_username": "RainbowServiceShopBot",
                 "delivery_note": "Dopo l'ordine ti scriviamo su Telegram per attivazione e credenziali."}
     for k, v in defaults.items():
@@ -358,6 +361,8 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     cust = None
     if tid: cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (tid,)).fetchone()
     if not cust and body.phone: cust = c.execute("SELECT * FROM customers WHERE phone=?", (body.phone,)).fetchone()
+    if cust and cust["blocked"]:
+        c.close(); raise HTTPException(403, "Non puoi effettuare ordini. Contatta il proprietario del negozio.")
     if cust:
         cid = cust["id"]
         if seller: c.execute("UPDATE customers SET seller_admin_id=?, name=? WHERE id=?", (seller["id"], body.customer_name, cid))
@@ -429,6 +434,16 @@ def customers(authorization: Optional[str] = Header(None), x_telegram_init_data:
         rows = c.execute("SELECT DISTINCT cu.* FROM customers cu LEFT JOIN orders o ON o.customer_id=cu.id WHERE cu.seller_admin_id=? OR o.seller_admin_id=? ORDER BY cu.id DESC",
                          (admin["id"], admin["id"])).fetchall()
     c.close(); return {"customers": [dict(r) for r in rows]}
+
+@app.patch("/api/customers/{cid}/block")
+def block_customer(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+    if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
+    new_val = 0 if r["blocked"] else 1
+    c.execute("UPDATE customers SET blocked=? WHERE id=?", (new_val, cid)); c.commit()
+    r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone(); c.close()
+    return {"customer": dict(r)}
 
 @app.patch("/api/customers/{cid}/balance")
 def customer_balance(cid: int, body: BalanceIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
