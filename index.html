@@ -249,6 +249,23 @@ header{background:#0d0d13!important}
 .searchwrap input{padding-right:44px}
 .dclose{position:sticky!important;top:0!important;float:right;margin:-8px -8px 6px 10px;z-index:3}
 .dimg{max-height:34vh;object-fit:cover}
+body.light{--bg:#faf7f0;--card:#ffffff;--card2:#f3eee1;--txt:#1d1a13;--mut:#71695a;--gold:#a87a1c;--line:#e4dbc6;--acc:#a87a1c;--border:#e4dbc6;--text:#1d1a13;--muted:#71695a}
+body.light header{background:rgba(250,247,240,.94)}
+body.light .card{background:linear-gradient(160deg,#ffffff,#fbf7ec);box-shadow:0 4px 14px rgba(120,95,40,.10)}
+body.light .bar{background:rgba(255,253,247,.97)}
+body.light .bnav{background:#fffdf7f2}
+body.light .mbox{background:linear-gradient(180deg,#ffffff,#faf5e9);border-color:#ddd2b4}
+body.light .mbox p{color:#5c5546}
+body.light .banner{background:#f3eee1}
+body.light input::placeholder,body.light textarea::placeholder{color:#a39a86}
+body.light .skel{background:linear-gradient(100deg,#f0e9d8 40%,#f8f3e4 50%,#f0e9d8 60%);background-size:200% 100%}
+body.light .modal{background:rgba(60,50,25,.45)}
+body.light .avatar-fallback{background:linear-gradient(135deg,#f6e7c3,#efe3c2)}
+body.light button.sec{background:#fffdf7}
+body.light .chip{background:#fffdf7}
+body.light .stchip.ok{color:#177a3f}
+body.light .stchip.wait{color:#9a6a10}
+body.light .stchip.bad{color:#b3261e}
 </style></head><body>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -261,7 +278,7 @@ header{background:#0d0d13!important}
 <div><div class="greet-name" id="greetName">Ciao!</div><div class="greet-sub"><span id="shopName">Rainbow Service Shop</span></div></div>
 <button class="pill" id="cartPill" onclick="show('cart')">🛒 <span id="cartPillTotal">€0,00</span></button></div>
 <div class="mut" id="shopNote" style="margin-top:8px"></div>
-<div id="searchRow"><div class="searchwrap"><span class="lens">🔍</span><input id="search" type="search" enterkeyhint="search" autocomplete="off" placeholder="Cerca un prodotto…"><button class="sclear hidden" id="searchClear" aria-label="Cancella ricerca" onclick="clearSearch()">✕</button></div><div class="hbtns"><button class="sec" id="bellBtn" onclick="openAnnouncements()" style="position:relative" aria-label="Annunci">🔔<span id="bellBadge" class="bdg" style="display:none"></span></button><button class="sec" id="langBtn" onclick="toggleLang()">🌐 EN</button><button class="sec" id="profileBtn" onclick="openProfile()">👤 Profilo</button><button class="sec" id="refBtn" onclick="openReferral()">🎁 Referral</button><button class="sec" id="adminBtn" style="display:none">Admin</button></div></div>
+<div id="searchRow"><div class="searchwrap"><span class="lens">🔍</span><input id="search" type="search" enterkeyhint="search" autocomplete="off" placeholder="Cerca un prodotto…"><button class="sclear hidden" id="searchClear" aria-label="Cancella ricerca" onclick="clearSearch()">✕</button></div><div class="hbtns"><button class="sec" id="bellBtn" onclick="openAnnouncements()" style="position:relative" aria-label="Annunci">🔔<span id="bellBadge" class="bdg" style="display:none"></span></button><button class="sec" id="langBtn" onclick="toggleLang()">🌐 EN</button><button class="sec" id="profileBtn" onclick="openProfile()">👤 Profilo</button><button class="sec" id="refBtn" onclick="openReferral()">🎁 Referral</button><button class="sec" id="adminBtn" style="display:none">Admin</button><button class="sec" id="themeBtn" onclick="toggleTheme()" aria-label="Tema chiaro/scuro">☀️</button></div></div>
 </header>
 <div id="loader" style="position:fixed;inset:0;z-index:60;background:#0b0b10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px"><div style="font-size:44px">🛍️</div><b>Rainbow Service Shop</b><span class="mut">⏳ Caricamento…</span></div>
 <main>
@@ -516,6 +533,9 @@ function openAnnouncements(){show('ann');}
 function renderAnnouncements(){const el=document.getElementById('annList'); if(!el)return;
  el.innerHTML=announcements.map(a=>`<div class="card">${a.pinned?'<span class="stchip ok" style="align-self:flex-start">📌 '+t('annpinned')+'</span> ':''}<b>${esc(annTitle(a))}</b><div class="mut">${new Date(a.created_at*1000).toLocaleDateString(LANG==='en'?'en-GB':'it-IT',{day:'2-digit',month:'long',year:'numeric'})}</div><p style="margin:6px 0 0;white-space:pre-line">${esc(annText(a))}</p></div>`).join('')||`<p class="mut">${t('annnone')}</p>`;
  if(announcements.length){try{localStorage.setItem('shop_ann_seen',Math.max(...announcements.map(a=>a.id)));}catch(e){} const b=document.getElementById('bellBadge'); if(b)b.style.display='none';}}
+function applyTheme(t,save){document.body.classList.toggle('light',t==='light'); const b=document.getElementById('themeBtn'); if(b)b.textContent=t==='light'?'🌙':'☀️'; const mc=document.querySelector('meta[name="theme-color"]'); if(mc)mc.setAttribute('content',t==='light'?'#faf7f0':'#0b0b10'); try{if(window.Telegram&&Telegram.WebApp){Telegram.WebApp.setHeaderColor(t==='light'?'#faf7f0':'#0b0b10'); Telegram.WebApp.setBackgroundColor(t==='light'?'#faf7f0':'#0b0b10');}}catch(e){} if(save){try{localStorage.setItem('shop_theme',t);}catch(e){}}}
+function toggleTheme(){applyTheme(document.body.classList.contains('light')?'dark':'light',true); haptic('light');}
+(function(){let t=''; try{t=localStorage.getItem('shop_theme')||'';}catch(e){} if(!t){try{t=(window.Telegram&&Telegram.WebApp&&Telegram.WebApp.colorScheme)||'dark';}catch(e){t='dark';}} applyTheme(t==='light'?'light':'dark',false); try{if(window.Telegram&&Telegram.WebApp&&Telegram.WebApp.onEvent)Telegram.WebApp.onEvent('themeChanged',()=>{let s2=''; try{s2=localStorage.getItem('shop_theme')||'';}catch(e){} if(!s2)applyTheme(Telegram.WebApp.colorScheme==='light'?'light':'dark',false);});}catch(e){}})();
 let giftState=null;
 function renderGifts(){const el=document.getElementById('giftsList'); if(!el)return; const list=products.filter(sellable);
  el.innerHTML=list.map(p=>{const po=planOf(p); const price=(p.credit_tiers&&p.credit_tiers.length)?(eur(p.credit_tiers[0].unit_cents)+t('percredit')):(po?(t('fromprice')+' '+eur(Math.min(...p.plans.map(pl=>pl.price_cents)))):eur(p.price_cents)); return `<div class="card" style="display:flex;flex-direction:row;align-items:center;gap:10px">${p.photo_url?`<img class="thumb" loading="lazy" alt="${esc(p.name)}" src="${esc(p.photo_url)}">`:''}<span style="flex:1;min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.name)}</b><span class="mut">${price}</span></span><button style="flex:none" onclick="openGift(${p.id})">🎁 ${t('giftbtn')}</button></div>`;}).join('')||`<p class="mut">${t('noproducts')}</p>`;}
