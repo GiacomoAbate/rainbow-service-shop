@@ -402,7 +402,7 @@ def send_welcome(chat_id, user, shop_url=None):
     caption = welcome_caption(user)
     kb = welcome_keyboard(role, admin_perms(user.get('id')), lang_of(user), shop_url)
     if PUBLIC_URL:
-        api_call("sendPhoto", {"chat_id": chat_id, "photo": PUBLIC_URL + "/welcome.jpg?v=20261213b",
+        api_call("sendPhoto", {"chat_id": chat_id, "photo": PUBLIC_URL + "/welcome.jpg?v=20261213e",
                                "caption": caption, "parse_mode": "HTML", "reply_markup": kb})
     else:
         send(chat_id, caption, kb)
