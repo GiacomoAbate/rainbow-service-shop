@@ -74,10 +74,15 @@ html{scroll-behavior:smooth}
 ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:#2c2c3d;border-radius:8px}::-webkit-scrollbar-track{background:transparent}
 body{background:radial-gradient(900px 500px at 50% -120px,rgba(233,180,76,.07),transparent 60%),var(--bg)}
 header{box-shadow:0 8px 24px rgba(0,0,0,.35)}
-header{transition:padding .18s ease}
+header{transition:padding .25s ease}
+header .greet-sub{max-height:22px;opacity:1;overflow:hidden;transition:max-height .25s ease,opacity .2s ease}
+header #shopNote{max-height:60px;opacity:1;overflow:hidden;transition:max-height .25s ease,opacity .2s ease,margin .25s ease}
+header .avatar,header .avatar-fallback{transition:width .25s ease,height .25s ease,font-size .25s ease}
+header .greet-name{transition:font-size .25s ease}
+header .hbtns button{transition:padding .25s ease,font-size .25s ease}
 header.compact{padding:8px 16px 6px}
-header.compact .greet-sub{display:none}
-header.compact #shopNote{display:none!important}
+header.compact .greet-sub{max-height:0;opacity:0}
+header.compact #shopNote{max-height:0;opacity:0;margin-top:0!important}
 header.compact .avatar,header.compact .avatar-fallback{width:34px!important;height:34px!important;font-size:15px!important}
 header.compact .greet-name{font-size:16px}
 header.compact .hbtns button{padding:7px 10px;font-size:13px}
@@ -229,7 +234,7 @@ input[readonly]{opacity:.85;border-style:dashed}
  <h2 id="faqTitle">❓ Domande frequenti</h2><div class="card" id="faqBox"></div>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px" data-i18n="backshop">Torna al negozio</button></section>
 <section id="cartView" class="hidden"><h2 class="sect" id="cartTitle">🛒 Carrello</h2><div id="cartList"></div>
- <h2 class="sect" id="orderDataTitle">🧾 Dati per l'ordine</h2>
+ <div id="checkoutForm"><h2 class="sect" id="orderDataTitle">🧾 Dati per l'ordine</h2>
  <label id="lblName">Nome</label><input id="cName">
  <label id="lblNote">Nota</label><textarea id="cNote"></textarea>
  <label id="lblCoupon">Coupon (facoltativo)</label><div class="row"><input id="cCoupon" placeholder="Codice coupon"><button class="sec" id="applyCouponBtn" onclick="applyCoupon()">Applica</button></div><div id="couponChips"></div>
@@ -237,7 +242,7 @@ input[readonly]{opacity:.85;border-style:dashed}
  <label id="lblPay">Pagamento</label><select id="cPay"><option value="manuale" id="payManualOpt">Paga tramite assistenza (ti scriviamo noi)</option><option value="saldo" id="paySaldoOpt">Usa il saldo disponibile (anche in parte)</option></select>
  <div class="mut" id="payInfo"></div>
  <button id="orderBtn" style="width:100%">Invia ordine</button>
- <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px" data-i18n="backcatalog">Torna al catalogo</button>
+ </div><button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px" data-i18n="backcatalog">Torna al catalogo</button>
 </section>
 <section id="loginView" class="hidden"><h2>🔐 Accesso Admin</h2>
  <div id="setupBox" class="hidden"><p class="mut">Primo avvio: crea l'accesso proprietario. Il codice di setup è quello impostato su Render (SETUP_CODE).</p>
@@ -328,7 +333,7 @@ document.addEventListener('DOMContentLoaded',()=>{applyLang(); document.getEleme
 function toast(t){document.getElementById('msg').innerHTML='<div class="toast">'+esc(t)+'</div>'; setTimeout(()=>document.getElementById('msg').innerHTML='',3500);}
 function show(v){document.querySelectorAll('#bottomNav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v)); window.scrollTo(0,0); const _h=document.querySelector('header'); if(_h)_h.classList.remove('compact'); const ld=document.getElementById('loader'); if(ld)ld.style.display='none'; const adm=(v==='admin'||v==='login'); ['searchRow','shopNote','cartBar','bottomNav','cartPill'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display=adm?'none':'';}); if(v!=='catalog'){['searchRow','shopNote'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display='none';});} const _cb=document.getElementById('cartBar'); if(_cb&&!adm){const _cn=Object.values(cart).reduce((a,b)=>a+b,0); _cb.style.display=_cn?'':'none'; const _cp2=document.getElementById('cartPill'); if(_cp2)_cp2.style.display=_cn?'':'none';} document.body.style.paddingBottom=adm?'24px':'';['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
  document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView',profile:'profileView',support:'supportView'}[v]).classList.remove('hidden');
- if(tg){ if(v==='cart'){tg.MainButton.setText('Invia ordine'); tg.MainButton.show(); tg.MainButton.onClick(sendOrder);} else tg.MainButton.hide();
+ if(tg){ try{tg.MainButton.hide();}catch(x){}
   if(v!=='catalog'){tg.BackButton.show(); tg.BackButton.onClick(()=>show('catalog'));} else tg.BackButton.hide(); }}
 function renderGreeting(){const u=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user)||null;
  if(u){document.getElementById('greetName').textContent=t('hello')+', '+(u.first_name||t('friend'));
@@ -375,7 +380,7 @@ function renderGrid(){const q=document.getElementById('search').value.toLowerCas
  <div class="sp"></div><div class="acts">${p.stock===0?`<button class="addb sec" onclick="notifyMe(${p.id})">${t('notifyme')}</button>`:`<button class="addb" onclick="add(${p.id})">${t('add')}</button>`}</div><div class="acts"><button class="sec detb" onclick="openDetail(${p.id})">🔍 ${t('details')}</button><button class="sec shb" onclick="shareProduct(${p.id})">📤</button></div></div>`;}).join('')||(products.filter(sellable).length?`<div class="card" style="text-align:center"><div style="font-size:40px">🔍</div><p>${t('noresults')}</p><button class="sec" onclick="document.getElementById('search').value='';category='Tutti';renderGrid();renderCatTiles()">${t('showall')}</button></div>`:`<p class="mut">${t('noproducts')}</p>`);}
 document.getElementById('search').oninput=renderGrid;
 document.addEventListener('focusin',e=>{if(/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)){document.body.classList.add('kb'); if(tg&&tg.MainButton)try{tg.MainButton.hide();}catch(x){} setTimeout(()=>{try{e.target.scrollIntoView({block:'center',behavior:'smooth'});}catch(x){}},320);}});
-document.addEventListener('focusout',e=>{if(/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)){setTimeout(()=>{if(!/INPUT|TEXTAREA|SELECT/.test((document.activeElement||{}).tagName||'')){document.body.classList.remove('kb'); const cv=document.getElementById('cartView'); if(tg&&tg.MainButton&&cv&&!cv.classList.contains('hidden'))try{tg.MainButton.show();}catch(x){}}},180);}});
+document.addEventListener('focusout',e=>{if(/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)){setTimeout(()=>{if(!/INPUT|TEXTAREA|SELECT/.test((document.activeElement||{}).tagName||'')){document.body.classList.remove('kb'); }},180);}});
 function haptic(kind){try{if(tg&&tg.HapticFeedback){if(kind==='ok')tg.HapticFeedback.notificationOccurred('success'); else tg.HapticFeedback.impactOccurred('light');}}catch(e){}}
 function add(id){haptic(); const p=products.find(x=>x.id===id); if(p&&p.credit_tiers&&p.credit_tiers.length){cart[String(id)]=creditQtyOf(p); renderCart(); return;} const po=p?planOf(p):null; const k=po?(id+':'+po.idx):String(id); cart[k]=(cart[k]||0)+1; renderCart();}
 function cartTotal(){return Object.entries(cart).reduce((s,[id,q])=>s+priceOf(id,q)*q,0);}
@@ -388,10 +393,10 @@ function renderCartTotals(){const sub=cartTotal(); const vipAmt=myProfile?Math.f
  const cpAmt=appliedCoupon?appliedCoupon.discount:0; const disc=Math.max(vipAmt,cpAmt); const tot=sub-disc;
  document.getElementById('cartTotals').innerHTML=`<div class="card"><div class="row"><span>${t('subtotal')}</span><b>${eur(sub)}</b></div>${disc?`<div class="row"><span>${t('discount')} ${vipAmt>=cpAmt?('VIP '+(myProfile?myProfile.vip_level:'')):('coupon '+appliedCoupon.code)}</span><b>-${eur(disc)}</b></div>`:''}<div class="row"><span>${t('total')}</span><b style="color:var(--gold)">${eur(tot)}</b></div></div>`;
  const bal=myProfile?myProfile.customer.balance_cents:0;
- document.getElementById('payInfo').textContent=myProfile?(t('yourbalance')+': '+eur(bal)+(bal>=tot?t('coversall'):(bal>0?t('coverspart').replace('{a}',eur(bal)).replace('{b}',eur(tot-bal)):t('earnbal')))):t('openfromtg');}
+ document.getElementById('payInfo').textContent=myProfile?(t('yourbalance')+': '+eur(bal)+(tot>0&&bal>=tot?t('coversall'):(bal>0&&tot>0?t('coverspart').replace('{a}',eur(bal)).replace('{b}',eur(tot-bal)):t('earnbal')))):t('openfromtg'); const _cf=document.getElementById('checkoutForm'); if(_cf)_cf.style.display=Object.keys(cart).length?'':'none';}
 function navGo(v){document.querySelectorAll('#bottomNav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
  if(v==='cart'){refreshProfile().then(renderCart);} if(v==='profile'){openProfile(); return;} if(v==='support'){renderSupport();} show(v);}
-window.addEventListener('scroll',()=>{const h=document.querySelector('header'); if(h)h.classList.toggle('compact',window.scrollY>40);},{passive:true});
+window.addEventListener('scroll',()=>{const h=document.querySelector('header'); if(!h)return; const y=window.scrollY; if(y>70)h.classList.add('compact'); else if(y<25)h.classList.remove('compact');},{passive:true});
 let supportUrl='https://t.me/RainbowServiceShopBot'; function openSupport(){const u=supportUrl; if(tg&&tg.openTelegramLink)tg.openTelegramLink(u); else window.open(u,'_blank');}
 async function renderSupport(){try{const s=await api('/api/settings'); if(s.support_url)supportUrl=s.support_url; const ft=(LANG==='en'&&(s.faq_text_en||'').trim())?s.faq_text_en:(s.faq_text||''); document.getElementById('faqBox').className='card faq'; document.getElementById('faqBox').innerHTML=ft.split(/\n\s*\n/).filter(x=>x.trim()).map(b=>{const ls=b.trim().split('\n'); const q=ls[0]; const a=ls.slice(1).join(' '); return '<details><summary>'+esc(q)+'</summary>'+(a?'<p>'+esc(a)+'</p>':'')+'</details>';}).join('')||esc(ft).replace(/\n/g,'<br>');}catch(e){}}
 const catIcons={'Abbonamenti':'👑','Servizi':'⚡','Bundle':'🎁','Altro':'⚙️','Streaming':'📺','Generale':'🛍️','Pannelli':'🖥️','Reseller':'🤝','Master':'👑','Crediti':'💳'};
