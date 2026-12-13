@@ -435,7 +435,15 @@ def handle_callback(cq):
     elif data == "services":
         edit_msg(chat, mid, services_text(user), with_back(welcome_keyboard(role)), has_photo)
     elif data == "referral":
-        edit_msg(chat, mid, referral_text(user), with_back(welcome_keyboard(role)), has_photo)
+        from urllib.parse import quote as _q
+        _code = ""
+        try:
+            _c = db(); _bu = _c.execute("SELECT referral_code FROM bot_users WHERE telegram_id=?", (str(user.get("id")),)).fetchone(); _c.close()
+            _code = _bu["referral_code"] if _bu else ""
+        except Exception: pass
+        _rlink = f"https://t.me/RainbowServiceShopBot?start=ref_{_code}" if _code else ""
+        _rows = ([[{"text": "📤 Condividi il mio link", "url": "https://t.me/share/url?url=" + _q(_rlink) + "&text=" + _q("Prova Rainbow Service Shop: abbonamenti streaming premium 🌈")}]] if _rlink else [])
+        edit_msg(chat, mid, referral_text(user), with_back({"inline_keyboard": _rows}), has_photo)
     elif data == "faq":
         edit_msg(chat, mid, "❓ <b>Domande frequenti</b>\n\n" + html.escape(settings().get("faq_text") or ""), with_back(welcome_keyboard(role)), has_photo)
     elif data == "support":
@@ -448,6 +456,17 @@ def run_bot():
         print("TELEGRAM_BOT_TOKEN mancante: bot non avviato"); return
     offset = 0
     print("Bot in ascolto…")
+    try:
+        api_call("setMyCommands", {"commands": [
+            {"command": "start", "description": "Avvia il bot"},
+            {"command": "negozio", "description": "Apri il negozio"},
+            {"command": "ordini", "description": "I miei ordini"},
+            {"command": "id", "description": "Il mio ID Telegram"}]})
+        api_call("setMyShortDescription", {"short_description": "Rainbow Service Shop: abbonamenti streaming premium, ordini in pochi tocchi."})
+        api_call("setMyDescription", {"description": "Benvenuto in Rainbow Service Shop 🌈\nAbbonamenti streaming premium con attivazione rapida.\n\nTocca 🛍️ APRI IL NEGOZIO per vedere il catalogo, ordina e scrivici in assistenza per l'attivazione."})
+        print("Comandi e descrizioni impostati")
+    except Exception as e:
+        print("Comandi errore:", e)
     if PUBLIC_URL and PUBLIC_URL.startswith("https://"):
         try:
             cur = api_call("getChatMenuButton", {})
@@ -507,6 +526,9 @@ def run_bot():
                 elif text.startswith("/ordini"):
                     send(chat, my_orders(user.get("id")), welcome_keyboard(admin_role(user.get("id"))))
                 elif text.startswith("/start") or text.startswith("/negozio") or text.startswith("/menu"):
+                    if PUBLIC_URL:
+                        try: api_call("setChatMenuButton", {"chat_id": chat, "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": PUBLIC_URL}}})
+                        except Exception: pass
                     send_welcome(chat, user)
                 elif msg.get("web_app_data"):
                     send(chat, "✅ Ordine ricevuto, grazie! Ti aggiorniamo qui sullo stato.", welcome_keyboard(admin_role(user.get("id"))))
