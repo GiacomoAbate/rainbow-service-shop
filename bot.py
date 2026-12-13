@@ -5,6 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+SHOP_URL = (PUBLIC_URL + "/?v=20261213d") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -323,7 +324,7 @@ def welcome_keyboard(role, perms=None, lang="it", shop_url=None):
     en = lang == "en"
     rows = []
     if PUBLIC_URL:
-        rows.append([{"text": "🛍️ OPEN THE SHOP" if en else "🛍️ APRI IL NEGOZIO", "web_app": {"url": shop_url or PUBLIC_URL}}])
+        rows.append([{"text": "🛍️ OPEN THE SHOP" if en else "🛍️ APRI IL NEGOZIO", "web_app": {"url": shop_url or SHOP_URL}}])
     rows.append([{"text": "📦 My Orders" if en else "📦 I Miei Ordini", "callback_data": "orders"},
                  {"text": "📺 My Services" if en else "📺 I Miei Servizi", "callback_data": "services"}])
     rows.append([{"text": "👤 Profile" if en else "👤 Profilo", "callback_data": "profile"},
@@ -635,8 +636,8 @@ def run_bot():
         try:
             cur = api_call("getChatMenuButton", {})
             btn = (cur.get("result") or {})
-            want = {"type": "web_app", "text": "Negozio", "web_app": {"url": PUBLIC_URL}}
-            if btn.get("type") != "web_app" or btn.get("text") != "Negozio" or (btn.get("web_app") or {}).get("url") != PUBLIC_URL:
+            want = {"type": "web_app", "text": "Negozio", "web_app": {"url": SHOP_URL}}
+            if btn.get("type") != "web_app" or btn.get("text") != "Negozio" or (btn.get("web_app") or {}).get("url") != SHOP_URL:
                 r2 = api_call("setChatMenuButton", {"menu_button": want})
                 print("Menu button impostato:", r2.get("ok"))
             else:
@@ -741,7 +742,7 @@ def run_bot():
                     send(chat, balance_text(user), welcome_keyboard(admin_role(user.get("id")), None, lang_of(user)))
                 elif text.startswith("/start") or text.startswith("/negozio") or text.startswith("/menu"):
                     if PUBLIC_URL:
-                        try: api_call("setChatMenuButton", {"chat_id": chat, "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": PUBLIC_URL}}})
+                        try: api_call("setChatMenuButton", {"chat_id": chat, "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": SHOP_URL}}})
                         except Exception: pass
                     send_welcome(chat, user)
                 elif msg.get("web_app_data"):
