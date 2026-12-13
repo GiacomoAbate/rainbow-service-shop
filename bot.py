@@ -448,6 +448,20 @@ def run_bot():
         print("TELEGRAM_BOT_TOKEN mancante: bot non avviato"); return
     offset = 0
     print("Bot in ascolto…")
+    if PUBLIC_URL and PUBLIC_URL.startswith("https://"):
+        try:
+            cur = api_call("getChatMenuButton", {})
+            btn = (cur.get("result") or {})
+            want = {"type": "web_app", "text": "Negozio", "web_app": {"url": PUBLIC_URL}}
+            if btn.get("type") != "web_app" or btn.get("text") != "Negozio" or (btn.get("web_app") or {}).get("url") != PUBLIC_URL:
+                r2 = api_call("setChatMenuButton", {"menu_button": want})
+                print("Menu button impostato:", r2.get("ok"))
+            else:
+                print("Menu button già corretto")
+            chk = api_call("getChatMenuButton", {})
+            print("Menu button attuale:", (chk.get("result") or {}).get("type"), (chk.get("result") or {}).get("text"))
+        except Exception as e:
+            print("Menu button errore:", e)
     while True:
         try:
             r = httpx.get(f"{API}/getUpdates", params={"offset": offset, "timeout": 25}, timeout=35)
