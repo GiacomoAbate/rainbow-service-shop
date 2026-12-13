@@ -86,6 +86,11 @@ def init_db():
     CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS admin_logs(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT DEFAULT '', created_at INTEGER NOT NULL);
     """)
+    vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
+    if not vmig:
+        c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
+        c.execute("INSERT INTO settings(key,value) VALUES('vip_gold_cents','15000') ON CONFLICT(key) DO UPDATE SET value='15000'")
+        c.execute("INSERT INTO settings(key,value) VALUES('vip_thresholds_v2','1')")
     mig = c.execute("SELECT value FROM settings WHERE key='v3_migrated'").fetchone()
     if not mig:
         c.execute("UPDATE products SET stock=-1 WHERE stock=0")
@@ -95,9 +100,9 @@ def init_db():
                 "maintenance": "0", "maintenance_msg": "Negozio in manutenzione, torniamo presto!",
                 "referral_enabled": "1", "referral_amount_cents": "100",
                 "bonus_daily_enabled": "0", "bonus_daily_cents": "10",
-                "vip_silver_cents": "15000", "vip_gold_cents": "30000", "vip_silver_pct": "5", "vip_gold_pct": "10", "vip_reseller_pct": "15",
+                "vip_silver_cents": "5000", "vip_gold_cents": "15000", "vip_silver_pct": "5", "vip_gold_pct": "10", "vip_reseller_pct": "15",
                 "notify_expiry": "1",
-                "faq_text": "🛒 Come acquisto?\nScegli il prodotto nel catalogo, aggiungilo al carrello e conferma l'ordine.\n\n💳 Come pago?\nPuoi pagare con il saldo interno oppure tramite assistenza: dopo l'ordine ti scriviamo su Telegram.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio: i giorni residui vengono conservati.\n\n👑 VIP\nSilver da 150€ di spesa (5% di sconto), Gold da 300€ (10%).\n\n🎁 Referral\nInvita un amico con il tuo link: 1€ per te e 1€ per lui al primo acquisto.",
+                "faq_text": "🛒 Come acquisto?\nScegli il prodotto nel catalogo, aggiungilo al carrello e conferma l'ordine.\n\n💳 Come pago?\nPuoi pagare con il saldo interno oppure tramite assistenza: dopo l'ordine ti scriviamo su Telegram.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio: i giorni residui vengono conservati.\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%).\n\n🎁 Referral\nInvita un amico con il tuo link: 1€ per te e 1€ per lui al primo acquisto.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile."}
     for k, v in defaults.items():
         c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
