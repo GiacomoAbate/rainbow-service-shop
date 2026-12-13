@@ -264,21 +264,7 @@ def mention(user):
 def welcome_keyboard(role, perms=None):
     rows = []
     if PUBLIC_URL:
-        rows.append([{"text": "💎 APRI IL CATALOGO", "web_app": {"url": PUBLIC_URL}}])
-    if role == "subadmin" and PUBLIC_URL:
-        rows.append([{"text": "⚙️ Pannello Aiutante", "web_app": {"url": PUBLIC_URL + "/?admin=1"}}])
-        extra = []
-        if perms and "broadcast" in perms: extra.append({"text": "📣 Broadcast", "callback_data": "broadcast"})
-        if perms and "stats" in perms: extra.append({"text": "📊 Statistiche", "callback_data": "stats"})
-        if extra: rows.append(extra)
-    if role == "owner" and PUBLIC_URL:
-        rows.append([{"text": "⚙️ Pannello Admin", "web_app": {"url": PUBLIC_URL + "/?admin=1"}},
-                     {"text": "👥 Gestione Utenti", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=customers"}}])
-        rows.append([{"text": "💳 Pagamenti", "callback_data": "payments"},
-                     {"text": "📊 Statistiche", "callback_data": "stats"}])
-        rows.append([{"text": "📣 Broadcast", "callback_data": "broadcast"},
-                     {"text": "👥 Utenti", "callback_data": "users"}])
-        rows.append([{"text": "📋 Esporta liste", "callback_data": "export"}])
+        rows.append([{"text": "🛍️ APRI IL NEGOZIO", "web_app": {"url": PUBLIC_URL}}])
     rows.append([{"text": "📦 I Miei Ordini", "callback_data": "orders"},
                  {"text": "📺 I Miei Servizi", "callback_data": "services"}])
     rows.append([{"text": "👤 Profilo", "callback_data": "profile"},
@@ -287,6 +273,21 @@ def welcome_keyboard(role, perms=None):
                  {"text": "❓ FAQ", "callback_data": "faq"}])
     rows.append([{"text": "🆘 Assistenza", "callback_data": "support"},
                  {"text": "🆔 Il Mio ID", "callback_data": "myid"}])
+    if role in ("owner", "subadmin"):
+        rows.append([{"text": "⚙️ Impostazioni", "callback_data": "settings"}])
+    return {"inline_keyboard": rows}
+
+def settings_keyboard(role, perms=None):
+    perms = perms or []
+    rows = [[{"text": "💳 Pagamenti", "callback_data": "payments"}]]
+    row2 = []
+    if role == "owner" or "stats" in perms: row2.append({"text": "📊 Statistiche", "callback_data": "stats"})
+    if role == "owner" or "broadcast" in perms: row2.append({"text": "📣 Broadcast", "callback_data": "broadcast"})
+    if row2: rows.append(row2)
+    if role == "owner":
+        rows.append([{"text": "👥 Utenti", "callback_data": "users"},
+                     {"text": "📋 Esporta liste", "callback_data": "export"}])
+    rows.append([{"text": "⬅️ Indietro", "callback_data": "welcome"}])
     return {"inline_keyboard": rows}
 
 def welcome_caption(user):
@@ -343,8 +344,8 @@ def payments_text(telegram_id):
             f"{note}\n\n"
 "Dopo l'ordine ti scriviamo qui su Telegram per l'attivazione e le credenziali.")
 
-def with_back(kb):
-    rows = list(kb["inline_keyboard"]) + [[{"text": "⬅️ Indietro", "callback_data": "welcome"}]]
+def with_back(kb, target="welcome"):
+    rows = list(kb["inline_keyboard"]) + [[{"text": "⬅️ Indietro", "callback_data": target}]]
     return {"inline_keyboard": rows}
 
 def edit_msg(chat_id, message_id, text, kb=None, has_photo=False):
@@ -381,9 +382,9 @@ def handle_callback(cq):
     elif data == "myid":
         edit_msg(chat, mid, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>", with_back(welcome_keyboard(role)), has_photo)
     elif data == "payments":
-        edit_msg(chat, mid, payments_text(user.get("id")), with_back(welcome_keyboard(role)), has_photo)
+        edit_msg(chat, mid, payments_text(user.get("id")), with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
     elif data == "stats" and (role == "owner" or "stats" in admin_perms(user.get("id"))):
-        edit_msg(chat, mid, stats_text(), with_back(welcome_keyboard(role)), has_photo)
+        edit_msg(chat, mid, stats_text(), with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
     elif data == "broadcast" and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
         kb = {"inline_keyboard": [
             [{"text": "👥 Tutti", "callback_data": "bcseg_all"}, {"text": "🛒 Clienti", "callback_data": "bcseg_customers"}],
@@ -405,10 +406,12 @@ def handle_callback(cq):
         PENDING_BROADCAST.pop(chat, None)
         edit_msg(chat, mid, "❌ Broadcast annullato.", welcome_keyboard(role), has_photo)
     elif data == "users" and role == "owner":
-        edit_msg(chat, mid, users_text(), with_back(welcome_keyboard(role)), has_photo)
+        edit_msg(chat, mid, users_text(), with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
     elif data == "export" and role == "owner":
-        edit_msg(chat, mid, "📋 <b>Esportazione in corso…</b>\n\nTi invio qui sotto i file con clienti e ordini.", with_back(welcome_keyboard(role)), has_photo)
+        edit_msg(chat, mid, "📋 <b>Esportazione in corso…</b>\n\nTi invio qui sotto i file con clienti e ordini.", with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
         export_csv(chat)
+    elif data == "settings" and role in ("owner", "subadmin"):
+        edit_msg(chat, mid, "⚙️ <b>Impostazioni</b>\n\nScegli cosa vuoi gestire:", settings_keyboard(role, admin_perms(user.get("id"))), has_photo)
     elif data == "welcome":
         edit_msg(chat, mid, welcome_caption(user), welcome_keyboard(role, admin_perms(user.get("id"))), has_photo)
     elif data == "profile":
