@@ -903,7 +903,7 @@ def _start_keepalive():
 def settings():
     def _load():
         c = db(); s = get_settings(c); c.close(); return s
-    return _cached("settings", 3, _load)
+    return _cached("settings", 15, _load)
 
 @app.put("/api/settings")
 def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -1014,7 +1014,7 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
     admin, _ = current_admin(authorization, x_telegram_init_data)
     if not (admin and admin["role"] == "owner"):
         hit = _resp_cache.get("products_pub")
-        if hit and time.time() - hit[0] < 3: return hit[1]
+        if hit and time.time() - hit[0] < 15: return hit[1]
     c = db()
     if admin and admin["role"] == "owner":
         rows = c.execute("SELECT * FROM products ORDER BY category,name").fetchall()
