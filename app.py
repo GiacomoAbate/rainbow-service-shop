@@ -67,6 +67,8 @@ def init_db():
         c.execute("ALTER TABLE customers ADD COLUMN vip_override TEXT")
     if "last_bonus_claim" not in cols:
         c.execute("ALTER TABLE customers ADD COLUMN last_bonus_claim INTEGER NOT NULL DEFAULT 0")
+    if "created_at" not in cols:
+        c.execute("ALTER TABLE customers ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0")
     pcols = [r["name"] for r in c.execute("PRAGMA table_info(products)")]
     if "duration_days" not in pcols:
         c.execute("ALTER TABLE products ADD COLUMN duration_days INTEGER NOT NULL DEFAULT 0")
@@ -250,7 +252,7 @@ def add_balance(c, customer_id, delta, mtype, reason="", order_id=None, actor=""
 def ensure_customer_by_tid(c, tid, name="Cliente"):
     r = c.execute("SELECT * FROM customers WHERE telegram_id=?", (str(tid),)).fetchone()
     if r: return r
-    cur = c.execute("INSERT INTO customers(name,telegram_id) VALUES(?,?)", (name, str(tid)))
+    cur = c.execute("INSERT INTO customers(name,telegram_id,created_at) VALUES(?,?,?)", (name, str(tid), int(time.time())))
     return c.execute("SELECT * FROM customers WHERE id=?", (cur.lastrowid,)).fetchone()
 
 def activate_subscriptions(c, order):
@@ -588,8 +590,8 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         cid = cust["id"]
         if seller: c.execute("UPDATE customers SET seller_admin_id=?, name=? WHERE id=?", (seller["id"], body.customer_name, cid))
     else:
-        cur = c.execute("INSERT INTO customers(name,phone,telegram_id,seller_admin_id) VALUES(?,?,?,?)",
-                        (body.customer_name, body.phone, tid, seller["id"] if seller else None))
+        cur = c.execute("INSERT INTO customers(name,phone,telegram_id,seller_admin_id,created_at) VALUES(?,?,?,?,?)",
+                        (body.customer_name, body.phone, tid, seller["id"] if seller else None, int(time.time())))
         cid = cur.lastrowid
         cust = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
     # duplicate guard
