@@ -14,24 +14,24 @@ header{background:rgba(10,10,14,.92);backdrop-filter:blur(10px);padding:14px 16p
 .pill{margin-left:auto;display:flex;align-items:center;gap:7px;border:1px solid rgba(233,180,76,.55);background:rgba(233,180,76,.08);color:var(--gold);border-radius:99px;padding:9px 15px;font-weight:700;font-size:16px;cursor:pointer;flex:none}
 .hrow{display:flex;gap:8px;align-items:center;margin-top:12px}
 .hrow input{margin:0;flex:1}
-h1{font-size:19px;margin:0}h2{font-size:16px;margin:14px 0 8px}.mut{color:var(--mut);font-size:13px}
+h1{font-size:19px;margin:0}h2{font-size:16px;margin:18px 0 8px;display:flex;align-items:center;gap:6px}.mut{color:var(--mut);font-size:13px}
 main{padding:12px 14px 90px;max-width:760px;margin:auto}
 .banner{width:100%;border-radius:16px;display:block;margin:4px 0 12px;border:1px solid var(--line)}
 input,select,textarea{width:100%;padding:11px;border:1px solid var(--line);border-radius:12px;margin:4px 0 8px;background:var(--card2);color:var(--txt);font-size:15px}
 input::placeholder,textarea::placeholder{color:#6d6d82}
-button{background:linear-gradient(135deg,#f0c35c,#d99a2b);color:#171205;border:0;border-radius:12px;padding:11px 14px;font-weight:700;cursor:pointer}
+button{background:linear-gradient(135deg,#f0c35c,#d99a2b);color:#171205;border:0;border-radius:12px;padding:12px 14px;font-weight:700;cursor:pointer;font-size:14px}button:active{transform:scale(.98)}
 button.sec{background:var(--card2);color:var(--txt);border:1px solid var(--line)}button.danger{background:#c62828;color:#fff}button:disabled{opacity:.5}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:11px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px}
+.card{background:linear-gradient(160deg,#17171f,#121218);border:1px solid var(--line);border-radius:16px;padding:12px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .card img{width:100%;height:115px;object-fit:cover;border-radius:12px;background:var(--card2)}
 .price{font-weight:800;color:var(--gold);font-size:16px}.old{text-decoration:line-through;color:var(--mut);font-weight:400;font-size:13px}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.chip{background:var(--card2);border:1px solid var(--line);border-radius:99px;padding:6px 11px;font-size:13px;cursor:pointer}.chip.on{background:var(--gold);color:#171205;border-color:var(--gold);font-weight:700}
-nav.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}nav.tabs button{background:var(--card2);color:var(--txt);border:1px solid var(--line)}nav.tabs button.on{background:var(--gold);color:#171205;border-color:var(--gold)}
+nav.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:10px 0 4px}nav.tabs button{background:var(--card2);color:var(--txt);border:1px solid var(--line);width:100%}nav.tabs button.on{background:linear-gradient(135deg,#f0c35c,#d99a2b);color:#171205;border-color:var(--gold)}
 .row{display:flex;gap:8px;align-items:center;justify-content:space-between}.hidden{display:none!important}
 .bar{position:fixed;bottom:0;left:0;right:0;background:rgba(16,16,23,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:10px 14px;display:flex;gap:8px;justify-content:space-between;align-items:center}
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;font-size:14px}
 .toast{background:var(--card2);border:1px solid var(--line);color:var(--txt);padding:10px;border-radius:12px;margin:8px 0}
-label{font-size:13px;color:var(--mut)}
+label{display:block;font-size:12px;color:var(--mut);margin:8px 0 2px;font-weight:600;letter-spacing:.02em}
 details summary{cursor:pointer;padding:6px 0}
 .bnav{position:fixed;left:0;right:0;bottom:0;z-index:40;background:#12121af2;backdrop-filter:blur(12px);border-top:1px solid var(--border);display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
 .bnav button{flex:1;background:none;border:none;color:var(--muted);font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;position:relative}
@@ -55,6 +55,17 @@ body{padding-bottom:150px}
 .statcard .ic{font-size:22px;width:38px;height:38px;border-radius:10px;background:#221c10;display:flex;align-items:center;justify-content:center;flex:none}
 .adminhead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px}
 .adminhead h2{margin:0}
+.formcard{background:linear-gradient(160deg,#17171f,#121218);border:1px solid var(--line);border-radius:16px;padding:6px 14px 14px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.fgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.fgrid>div{min-width:0}
+.chk{display:flex;align-items:center;gap:8px;background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:11px;margin:8px 0;font-size:13px;color:var(--txt)}
+.chk input{width:auto;margin:0}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
+th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.03em}
+.pill2{display:inline-block;background:rgba(233,180,76,.12);border:1px solid rgba(233,180,76,.4);color:var(--gold);border-radius:99px;padding:2px 9px;font-size:12px;font-weight:600;margin:2px 4px 2px 0}
+.pill2.ok{background:rgba(76,201,120,.12);border-color:rgba(76,201,120,.4);color:#7ddfa5}
+.pill2.no{background:rgba(220,80,80,.12);border-color:rgba(220,80,80,.4);color:#ff9c9c}
+.full{width:100%}
 </style></head><body>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -87,7 +98,7 @@ body{padding-bottom:150px}
  <div class="card" style="text-align:center;padding:22px"><div style="font-size:40px">🎧</div>
  <b>Hai bisogno di aiuto?</b><p class="mut">Contattaci e il nostro team ti risponderà il prima possibile.</p>
  <button onclick="openSupport()" style="width:100%">Apri supporto 🚀</button></div>
- <h2>Domande frequenti</h2><div class="card" id="faqBox"></div>
+ <h2>❓ Domande frequenti</h2><div class="card" id="faqBox"></div>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al negozio</button></section>
 <section id="cartView" class="hidden"><h2 class="sect">🛒 Carrello</h2><div id="cartList"></div>
  <h2 class="sect">🧾 Dati per l'ordine</h2>
@@ -101,14 +112,14 @@ body{padding-bottom:150px}
  <button id="orderBtn" style="width:100%">Invia ordine</button>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al catalogo</button>
 </section>
-<section id="loginView" class="hidden"><h2>Accesso Admin</h2>
+<section id="loginView" class="hidden"><h2>🔐 Accesso Admin</h2>
  <div id="setupBox" class="hidden"><p class="mut">Primo avvio: crea l'accesso proprietario. Il codice di setup è quello impostato su Render (SETUP_CODE).</p>
  <p class="mut" id="tgInfo"></p>
  <label>Codice di setup</label><input id="sCode"><label>Nome</label><input id="sName" value="Giacomo">
  <div id="sCredBox" class="hidden"><label>Nome utente</label><input id="sUser"><label>PIN di riserva (min. 6 cifre)</label><input id="sPin" type="password"></div>
  <button id="setupBtn" style="width:100%">Collega il mio ID e crea l'accesso</button></div>
  <div id="loginBox"><p class="mut">Se il proprietario ti ha registrato con il tuo ID Telegram, apri il negozio dal bot @RainbowServiceShopBot e sei già dentro. Altrimenti accedi con le credenziali che ti ha dato il proprietario:</p>
- <h2>Accesso con credenziali</h2>
+ <h2>🔑 Accesso con credenziali</h2>
  <label>Nome utente</label><input id="lUser"><label>PIN</label><input id="lPin" type="password">
  <button id="loginBtn" style="width:100%">Accedi</button>
  <div id="bindBox" class="hidden"><h2>Solo proprietario: collega il tuo ID Telegram</h2>
@@ -119,7 +130,7 @@ body{padding-bottom:150px}
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al negozio</button>
 </section>
 <section id="adminView" class="hidden">
- <div class="row"><h2 id="adminTitle">Admin</h2><span><button class="sec" onclick="show('catalog')">👁 Visione cliente</button> <button class="sec" id="logoutBtn">Esci</button></span></div>
+ <div class="adminhead"><h2 id="adminTitle">👑 Admin</h2><span><button class="sec" onclick="show('catalog')">👁 Cliente</button> <button class="sec" id="logoutBtn">Esci</button></span></div>
  <nav class="tabs" id="adminTabs"></nav>
  <div id="tab-dashboard" class="hidden"></div><div id="tab-products" class="hidden"></div><div id="tab-orders" class="hidden"></div>
  <div id="tab-services" class="hidden"></div><div id="tab-customers" class="hidden"></div><div id="tab-coupons" class="hidden"></div>
@@ -177,8 +188,8 @@ function renderGrid(){const q=document.getElementById('search').value.toLowerCas
  document.getElementById('grid').innerHTML=list.map(p=>`<div class="card">${p.photo_url?`<img src="${esc(p.photo_url)}">`:''}
  <div><b>${esc(p.name)}</b></div><div class="mut">${esc(p.category)}</div>
  <div class="price">${eur(p.price_cents)} ${p.compare_at_cents?`<span class="old">${eur(p.compare_at_cents)}</span>`:''}</div>
- <div class="mut">${esc(p.description||'')}</div><div class="mut">${p.duration_days?('⏱ Durata: '+p.duration_days+' giorni · '):''}${p.stock<0?'✅ Disponibile':(p.stock===0?'❌ Esaurito':(p.stock<=3?('⚠️ Ultimi '+p.stock+' posti'):('✅ Disponibile ('+p.stock+')')))}</div>
- <button onclick="add(${p.id})" style="width:100%;margin-top:6px" ${p.stock===0?'disabled':''}>${p.stock===0?'Esaurito':'Aggiungi'}</button></div>`).join('')||'<p class="mut">Nessun prodotto. Il proprietario può aggiungerli da Admin.</p>';}
+ <div class="mut">${esc(p.description||'')}</div><div>${p.duration_days?`<span class="pill2">⏱ ${p.duration_days} giorni</span>`:''}${p.stock<0?'<span class="pill2 ok">✅ Disponibile</span>':(p.stock===0?'<span class="pill2 no">❌ Esaurito</span>':(p.stock<=3?`<span class="pill2">⚠️ Ultimi ${p.stock} posti</span>`:`<span class="pill2 ok">✅ Disponibile (${p.stock})</span>`))}</div>
+ <button onclick="add(${p.id})" style="width:100%;margin-top:8px" ${p.stock===0?'disabled':''}>${p.stock===0?'❌ Esaurito':'🛒 Aggiungi'}</button></div>`).join('')||'<p class="mut">Nessun prodotto. Il proprietario può aggiungerli da Admin.</p>';}
 document.getElementById('search').oninput=renderGrid;
 function add(id){cart[id]=(cart[id]||0)+1; renderCart();}
 function cartTotal(){return Object.entries(cart).reduce((s,[id,q])=>{const p=products.find(x=>x.id==id); return s+(p?p.price_cents*q:0);},0);}
@@ -243,17 +254,17 @@ function renderAdmin(startTab){const owner=me.role==='owner';
  document.getElementById('adminTabs').innerHTML=tabs.map(([t,i,l])=>`<button data-t="${t}" onclick="tab('${t}')"><span class="ic">${i}</span>${l}</button>`).join('');
  tab(tabs.some(([t])=>t===startTab)?startTab:tabs[0][0]);}
 async function renderProducts(){const d=await api('/api/products'); products=d.products; setTimeout(loadCategories,0);
- document.getElementById('tab-products').innerHTML=`<h2>Aggiungi prodotto</h2>
- <label>Nome</label><input id="pName"><label>Prezzo €</label><input id="pPrice" type="number" step="0.01">
- <label>Prezzo barrato € (facoltativo)</label><input id="pOld" type="number" step="0.01">
- <label>Descrizione</label><textarea id="pDesc"></textarea><label>Categoria</label><input id="pCat" value="Generale" list="catList"><datalist id="catList"></datalist>
- <label>Durata abbonamento (giorni, 0 = acquisto singolo)</label><input id="pDur" type="number" value="30">
- <label><input type="checkbox" id="pUnlimited" checked style="width:auto"> Disponibilità illimitata</label>
- <label>Magazzino (se limitata)</label><input id="pStock" type="number" value="10"><label>Foto (URL)</label><input id="pPhoto">
- <label><input type="checkbox" id="pVis" checked style="width:auto"> Visibile</label><br>
- <button onclick="saveProduct()">Salva prodotto</button>
- <h2>Categorie</h2><div class="row"><input id="newCat" placeholder="Nuova categoria"><button class="sec" onclick="addCategory()">Aggiungi</button></div><div id="catAdmin"></div>
- <h2>Prodotti</h2>`+
+ document.getElementById('tab-products').innerHTML=`<h2>🛍️ Aggiungi prodotto</h2><div class="formcard">
+ <label>🏷️ Nome</label><input id="pName" placeholder="Es. DAZN 1 mese">
+ <div class="fgrid"><div><label>💶 Prezzo €</label><input id="pPrice" type="number" step="0.01"></div><div><label>🏷️ Prezzo barrato €</label><input id="pOld" type="number" step="0.01" placeholder="Facoltativo"></div></div>
+ <label>📝 Descrizione</label><textarea id="pDesc" placeholder="Cosa include il servizio…"></textarea>
+ <div class="fgrid"><div><label>🗂️ Categoria</label><input id="pCat" value="Generale" list="catList"><datalist id="catList"></datalist></div><div><label>🖼️ Foto (URL)</label><input id="pPhoto" placeholder="https://…"></div></div>
+ <div class="fgrid"><div><label>⏱️ Durata (giorni)</label><input id="pDur" type="number" value="30"></div><div><label>📦 Magazzino</label><input id="pStock" type="number" value="10"></div></div>
+ <label class="chk"><input type="checkbox" id="pUnlimited" checked> Disponibilità illimitata</label>
+ <label class="chk"><input type="checkbox" id="pVis" checked> Visibile in catalogo</label>
+ <button class="full" onclick="saveProduct()">💾 Salva prodotto</button></div>
+ <h2>🗂️ Categorie</h2><div class="row"><input id="newCat" placeholder="Nuova categoria"><button class="sec" onclick="addCategory()">Aggiungi</button></div><div id="catAdmin"></div>
+ <h2>📋 Prodotti</h2>`+
  d.products.map(p=>`<div class="card row"><span><b>${esc(p.name)}</b> · ${eur(p.price_cents)} · ${esc(p.category)} · ${p.duration_days?('durata '+p.duration_days+'gg · '):''}${p.stock<0?'illimitato':('stock '+p.stock)} ${p.visible?'':'· nascosto'}</span>
  <span><button class="sec" onclick="toggleP(${p.id})">${p.visible?'Nascondi':'Mostra'}</button> <button class="danger" onclick="delP(${p.id})">Elimina</button></span></div>`).join('');}
 async function saveProduct(){try{await api('/api/products',{method:'POST',body:JSON.stringify({name:document.getElementById('pName').value,
@@ -282,7 +293,7 @@ async function assignSeller(id,v){await api('/api/orders/'+id,{method:'PATCH',bo
 async function renderCustomers(){const d=await api('/api/customers'); const owner=me.role==='owner';
  const sellers=owner?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
  const sName=id=>{const x=sellers.find(a=>a.id===id); return x?x.name:'Diretto';};
- document.getElementById('tab-customers').innerHTML='<h2>Clienti</h2><table><tr><th>Nome</th>'+(owner?'<th>Venditore</th><th>Stato</th>':'')+'</tr>'+
+ document.getElementById('tab-customers').innerHTML='<h2>👥 Clienti</h2><table><tr><th>Nome</th>'+(owner?'<th>Venditore</th><th>Stato</th>':'')+'</tr>'+
  d.customers.map(c=>`<tr><td><b>${esc(c.name)}</b>${c.blocked?' 🚫':''}<br><span class="mut">👑 ${esc(c.vip_level||'Bronze')} · speso ${eur(c.spent_cents||0)} · ${c.orders_count||0} ordini</span></td>${owner?`<td>${esc(sName(c.seller_admin_id))}</td><td>Saldo <b>${eur(c.balance_cents||0)}</b><br><button class="sec" onclick="adjustBalance(${c.id})">Saldo ±</button> <button class="sec" onclick="setVip(${c.id})">VIP</button> <button class="sec" onclick="toggleBlock(${c.id})">${c.blocked?'Sblocca':'Blocca'}</button></td>`:''}</tr>`).join('')+'</table>';}
 async function adjustBalance(id){const v=prompt('Importo in € da aggiungere (negativo per sottrarre), es. 10 oppure -5'); if(v===null)return; const cents=Math.round(parseFloat(v.replace(',','.'))*100); if(!cents)return toast('Importo non valido');
  const reason=prompt('Motivazione (facoltativa)','')||''; try{await api('/api/customers/'+id+'/balance-adjust',{method:'PATCH',body:JSON.stringify({delta_cents:cents,reason})}); toast('Saldo aggiornato'); renderCustomers();}catch(e){toast(e.message);}}
@@ -290,12 +301,12 @@ async function setVip(id){const v=prompt('Livello VIP: Bronze, Silver, Gold, Res
  try{await api('/api/customers/'+id+'/vip',{method:'PATCH',body:JSON.stringify({level:v.trim()})}); toast('VIP aggiornato'); renderCustomers();}catch(e){toast(e.message);}}
 async function toggleBlock(id){try{await api('/api/customers/'+id+'/block',{method:'PATCH',body:'{}'}); renderCustomers();}catch(e){toast(e.message);}}
 async function renderTeam(){const d=await api('/api/admins');
- document.getElementById('tab-team').innerHTML=`<h2>Aggiungi sotto-admin</h2>
- <label>Nome</label><input id="aName">
+ document.getElementById('tab-team').innerHTML=`<h2>🧑‍🤝‍🧑 Aggiungi sotto-admin</h2><div class="formcard">
+ <label>👤 Nome</label><input id="aName">
  <label>Tipo di accesso</label><select id="aMode" onchange="adminMode()"><option value="id">Con ID Telegram (entra da Telegram senza PIN)</option><option value="cred">Con credenziali (nome utente e PIN)</option></select>
  <div id="aIdBox"><label>ID Telegram</label><input id="aTg" inputmode="numeric"><p class="mut">Il sotto-admin può scoprire il suo ID scrivendo /id al bot @RainbowServiceShopBot. Riceverà gli avvisi ordine su Telegram.</p></div>
  <div id="aCredBox" class="hidden"><label>Nome utente</label><input id="aUser"><label>PIN (min. 4)</label><input id="aPin"><label>ID Telegram per avvisi (facoltativo)</label><input id="aTg2" inputmode="numeric"></div>
- <button onclick="addAdmin()">Aggiungi</button><h2>Team</h2>`+
+ <button class="full" onclick="addAdmin()">➕ Aggiungi sotto-admin</button></div><h2>👥 Team</h2>`+
  d.admins.map(a=>`<div class="card row"><span><b>${esc(a.name)}</b> (${esc(a.username)}) · ${a.role==='owner'?'Proprietario':'Sotto-admin · codice: '+esc(a.seller_code||'')} · ${a.telegram_id?'ID Telegram: '+esc(a.telegram_id):'Credenziali'} ${a.active?'':'· disattivo'}</span>
  ${a.role!=='owner'?`<span><button class="sec" onclick="resetPin(${a.id})">PIN riserva</button> <button class="sec" onclick="toggleAdmin(${a.id},${a.active?0:1})">${a.active?'Disattiva':'Attiva'}</button> <button class="danger" onclick="delAdmin(${a.id})">Elimina</button></span>`:''}</div>`).join('');}
 function adminMode(){const id=document.getElementById('aMode').value==='id'; document.getElementById('aIdBox').classList.toggle('hidden',!id); document.getElementById('aCredBox').classList.toggle('hidden',id);}
@@ -311,23 +322,23 @@ async function renderSettings(){const s=await api('/api/settings');
  <label>Nome negozio</label><input id="stName" value="${esc(s.shop_name||'Rainbow Service Shop')}">
  <label>Username Telegram</label><input id="stUser" value="${esc(s.telegram_username||'RainbowServiceShopBot')}">
  <label>Nota consegna/pagamento</label><textarea id="stNote">${esc(s.delivery_note||'')}</textarea>
- <h2>Manutenzione</h2><label><input type="checkbox" id="stMaint" ${s.maintenance==='1'?'checked':''} style="width:auto"> Modalità manutenzione attiva</label>
+ <h2>🛠 Manutenzione</h2><label><input type="checkbox" id="stMaint" ${s.maintenance==='1'?'checked':''} style="width:auto"> Modalità manutenzione attiva</label>
  <label>Messaggio manutenzione</label><input id="stMaintMsg" value="${esc(s.maintenance_msg||'')}">
- <h2>VIP</h2><label>Soglia Silver €</label><input id="stVipS" type="number" step="0.01" value="${(s.vip_silver_cents||15000)/100}">
+ <h2>👑 VIP</h2><label>Soglia Silver €</label><input id="stVipS" type="number" step="0.01" value="${(s.vip_silver_cents||15000)/100}">
  <label>Sconto Silver %</label><input id="stVipSP" type="number" value="${s.vip_silver_pct||5}">
  <label>Soglia Gold €</label><input id="stVipG" type="number" step="0.01" value="${(s.vip_gold_cents||30000)/100}">
  <label>Sconto Gold %</label><input id="stVipGP" type="number" value="${s.vip_gold_pct||10}">
  <label>Sconto Reseller %</label><input id="stVipRP" type="number" value="${s.vip_reseller_pct||15}">
- <h2>Referral e bonus</h2><label><input type="checkbox" id="stRefOn" ${s.referral_enabled!=='0'?'checked':''} style="width:auto"> Referral attivo</label>
+ <h2>🎁 Referral e bonus</h2><label><input type="checkbox" id="stRefOn" ${s.referral_enabled!=='0'?'checked':''} style="width:auto"> Referral attivo</label>
  <label>Bonus referral € (a testa)</label><input id="stRefAmt" type="number" step="0.01" value="${(s.referral_amount_cents||100)/100}">
  <label><input type="checkbox" id="stBonusOn" ${s.bonus_daily_enabled==='1'?'checked':''} style="width:auto"> Bonus giornaliero attivo</label>
  <label>Bonus giornaliero €</label><input id="stBonusAmt" type="number" step="0.01" value="${(s.bonus_daily_cents||10)/100}">
  <label><input type="checkbox" id="stNotifyExp" ${s.notify_expiry!=='0'?'checked':''} style="width:auto"> Promemoria scadenze attivi</label>
- <h2>Testi bot</h2><label>FAQ</label><textarea id="stFaq" rows="6">${esc(s.faq_text||'')}</textarea>
+ <h2>💬 Testi bot</h2><label>FAQ</label><textarea id="stFaq" rows="6">${esc(s.faq_text||'')}</textarea>
  <label>Testo assistenza</label><textarea id="stSupport">${esc(s.support_text||'')}</textarea>
  <label>Testo pagamenti e ricarica saldo (PayPal, bonifico, Amazon, crypto)</label><textarea id="stPayment" rows="5">${esc(s.payment_text||'')}</textarea>
  <button onclick="saveSettings()">Salva</button>
- <h2>Accesso di riserva</h2>
+ <h2>🔐 Accesso di riserva</h2>
  <p class="mut">Nome utente: <b>${esc(me.username)}</b> · PIN di riserva: ${me.has_pin?'impostato':'non impostato'}. Serve solo per entrare in Admin dal browser senza Telegram.</p>
  <label>Nuovo PIN (min. 6 cifre)</label><input id="myPin" type="password">
  <button onclick="setMyPin()">Imposta PIN di riserva</button> <button class="sec" onclick="removeMyPin()">Rimuovi PIN</button>
@@ -368,15 +379,12 @@ async function renderServices(){const d=await api('/api/subscriptions'); const n
 async function saveCred(id){try{await api('/api/subscriptions/'+id+'/credentials',{method:'PATCH',body:JSON.stringify({credentials:document.getElementById('cred'+id).value})}); toast('Credenziali salvate e cliente avvisato');}catch(e){toast(e.message);}}
 async function extendSub(id){const v=prompt('Giorni da aggiungere','30'); if(!v)return; try{await api('/api/subscriptions/'+id+'/extend',{method:'PATCH',body:JSON.stringify({days:+v})}); toast('Servizio prolungato'); renderServices();}catch(e){toast(e.message);}}
 async function renderCoupons(){const d=await api('/api/coupons');
- document.getElementById('tab-coupons').innerHTML=`<h2>Crea coupon</h2>
- <label>Codice</label><input id="cpCode" placeholder="ES. BENVENUTO10">
- <label>Tipo</label><select id="cpKind"><option value="percent">Percentuale %</option><option value="fixed">Importo fisso €</option></select>
- <label>Valore</label><input id="cpValue" type="number" step="0.01" value="10">
- <label>Scadenza (facoltativa)</label><input id="cpExp" type="date">
- <label>Utilizzi massimi totali (0 = illimitati)</label><input id="cpMax" type="number" value="0">
- <label>Utilizzi per cliente</label><input id="cpPer" type="number" value="1">
- <label>Ordine minimo €</label><input id="cpMin" type="number" step="0.01" value="0">
- <button onclick="saveCoupon()">Crea coupon</button><h2>Coupon</h2>`+
+ document.getElementById('tab-coupons').innerHTML=`<h2>🎟️ Crea coupon</h2><div class="formcard">
+ <label>🔤 Codice</label><input id="cpCode" placeholder="ES. BENVENUTO10">
+ <div class="fgrid"><div><label>🏷️ Tipo</label><select id="cpKind"><option value="percent">Percentuale %</option><option value="fixed">Importo fisso €</option></select></div><div><label>💶 Valore</label><input id="cpValue" type="number" step="0.01" value="10"></div></div>
+ <div class="fgrid"><div><label>📅 Scadenza</label><input id="cpExp" type="date"></div><div><label>🛒 Ordine minimo €</label><input id="cpMin" type="number" step="0.01" value="0"></div></div>
+ <div class="fgrid"><div><label>🔢 Utilizzi totali (0 = ∞)</label><input id="cpMax" type="number" value="0"></div><div><label>👤 Utilizzi per cliente</label><input id="cpPer" type="number" value="1"></div></div>
+ <button class="full" onclick="saveCoupon()">🎟️ Crea coupon</button></div><h2>🎟️ Coupon attivi</h2>`+
  (d.coupons.map(c=>`<div class="card row"><span><b>${esc(c.code)}</b> · ${c.kind==='percent'?c.value+'%':eur(c.value)} · usati ${c.uses}${c.max_uses?'/'+c.max_uses:''} ${c.active?'':'· disattivo'}</span>
  <span><button class="sec" onclick="toggleCoupon(${c.id})">${c.active?'Disattiva':'Attiva'}</button> <button class="danger" onclick="delCoupon(${c.id})">Elimina</button></span></div>`).join('')||'<p class="mut">Nessun coupon</p>');}
 async function saveCoupon(){try{const exp=document.getElementById('cpExp').value;
@@ -387,11 +395,10 @@ async function saveCoupon(){try{const exp=document.getElementById('cpExp').value
 async function toggleCoupon(id){const d=await api('/api/coupons'); const c=d.coupons.find(x=>x.id===id); if(!c)return;
  await api('/api/coupons/'+id,{method:'PATCH',body:JSON.stringify({...c,active:!c.active})}); renderCoupons();}
 async function delCoupon(id){await api('/api/coupons/'+id,{method:'DELETE'}); renderCoupons();}
-async function renderBonus(){document.getElementById('tab-bonus').innerHTML=`<h2>Distribuisci bonus</h2>
- <label>Importo €</label><input id="bnAmt" type="number" step="0.01" value="1">
- <label>Destinatari</label><select id="bnTarget"><option value="all">Tutti i clienti</option><option value="silver">Silver e superiori</option><option value="gold">Gold e superiori</option><option value="reseller">Solo Reseller</option></select>
- <label>Motivazione</label><input id="bnReason" value="Bonus promozionale">
- <button onclick="distributeBonus()">Distribuisci bonus</button>
+async function renderBonus(){document.getElementById('tab-bonus').innerHTML=`<h2>🎁 Distribuisci bonus</h2><div class="formcard">
+ <div class="fgrid"><div><label>💶 Importo €</label><input id="bnAmt" type="number" step="0.01" value="1"></div><div><label>👥 Destinatari</label><select id="bnTarget"><option value="all">Tutti i clienti</option><option value="silver">Silver e superiori</option><option value="gold">Gold e superiori</option><option value="reseller">Solo Reseller</option></select></div></div>
+ <label>📝 Motivazione</label><input id="bnReason" value="Bonus promozionale">
+ <button class="full" onclick="distributeBonus()">🎁 Distribuisci bonus</button></div>
  <p class="mut">Il bonus giornaliero e il referral si configurano in Negozio → Impostazioni.</p>`;}
 async function distributeBonus(){const amt=Math.round(parseFloat(document.getElementById('bnAmt').value||'0')*100); if(!amt)return toast('Importo non valido');
  if(!confirm('Distribuire '+eur(amt)+' ai destinatari scelti?'))return;
@@ -413,13 +420,13 @@ async function openProfile(){show('profile'); const box=document.getElementById(
  <div class="mut">Prossimo livello: ${nextLvl}</div>
  ${d.bonus_daily_enabled?`<button onclick="claimBonus()" style="width:100%;margin-top:8px">🎁 Ritira bonus giornaliero (${eur(d.bonus_daily_cents)})</button>`:''}</div>
  ${(d.suggestions&&d.suggestions.length)?'<h2>💡 Consigliati per te</h2>'+d.suggestions.map(sg=>`<div class="card row"><span>${esc(sg.text)}</span>${sg.type==='renew'&&sg.product_id?`<button class="sec" onclick="renewSub(${sg.product_id})">Rinnova</button>`:''}</div>`).join(''):''}
- ${(d.recommended&&d.recommended.length)?'<h2>Potrebbe interessarti</h2>'+d.recommended.map(r=>`<div class="card row"><span><b>${esc(r.name)}</b><br><span class="mut">${eur(r.price_cents)}${r.duration_days?(' · '+r.duration_days+' giorni'):''}</span></span><button class="sec" onclick="add(${r.id});show('cart');renderCart()">Aggiungi</button></div>`).join(''):''}
- <h2>I miei servizi</h2>${d.subscriptions.map(s=>`<div class="card"><b>${esc(s.product_name)}</b><br><span class="mut">Scadenza: ${new Date(s.expires_at*1000).toLocaleDateString('it-IT')} · ${s.days_left} giorni · ${s.status==='active'&&s.expires_at>now?'✅ attivo':'⏰ scaduto'}</span>
+ ${(d.recommended&&d.recommended.length)?'<h2>✨ Potrebbe interessarti</h2>'+d.recommended.map(r=>`<div class="card row"><span><b>${esc(r.name)}</b><br><span class="mut">${eur(r.price_cents)}${r.duration_days?(' · '+r.duration_days+' giorni'):''}</span></span><button class="sec" onclick="add(${r.id});show('cart');renderCart()">Aggiungi</button></div>`).join(''):''}
+ <h2>📺 I miei servizi</h2>${d.subscriptions.map(s=>`<div class="card"><b>${esc(s.product_name)}</b><br><span class="mut">Scadenza: ${new Date(s.expires_at*1000).toLocaleDateString('it-IT')} · ${s.days_left} giorni · ${s.status==='active'&&s.expires_at>now?'✅ attivo':'⏰ scaduto'}</span>
  ${s.credentials?`<div>🔑 <code>${esc(s.credentials)}</code> <button class="sec" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.previousElementSibling.textContent);toast('Credenziali copiate')">Copia</button></div>`:'<div class="mut">🔑 Credenziali in arrivo dall\'assistenza</div>'}
  <button class="sec" onclick="renewSub(${s.product_id})" style="margin-top:6px">🔁 Rinnova</button></div>`).join('')||'<p class="mut">Nessun servizio</p>'}
- <h2>Referral</h2><div class="card">Invita un amico: 1€ per te e 1€ per lui al primo acquisto.<br><code>https://t.me/RainbowServiceShopBot?start=ref_${esc(d.referral_code||'')}</code><br><span class="mut">Invitati: ${d.referrals_total} · Validi: ${d.referrals_valid}</span></div>
- <h2>Movimenti saldo</h2>${d.movements.map(m=>`<div class="card row"><span>${esc(m.reason||m.type)}</span><b>${m.delta_cents>=0?'+':'-'}${eur(Math.abs(m.delta_cents))}</b></div>`).join('')||'<p class="mut">Nessun movimento</p>'}
- <h2>I miei ordini</h2>${d.orders.map(o=>`<div class="card row"><span>#${o.id} · ${esc(o.status)}</span><b>${eur(o.total_cents)}</b></div>`).join('')||'<p class="mut">Nessun ordine</p>'}`;
+ <h2>🎁 Referral</h2><div class="card">Invita un amico: 1€ per te e 1€ per lui al primo acquisto.<br><code>https://t.me/RainbowServiceShopBot?start=ref_${esc(d.referral_code||'')}</code><br><span class="mut">Invitati: ${d.referrals_total} · Validi: ${d.referrals_valid}</span></div>
+ <h2>💰 Movimenti saldo</h2>${d.movements.map(m=>`<div class="card row"><span>${esc(m.reason||m.type)}</span><b>${m.delta_cents>=0?'+':'-'}${eur(Math.abs(m.delta_cents))}</b></div>`).join('')||'<p class="mut">Nessun movimento</p>'}
+ <h2>📦 I miei ordini</h2>${d.orders.map(o=>`<div class="card row"><span>#${o.id} · ${esc(o.status)}</span><b>${eur(o.total_cents)}</b></div>`).join('')||'<p class="mut">Nessun ordine</p>'}`;
  }catch(e){box.innerHTML='<p class="mut">'+esc(e.message)+'</p>';}}
 async function claimBonus(){try{const d=await api('/api/profile/bonus',{method:'POST',body:'{}'}); toast('Bonus ricevuto: +'+eur(d.amount_cents)); openProfile();}catch(e){toast(e.message);}}
 function renewSub(pid){if(pid){cart[pid]=(cart[pid]||0)+1; renderCart(); show('cart'); toast('Servizio aggiunto al carrello per il rinnovo');}}
