@@ -44,10 +44,12 @@ class _TursoConn:
     def execute(self, sql, params=()):
         try:
             cur = self._conn.execute(sql, tuple(params))
-        except Exception as e:
+        except BaseException as e:
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                raise
             if "constraint" in str(e).lower():
                 raise sqlite3.IntegrityError(str(e))
-            raise
+            raise RuntimeError(f"db driver error: {e}") from e
         rows = []
         if cur.description:
             cols = [d[0] for d in cur.description]
@@ -120,7 +122,9 @@ class _SharedTurso:
             return self._run_timed(lambda: self._c.execute(sql, params))
         except sqlite3.IntegrityError:
             raise
-        except Exception:
+        except BaseException as _e:
+            if isinstance(_e, (KeyboardInterrupt, SystemExit)):
+                raise
             # Dead/stuck connection (error or hang): discard it, rebuild, retry once.
             try: self._c.close()
             except Exception: pass
