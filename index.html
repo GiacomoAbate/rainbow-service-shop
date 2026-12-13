@@ -132,7 +132,7 @@ nav.tabs button{border-radius:13px;transition:all .15s ease}
 .card .acts button{min-width:0;padding:11px 4px;font-size:13px;white-space:nowrap}
 .card .acts .addb{flex:1.25}
 .card .acts .detb{flex:1}
-.card .acts .shb{flex:none;width:42px}
+.card .acts .shb{flex:1;width:auto}
 .skel{border-radius:14px;background:linear-gradient(100deg,#17171f 40%,#20202c 50%,#17171f 60%);background-size:200% 100%;animation:shim 1.2s infinite;height:74px;margin:8px 0}
 @keyframes shim{from{background-position:180% 0}to{background-position:-20% 0}}
 nav.tabs button{border-radius:16px;padding:10px 2px 8px;background:linear-gradient(165deg,#1c1c27,#13131b);font-weight:600}
@@ -162,7 +162,7 @@ nav.tabs button.on .ic{background:rgba(23,18,5,.16);border-color:rgba(23,18,5,.2
 .vipb{display:inline-block;border-radius:99px;padding:1px 9px;font-size:11px;font-weight:800}
 .vip-Bronze{background:#2a2118;color:#d8a97a}.vip-Silver{background:#26262e;color:#d7d7e2}.vip-Gold{background:rgba(233,180,76,.18);color:#f0c35c}.vip-Reseller{background:rgba(160,120,255,.18);color:#c4a8ff}
 .ticket{border:1.5px dashed rgba(233,180,76,.55)!important;background:linear-gradient(160deg,#1d190f,#14141c)!important}
-.citem{display:flex;gap:10px;align-items:center}
+.citem{display:flex;flex-direction:row;gap:10px;align-items:center;text-align:left}.citem>div{text-align:left}.citem .stepper{flex:none}
 .citem img,.citem .phm{width:52px;height:52px;border-radius:12px;object-fit:cover;flex:none}
 .citem .phm{background:linear-gradient(160deg,#221c10,#14141c);display:flex;align-items:center;justify-content:center;font-size:24px;border:1px solid rgba(233,180,76,.22)}
 .stepper{display:flex;align-items:center;gap:8px}
@@ -345,7 +345,7 @@ function askConfirm(text, okLabel){return new Promise(res=>{_cmResolve=res; docu
 function cmClose(v){const m=document.getElementById('confirmModal'); m.classList.add('hidden'); m.style.display='none'; if(_cmResolve){_cmResolve(v); _cmResolve=null;}}
 document.addEventListener('DOMContentLoaded',()=>{applyLang(); document.getElementById('cmYes').onclick=()=>cmClose(true); document.getElementById('cmNo').onclick=()=>cmClose(false); document.getElementById('confirmModal').addEventListener('click',e=>{if(e.target.id==='confirmModal')cmClose(false);});});
 function toast(t){document.getElementById('msg').innerHTML='<div class="toast">'+esc(t)+'</div>'; setTimeout(()=>document.getElementById('msg').innerHTML='',3500);}
-function show(v){document.querySelectorAll('#bottomNav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v)); window.scrollTo(0,0); const _h=document.querySelector('header'); if(_h)_h.classList.remove('compact'); const ld=document.getElementById('loader'); if(ld)ld.style.display='none'; const adm=(v==='admin'||v==='login'); ['searchRow','shopNote','cartBar','bottomNav','cartPill'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display=adm?'none':'';}); const _sr=document.getElementById('searchRow'); if(_sr){_sr.style.display=''; _sr.classList.toggle('hhide',v!=='catalog');} if(v!=='catalog'){const el=document.getElementById('shopNote'); if(el)el.style.display='none';} if(v==='cart'){const _cb3=document.getElementById('cartBar'); if(_cb3)_cb3.style.display='none';} const _cb=document.getElementById('cartBar'); if(_cb&&!adm){const _cn=Object.values(cart).reduce((a,b)=>a+b,0); _cb.style.display=_cn?'':'none'; const _cp2=document.getElementById('cartPill'); if(_cp2)_cp2.style.display=_cn?'':'none';} document.body.style.paddingBottom=adm?'24px':'';['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
+function show(v){document.querySelectorAll('#bottomNav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v)); window.scrollTo(0,0); const _h=document.querySelector('header'); if(_h)_h.classList.remove('compact'); const ld=document.getElementById('loader'); if(ld)ld.style.display='none'; const adm=(v==='admin'||v==='login'); ['searchRow','shopNote','cartBar','bottomNav','cartPill'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display=adm?'none':'';}); const _sr=document.getElementById('searchRow'); if(_sr){_sr.style.display=''; _sr.classList.toggle('hhide',v!=='catalog');} if(v!=='catalog'){const el=document.getElementById('shopNote'); if(el)el.style.display='none';} if(v==='cart'){const _cb3=document.getElementById('cartBar'); if(_cb3)_cb3.style.display='none';} const _cb=document.getElementById('cartBar'); if(_cb&&!adm){const _cn=Object.values(cart).reduce((a,b)=>a+b,0); _cb.style.display=(_cn&&v!=='cart')?'':'none'; const _cp2=document.getElementById('cartPill'); if(_cp2)_cp2.style.display=_cn?'':'none';} document.body.style.paddingBottom=adm?'24px':'';['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
  document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView',profile:'profileView',support:'supportView'}[v]).classList.remove('hidden');
  if(tg){ try{tg.MainButton.hide();}catch(x){}
   if(v!=='catalog'){tg.BackButton.show(); tg.BackButton.onClick(()=>show('catalog'));} else tg.BackButton.hide(); }}
