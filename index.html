@@ -47,6 +47,14 @@ body{padding-bottom:150px}
 .cattile .ic{font-size:20px;margin-right:8px}
 .cattile.on{border-color:var(--gold)}
 .bar{bottom:64px}
+.tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:10px 0 4px}
+.tabs button{display:flex;flex-direction:column;align-items:center;gap:3px;padding:10px 2px;font-size:11px;border-radius:12px}
+.tabs button .ic{font-size:19px;line-height:1}
+.sect{font-size:15px;margin:16px 0 8px;display:flex;align-items:center;gap:6px}
+.statcard{display:flex;align-items:center;gap:10px}
+.statcard .ic{font-size:22px;width:38px;height:38px;border-radius:10px;background:#221c10;display:flex;align-items:center;justify-content:center;flex:none}
+.adminhead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px}
+.adminhead h2{margin:0}
 </style></head><body>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -59,7 +67,7 @@ body{padding-bottom:150px}
 <div><div class="greet-name" id="greetName">Ciao!</div><div class="greet-sub"><span id="shopName">Rainbow Service Shop</span></div></div>
 <button class="pill" id="cartPill" onclick="show('cart')">🛒 <span id="cartPillTotal">€0,00</span></button></div>
 <div class="mut" id="shopNote" style="margin-top:8px"></div>
-<div class="hrow"><input id="search" placeholder="Cerca un prodotto…"><button class="sec" onclick="openProfile()">👤 Profilo</button><button class="sec" id="adminBtn">Admin</button></div>
+<div class="hrow" id="searchRow"><input id="search" placeholder="Cerca un prodotto…"><button class="sec" onclick="openProfile()">👤 Profilo</button><button class="sec" id="adminBtn">Admin</button></div>
 </header>
 <main>
 <div id="msg"></div>
@@ -72,16 +80,16 @@ body{padding-bottom:150px}
  <div class="grid" id="grid"></div>
  <div id="detail"></div>
 </section>
-<section id="profileView" class="hidden"><h2>Il mio profilo</h2><div id="profileBox"></div>
+<section id="profileView" class="hidden"><h2 class="sect">👤 Il mio profilo</h2><div id="profileBox"></div>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al negozio</button></section>
-<section id="supportView" class="hidden"><h2>Assistenza</h2>
+<section id="supportView" class="hidden"><h2 class="sect">🎧 Assistenza</h2>
  <div class="card" style="text-align:center;padding:22px"><div style="font-size:40px">🎧</div>
  <b>Hai bisogno di aiuto?</b><p class="mut">Contattaci e il nostro team ti risponderà il prima possibile.</p>
  <button onclick="openSupport()" style="width:100%">Apri supporto 🚀</button></div>
  <h2>Domande frequenti</h2><div class="card" id="faqBox"></div>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al negozio</button></section>
-<section id="cartView" class="hidden"><h2>Carrello</h2><div id="cartList"></div>
- <h2>Dati per l'ordine</h2>
+<section id="cartView" class="hidden"><h2 class="sect">🛒 Carrello</h2><div id="cartList"></div>
+ <h2 class="sect">🧾 Dati per l'ordine</h2>
  <label>Nome</label><input id="cName">
  <label>Venditore (facoltativo)</label><select id="cSeller"><option value="">Nessuno / diretto</option></select>
  <label>Nota</label><textarea id="cNote"></textarea>
@@ -117,7 +125,7 @@ body{padding-bottom:150px}
  <div id="tab-bonus" class="hidden"></div><div id="tab-team" class="hidden"></div><div id="tab-logs" class="hidden"></div><div id="tab-settings" class="hidden"></div>
 </section>
 </main>
-<div class="bar"><span id="cartInfo">Carrello vuoto</span><button id="cartBtn">Carrello</button></div>
+<div class="bar" id="cartBar"><span id="cartInfo">Carrello vuoto</span><button id="cartBtn">Carrello</button></div>
 <nav class="bnav" id="bottomNav">
  <button data-v="catalog" class="on" onclick="navGo('catalog')"><span class="ic">🏠</span>Home</button>
  <button data-v="cart" onclick="navGo('cart')"><span class="ic">🛒</span>Carrello<span class="bdg hidden" id="cartBadge">0</span></button>
@@ -134,7 +142,7 @@ const esc = s => String(s??'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','
 function headers(){const h={'Content-Type':'application/json'}; if(token)h['Authorization']='Bearer '+token; if(tg&&tg.initData)h['X-Telegram-Init-Data']=tg.initData; return h;}
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}}); const d=await r.json().catch(()=>({})); if(!r.ok)throw new Error(d.detail||('Errore '+r.status)); return d;}
 function toast(t){document.getElementById('msg').innerHTML='<div class="toast">'+esc(t)+'</div>'; setTimeout(()=>document.getElementById('msg').innerHTML='',3500);}
-function show(v){['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
+function show(v){const adm=(v==='admin'||v==='login'); ['searchRow','shopNote','cartBar','bottomNav','cartPill'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display=adm?'none':'';}); document.body.style.paddingBottom=adm?'24px':'';['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
  document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView',profile:'profileView',support:'supportView'}[v]).classList.remove('hidden');
  if(tg){ if(v==='cart'){tg.MainButton.setText('Invia ordine'); tg.MainButton.show(); tg.MainButton.onClick(sendOrder);} else tg.MainButton.hide();
   if(v!=='catalog'){tg.BackButton.show(); tg.BackButton.onClick(()=>show('catalog'));} else tg.BackButton.hide(); }}
@@ -228,9 +236,9 @@ function tab(name){['dashboard','products','orders','services','customers','coup
  document.querySelectorAll('#adminTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===name));
  if(name==='dashboard')renderDashboard(); if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='services')renderServices(); if(name==='customers')renderCustomers(); if(name==='coupons')renderCoupons(); if(name==='bonus')renderBonus(); if(name==='team')renderTeam(); if(name==='logs')renderLogs(); if(name==='settings')renderSettings();}
 function renderAdmin(startTab){const owner=me.role==='owner';
- document.getElementById('adminTitle').textContent=owner?'Admin proprietario':'I miei clienti';
- const tabs=owner?[['dashboard','Dashboard'],['products','Prodotti'],['orders','Ordini'],['services','Servizi'],['customers','Clienti'],['coupons','Coupon'],['bonus','Bonus'],['team','Team'],['logs','Log'],['settings','Negozio']]:[['orders','I miei ordini'],['services','I miei servizi'],['customers','I miei clienti']];
- document.getElementById('adminTabs').innerHTML=tabs.map(([t,l])=>`<button data-t="${t}" onclick="tab('${t}')">${l}</button>`).join('');
+ document.getElementById('adminTitle').textContent=owner?'👑 Admin proprietario':'🧑‍💼 I miei clienti';
+ const tabs=owner?[['dashboard','📊','Dashboard'],['products','🛍️','Prodotti'],['orders','📦','Ordini'],['services','📺','Servizi'],['customers','👥','Clienti'],['coupons','🎟️','Coupon'],['bonus','🎁','Bonus'],['team','🧑‍🤝‍🧑','Team'],['logs','📜','Log'],['settings','⚙️','Negozio']]:[['orders','📦','Ordini'],['services','📺','Servizi'],['customers','👥','Clienti']];
+ document.getElementById('adminTabs').innerHTML=tabs.map(([t,i,l])=>`<button data-t="${t}" onclick="tab('${t}')"><span class="ic">${i}</span>${l}</button>`).join('');
  tab(tabs.some(([t])=>t===startTab)?startTab:tabs[0][0]);}
 async function renderProducts(){const d=await api('/api/products'); products=d.products; setTimeout(loadCategories,0);
  document.getElementById('tab-products').innerHTML=`<h2>Aggiungi prodotto</h2>
@@ -262,7 +270,7 @@ let orderFilter='all';
 async function renderOrders(){const d=await api('/api/orders'); const sellers=me.role==='owner'?(await api('/api/admins')).admins.filter(a=>a.role==='subadmin'):[];
  const sName=id=>{const x=sellers.find(a=>a.id===id); return x?x.name:null;};
  const shown=me.role==='owner'&&orderFilter!=='all'?d.orders.filter(o=>orderFilter==='direct'?!o.seller_admin_id:o.seller_admin_id===+orderFilter):d.orders;
- document.getElementById('tab-orders').innerHTML='<h2>Ordini</h2>'+(me.role==='owner'?`<label>Mostra ordini di</label><select onchange="orderFilter=this.value;renderOrders()"><option value="all" ${orderFilter==='all'?'selected':''}>Tutti (anche sotto-admin)</option><option value="direct" ${orderFilter==='direct'?'selected':''}>Diretti</option>${sellers.map(x=>`<option value="${x.id}" ${orderFilter==x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`:'')+(shown.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${eur(o.total_cents)} · ${esc(o.status)}${me.role==='owner'?` · <span style="color:var(--gold)">${o.seller_admin_id?('Venditore: '+esc(sName(o.seller_admin_id)||'')):'Diretto'}</span>`:''}
+ document.getElementById('tab-orders').innerHTML='<h2 class="sect">📦 Ordini</h2>'+(me.role==='owner'?`<label>Mostra ordini di</label><select onchange="orderFilter=this.value;renderOrders()"><option value="all" ${orderFilter==='all'?'selected':''}>Tutti (anche sotto-admin)</option><option value="direct" ${orderFilter==='direct'?'selected':''}>Diretti</option>${sellers.map(x=>`<option value="${x.id}" ${orderFilter==x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`:'')+(shown.map(o=>`<div class="card"><b>#${o.id}</b> ${esc(o.customer_name)} · ${eur(o.total_cents)} · ${esc(o.status)}${me.role==='owner'?` · <span style="color:var(--gold)">${o.seller_admin_id?('Venditore: '+esc(sName(o.seller_admin_id)||'')):'Diretto'}</span>`:''}
  <div class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}${o.discount_cents?` · sconto -${eur(o.discount_cents)}`:''} · ${o.payment_method==='saldo'?'pagato con saldo':'pagamento manuale'}</div>${o.note?`<div class="mut">📝 ${esc(o.note)}</div>`:''}
  <select onchange="setStatus(${o.id},this.value)">${['In attesa','Da verificare','Confermato','In lavorazione','Completato','Rifiutato','Annullato','Rimborsato'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
  ${me.role==='owner'?`<label>Assegna venditore</label><select onchange="assignSeller(${o.id},this.value)"><option value="0">Nessuno</option>${sellers.map(s=>`<option value="${s.id}" ${s.id===o.seller_admin_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select>`:''}
@@ -297,7 +305,7 @@ async function resetPin(id){const pin=prompt('Nuovo PIN di riserva (min. 6 cifre
 async function toggleAdmin(id,on){await api('/api/admins/'+id,{method:'PATCH',body:JSON.stringify({active:!!on})}); renderTeam();}
 async function delAdmin(id){await api('/api/admins/'+id,{method:'DELETE'}); renderTeam();}
 async function renderSettings(){const s=await api('/api/settings');
- document.getElementById('tab-settings').innerHTML=`<h2>Impostazioni negozio</h2>
+ document.getElementById('tab-settings').innerHTML=`<h2 class="sect">⚙️ Impostazioni negozio</h2>
  <label>Nome negozio</label><input id="stName" value="${esc(s.shop_name||'Rainbow Service Shop')}">
  <label>Username Telegram</label><input id="stUser" value="${esc(s.telegram_username||'RainbowServiceShopBot')}">
  <label>Nota consegna/pagamento</label><textarea id="stNote">${esc(s.delivery_note||'')}</textarea>
@@ -333,28 +341,25 @@ async function saveSettings(){await api('/api/settings',{method:'PUT',body:JSON.
  notify_expiry:document.getElementById('stNotifyExp').checked?'1':'0',faq_text:document.getElementById('stFaq').value,support_text:document.getElementById('stSupport').value,payment_text:document.getElementById('stPayment').value})}); toast('Salvato'); load();}
 
 async function renderDashboard(){const d=await api('/api/dashboard');
- const card=(t,v)=>`<div class="card"><div class="mut">${t}</div><b style="font-size:19px;color:var(--gold)">${v}</b></div>`;
- document.getElementById('tab-dashboard').innerHTML='<h2>Dashboard</h2><div class="grid">'+
- card('Utenti bot',d.users)+card('Clienti',d.customers)+card('Ordini in attesa',d.orders_pending)+card('Ordini completati',d.orders_completed)+
- card('Incassi oggi',eur(d.revenue_day))+card('Incassi 7 giorni',eur(d.revenue_week))+card('Incassi 30 giorni',eur(d.revenue_month))+
- card('Saldi clienti',eur(d.balances_total))+card('Servizi attivi',d.subs_active)+card('In scadenza (3gg)',d.subs_expiring)+
- card('Prodotti attivi',d.products_active)+card('Referral validi',d.referrals_valid)+card('Bonus distribuiti',eur(d.bonus_total))+'</div>'+
- '<h2>Prodotti più venduti</h2>'+(d.top_products.map(p=>`<div class="card row"><span>${esc(p.name)}</span><b>${p.q} venduti · ${eur(p.s)}</b></div>`).join('')||'<p class="mut">Nessuna vendita</p>')+
- '<h2>Suggerimenti</h2>'+(d.expiring.length?d.expiring.map(x=>`<div class="card">⏳ <b>${esc(x.cname)}</b> — ${esc(x.product_name)} scade il ${new Date(x.expires_at*1000).toLocaleDateString('it-IT')}</div>`).join(''):'')+
- (d.inactive.length?`<div class="card">😴 Clienti inattivi da ricontattare: ${d.inactive.map(x=>esc(x.name)).join(', ')}</div>`:'')+
- '<h2>Backup</h2><div id="backupBox"><button onclick="exportBackup()">Scarica backup JSON</button></div>'; loadBackups();}
-async function loadBackups(){try{const d=await api('/api/backups'); const el=document.getElementById('backupBox'); if(!el)return;
- const last=d.backups[0];
- el.innerHTML='<p class="mut">Backup automatico giornaliero attivo (ultimi 14 conservati nel database; ogni settimana il file ti arriva anche qui su Telegram dal bot).'+(last?' Ultimo: <b>'+new Date(last.created_at*1000).toLocaleString('it-IT')+'</b> ('+Math.max(1,Math.round(last.size_bytes/1024))+' KB).':' Nessun backup ancora.')+' Il file contiene dati sensibili: conservalo in privato. Per un ripristino, chiedi a Muse: lo facciamo insieme in sicurezza.</p>'
- +'<button onclick="exportBackup()">Scarica backup JSON</button> <button class="sec" onclick="createBackupNow()">Crea backup ora</button>'
- +(d.backups.length?'<div style="margin-top:8px">'+d.backups.map(b=>'<div class="card row"><span>'+new Date(b.created_at*1000).toLocaleString('it-IT')+' · '+Math.max(1,Math.round(b.size_bytes/1024))+' KB</span><button class="sec" onclick="downloadBackup('+b.id+')">Scarica</button></div>').join('')+'</div>':'');}catch(e){}}
-async function createBackupNow(){try{await api('/api/backups',{method:'POST'}); toast('Backup creato'); loadBackups();}catch(e){toast(e.message);}}
+ const card=(i,t,v)=>`<div class="card statcard"><span class="ic">${i}</span><span><span class="mut">${t}</span><br><b style="font-size:18px;color:var(--gold)">${v}</b></span></div>`;
+ document.getElementById('tab-dashboard').innerHTML='<h2 class="sect">📊 Panoramica</h2><div class="grid">'+
+ card('🤖','Utenti bot',d.users)+card('👥','Clienti',d.customers)+card('🆕','Ordini in attesa',d.orders_pending)+card('✅','Ordini completati',d.orders_completed)+'</div>'+
+ '<h2 class="sect">💶 Incassi</h2><div class="grid">'+card('📅','Oggi',eur(d.revenue_day))+card('🗓️','7 giorni',eur(d.revenue_week))+card('📆','30 giorni',eur(d.revenue_month))+card('👑','Saldi clienti',eur(d.balances_total))+'</div>'+
+ '<h2 class="sect">📺 Servizi e premi</h2><div class="grid">'+card('✅','Servizi attivi',d.subs_active)+card('⏳','In scadenza (3gg)',d.subs_expiring)+card('🎁','Referral validi',d.referrals_valid)+card('🏆','Bonus distribuiti',eur(d.bonus_total))+'</div>'+
+ '<h2 class="sect">🏆 Prodotti più venduti</h2>'+(d.top_products.map(p=>`<div class="card row"><span>🛍️ ${esc(p.name)}</span><b>${p.q} venduti · ${eur(p.s)}</b></div>`).join('')||'<p class="mut">Nessuna vendita</p>')+
+ '<h2 class="sect">💡 Suggerimenti</h2>'+(d.expiring.length?d.expiring.map(x=>`<div class="card">⏳ <b>${esc(x.cname)}</b> — ${esc(x.product_name)} scade il ${new Date(x.expires_at*1000).toLocaleDateString('it-IT')}</div>`).join(''):'')+
+ (d.inactive.length?`<div class="card">😴 Clienti inattivi da ricontattare: ${d.inactive.map(x=>esc(x.name)).join(', ')}</div>`:'<p class="mut">Nessun suggerimento al momento.</p>')+
+ '<h2 class="sect">💾 Backup</h2><div class="card"><p class="mut" style="margin-top:0">Backup automatico giornaliero attivo (ultimi 14 conservati nel database). Una copia ti arriva anche su Telegram ogni settimana: tienila privata, contiene le credenziali dei clienti.</p><button onclick="createBackup()">Crea backup ora</button> <button class="sec" onclick="exportBackup()">Scarica backup JSON</button><div id="backupList" style="margin-top:8px"></div></div>';
+ loadBackups();}
+async function loadBackups(){try{const d=await api('/api/backups'); const el=document.getElementById('backupList'); if(!el)return;
+ el.innerHTML=(d.backups||[]).map(b=>`<div class="row" style="padding:4px 0"><span class="mut">${new Date(b.created_at*1000).toLocaleString('it-IT')} · ${Math.round(b.size_bytes/1024)} KB</span><button class="sec" onclick="downloadBackup(${b.id})">Scarica</button></div>`).join('')||'<p class="mut">Nessun backup ancora.</p>';}catch(e){}}
+async function createBackup(){try{await api('/api/backups',{method:'POST',body:'{}'}); toast('Backup creato'); loadBackups();}catch(e){toast(e.message);}}
 async function downloadBackup(id){try{const d=await api('/api/backups/'+id); const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
- const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='backup-negozio-'+id+'.json'; a.click(); toast('Backup scaricato');}catch(e){toast(e.message);}}
+ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='backup-negozio-'+id+'.json'; a.click();}catch(e){toast(e.message);}}
 async function exportBackup(){try{const d=await api('/api/export.json'); const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='backup-negozio.json'; a.click(); toast('Backup scaricato');}catch(e){toast(e.message);}}
 async function renderServices(){const d=await api('/api/subscriptions'); const now=Math.floor(Date.now()/1000);
- document.getElementById('tab-services').innerHTML='<h2>Servizi e abbonamenti</h2>'+(d.subscriptions.map(s=>`<div class="card"><b>${esc(s.product_name)}</b> · ${esc(s.customer_name)}<br>
+ document.getElementById('tab-services').innerHTML='<h2 class="sect">📺 Servizi e abbonamenti</h2>'+(d.subscriptions.map(s=>`<div class="card"><b>${esc(s.product_name)}</b> · ${esc(s.customer_name)}<br>
  <span class="mut">Scadenza: ${new Date(s.expires_at*1000).toLocaleDateString('it-IT')} · ${s.status==='active'&&s.expires_at>now?('✅ attivo, '+Math.max(0,Math.floor((s.expires_at-now)/86400))+' giorni'):'⏰ scaduto'}</span>
  <label>Credenziali cliente</label><textarea id="cred${s.id}" placeholder="Inserisci le credenziali da consegnare">${esc(s.credentials||'')}</textarea>
  <button class="sec" onclick="saveCred(${s.id})">Salva e invia credenziali</button> <button class="sec" onclick="extendSub(${s.id})">Prolunga</button></div>`).join('')||'<p class="mut">Nessun servizio</p>');}
@@ -391,7 +396,7 @@ async function distributeBonus(){const amt=Math.round(parseFloat(document.getEle
  try{const d=await api('/api/bonus/distribute',{method:'POST',body:JSON.stringify({amount_cents:amt,target:document.getElementById('bnTarget').value,reason:document.getElementById('bnReason').value})});
  toast('Bonus inviato a '+d.recipients+' clienti');}catch(e){toast(e.message);}}
 async function renderLogs(){const d=await api('/api/logs');
- document.getElementById('tab-logs').innerHTML='<h2>Log attività</h2>'+(d.logs.map(l=>`<div class="card"><b>${esc(l.action)}</b> · ${esc(l.actor)}<br><span class="mut">${esc(l.detail||'')} · ${new Date(l.created_at*1000).toLocaleString('it-IT')}</span></div>`).join('')||'<p class="mut">Nessun log</p>');}
+ document.getElementById('tab-logs').innerHTML='<h2 class="sect">📜 Log attività</h2>'+(d.logs.map(l=>`<div class="card"><b>${esc(l.action)}</b> · ${esc(l.actor)}<br><span class="mut">${esc(l.detail||'')} · ${new Date(l.created_at*1000).toLocaleString('it-IT')}</span></div>`).join('')||'<p class="mut">Nessun log</p>');}
 async function openProfile(){show('profile'); const box=document.getElementById('profileBox'); box.innerHTML='<p class="mut">Caricamento…</p>';
  try{const d=await refreshProfile(); if(!d)throw new Error('Apri il negozio da Telegram per vedere il profilo');
  const now=Math.floor(Date.now()/1000);
