@@ -266,7 +266,29 @@ body.light .chip{background:#fffdf7}
 body.light .stchip.ok{color:#177a3f}
 body.light .stchip.wait{color:#9a6a10}
 body.light .stchip.bad{color:#b3261e}
-</style></head><body>
+body.light{background:#faf7f0!important}
+html:has(body.light){background:#faf7f0}
+body.light header{background:rgba(250,247,240,.95)!important}
+body.light .bar{background:#fffdf7!important;color:var(--txt)}
+body.light .bnav{background:#fffdf7!important}
+body.light .cattile{background:#fffdf7}
+body.light .searchwrap input{background:#fffdf7;color:var(--txt)}
+body.light .faq p{color:#5c5546}
+body.light .modal{background:rgba(60,50,25,.45)!important}
+body.light .shb,body.light .dclose{background:rgba(255,253,247,.94)!important;color:#a87a1c!important}
+body.light .ticket{background:linear-gradient(160deg,#fdf6e0,#fffdf7)!important}
+body.light .statcard .ic{background:#f3e8c8}
+body.light .pbar{background:#e9e0c8}
+body.light .vip-Bronze{background:#f3e2cf;color:#8a5a2b}
+body.light .vip-Silver{background:#eceaf2;color:#55556e}
+body.light .vip-Gold{background:rgba(168,122,28,.16);color:#8a6414}
+body.light .vip-Reseller{background:rgba(120,80,200,.14);color:#6a45b8}
+body.light .stchip.ok{background:rgba(23,122,63,.12)}
+body.light .stchip.wait{background:rgba(154,106,16,.12)}
+body.light .stchip.bad{background:rgba(179,38,30,.10)}
+body.light #loader{background:#faf7f0!important}
+body.light ::-webkit-scrollbar-thumb{background:#d8cdb0}
+</style></head><body><script>try{var _t=localStorage.getItem('shop_theme'); if(!_t&&window.Telegram&&Telegram.WebApp)_t=Telegram.WebApp.colorScheme; if(_t==='light')document.body.classList.add('light');}catch(e){}</script>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
  <h1 id="splashTitle" style="font-size:30px;margin:14px 0 6px">Benvenuto!</h1>
@@ -276,11 +298,11 @@ body.light .stchip.bad{color:#b3261e}
 <header>
 <div class="greet"><img class="avatar hidden" id="uAvatar" alt=""><div class="avatar-fallback" id="uAvatarFb">R</div>
 <div><div class="greet-name" id="greetName">Ciao!</div><div class="greet-sub"><span id="shopName">Rainbow Service Shop</span></div></div>
-<button class="pill" id="cartPill" onclick="show('cart')">🛒 <span id="cartPillTotal">€0,00</span></button></div>
+<span style="margin-left:auto;display:flex;gap:8px;align-items:center;flex:none"><button class="pill" id="cartPill" onclick="show('cart')" style="margin-left:0">🛒 <span id="cartPillTotal">€0,00</span></button><button class="sec" id="themeBtn" onclick="toggleTheme()" aria-label="Tema chiaro/scuro" style="border-radius:99px;padding:9px 13px;font-size:16px;line-height:1">☀️</button></span></div>
 <div class="mut" id="shopNote" style="margin-top:8px"></div>
-<div id="searchRow"><div class="searchwrap"><span class="lens">🔍</span><input id="search" type="search" enterkeyhint="search" autocomplete="off" placeholder="Cerca un prodotto…"><button class="sclear hidden" id="searchClear" aria-label="Cancella ricerca" onclick="clearSearch()">✕</button></div><div class="hbtns"><button class="sec" id="bellBtn" onclick="openAnnouncements()" style="position:relative" aria-label="Annunci">🔔<span id="bellBadge" class="bdg" style="display:none"></span></button><button class="sec" id="langBtn" onclick="toggleLang()">🌐 EN</button><button class="sec" id="profileBtn" onclick="openProfile()">👤 Profilo</button><button class="sec" id="refBtn" onclick="openReferral()">🎁 Referral</button><button class="sec" id="adminBtn" style="display:none">Admin</button><button class="sec" id="themeBtn" onclick="toggleTheme()" aria-label="Tema chiaro/scuro">☀️</button></div></div>
+<div id="searchRow"><div class="searchwrap"><span class="lens">🔍</span><input id="search" type="search" enterkeyhint="search" autocomplete="off" placeholder="Cerca un prodotto…"><button class="sclear hidden" id="searchClear" aria-label="Cancella ricerca" onclick="clearSearch()">✕</button></div><div class="hbtns"><button class="sec" id="bellBtn" onclick="openAnnouncements()" style="position:relative" aria-label="Annunci">🔔<span id="bellBadge" class="bdg" style="display:none"></span></button><button class="sec" id="langBtn" onclick="toggleLang()">🌐 EN</button><button class="sec" id="profileBtn" onclick="openProfile()">👤 Profilo</button><button class="sec" id="refBtn" onclick="openReferral()">🎁 Referral</button><button class="sec" id="adminBtn" style="display:none">Admin</button></div></div>
 </header>
-<div id="loader" style="position:fixed;inset:0;z-index:60;background:#0b0b10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px"><div style="font-size:44px">🛍️</div><b>Rainbow Service Shop</b><span class="mut">⏳ Caricamento…</span></div>
+<div id="loader" style="position:fixed;inset:0;z-index:60;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px"><div style="font-size:44px">🛍️</div><b>Rainbow Service Shop</b><span class="mut">⏳ Caricamento…</span></div>
 <main>
 <div id="msg"></div>
 <section id="catalogView">
