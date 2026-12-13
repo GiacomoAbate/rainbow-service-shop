@@ -19,6 +19,16 @@ OWNER_CHAT_ID = os.environ.get("OWNER_CHAT_ID", "")
 SETUP_CODE = os.environ.get("SETUP_CODE", "")
 
 app = FastAPI(title="Telegram Shop")
+try:
+    from fastapi.middleware.gzip import GZipMiddleware
+    app.add_middleware(GZipMiddleware, minimum_size=800)
+except Exception:
+    pass
+_resp_cache = {}
+def _cached(key, ttl, fn):
+    now = time.time(); hit = _resp_cache.get(key)
+    if hit and now - hit[0] < ttl: return hit[1]
+    val = fn(); _resp_cache[key] = (now, val); return val
 
 # ---------- Sicurezza: limiti anti-abuso ----------
 import threading as _threading
@@ -690,7 +700,9 @@ def _start_keepalive():
 
 @app.get("/api/settings")
 def settings():
-    c = db(); s = get_settings(c); c.close(); return s
+    def _load():
+        c = db(); s = get_settings(c); c.close(); return s
+    return _cached("settings", 3, _load)
 
 @app.put("/api/settings")
 def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -794,6 +806,9 @@ def set_my_pin(body: PinIn, authorization: Optional[str] = Header(None), x_teleg
 @app.get("/api/products")
 def products(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin, _ = current_admin(authorization, x_telegram_init_data)
+    if not (admin and admin["role"] == "owner"):
+        hit = _resp_cache.get("products_pub")
+        if hit and time.time() - hit[0] < 3: return hit[1]
     c = db()
     if admin and admin["role"] == "owner":
         rows = c.execute("SELECT * FROM products ORDER BY category,name").fetchall()
@@ -801,7 +816,10 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
         # Public catalog: never show nameless or 0 € rows (e.g. leftover tests).
         rows = c.execute("SELECT * FROM products WHERE visible=1 AND TRIM(name)<>'' AND price_cents>0 ORDER BY category,name").fetchall()
     sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT product_id, SUM(qty) q FROM order_items GROUP BY product_id").fetchall()}
-    c.close(); return {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0)} for r in rows]}
+    c.close()
+    out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0)} for r in rows]}
+    if not (admin and admin["role"] == "owner"): _resp_cache["products_pub"] = (time.time(), out)
+    return out
 
 @app.post("/api/products")
 def create_product(body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
