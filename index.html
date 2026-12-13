@@ -27,7 +27,7 @@ button.sec{background:var(--card2);color:var(--txt);border:1px solid var(--line)
 .price{font-weight:800;color:var(--gold);font-size:16px}.old{text-decoration:line-through;color:var(--mut);font-weight:400;font-size:13px}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.chip{background:var(--card2);border:1px solid var(--line);border-radius:99px;padding:6px 11px;font-size:13px;cursor:pointer}.chip.on{background:var(--gold);color:#171205;border-color:var(--gold);font-weight:700}
 nav.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}nav.tabs button{background:var(--card2);color:var(--txt);border:1px solid var(--line)}nav.tabs button.on{background:var(--gold);color:#171205;border-color:var(--gold)}
-.row{display:flex;gap:8px;align-items:center;justify-content:space-between}.hidden{display:none}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between}.hidden{display:none!important}
 .bar{position:fixed;bottom:0;left:0;right:0;background:rgba(16,16,23,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:10px 14px;display:flex;gap:8px;justify-content:space-between;align-items:center}
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;font-size:14px}
 .toast{background:var(--card2);border:1px solid var(--line);color:var(--txt);padding:10px;border-radius:12px;margin:8px 0}
@@ -409,10 +409,10 @@ async function openProfile(){show('profile'); const box=document.getElementById(
 async function claimBonus(){try{const d=await api('/api/profile/bonus',{method:'POST',body:'{}'}); toast('Bonus ricevuto: +'+eur(d.amount_cents)); openProfile();}catch(e){toast(e.message);}}
 function renewSub(pid){if(pid){cart[pid]=(cart[pid]||0)+1; renderCart(); show('cart'); toast('Servizio aggiunto al carrello per il rinnovo');}}
 
-function enterShop(){const sp=document.getElementById('splash'); if(sp)sp.classList.add('hidden'); try{localStorage.setItem('rainbow_welcomed','1');}catch(e){}}
+function enterShop(){const sp=document.getElementById('splash'); if(sp){sp.classList.add('hidden'); sp.style.display='none';} try{localStorage.setItem('rainbow_welcomed','1');}catch(e){}}
 load().then(()=>{const q=new URLSearchParams(location.search);
  let welcomed=false; try{welcomed=localStorage.getItem('rainbow_welcomed')==='1';}catch(e){}
- const sp=document.getElementById('splash'); if(!welcomed && !me && sp) sp.classList.remove('hidden');
+ const sp=document.getElementById('splash'); if(!welcomed && !me && sp){sp.classList.remove('hidden'); sp.style.display='flex';}
  if(q.get('admin')){if(me){renderAdmin(q.get('tab')||undefined); show('admin');} else show('login');}
  else if(me&&q.get('view')!=='shop'){renderAdmin(); show('admin');}}).catch(e=>toast(e.message));
 </script></body></html>
