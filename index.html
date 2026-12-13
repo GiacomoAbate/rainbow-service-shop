@@ -33,7 +33,27 @@ table{width:100%;border-collapse:collapse;background:var(--card);border:1px soli
 .toast{background:var(--card2);border:1px solid var(--line);color:var(--txt);padding:10px;border-radius:12px;margin:8px 0}
 label{font-size:13px;color:var(--mut)}
 details summary{cursor:pointer;padding:6px 0}
+.bnav{position:fixed;left:0;right:0;bottom:0;z-index:40;background:#12121af2;backdrop-filter:blur(12px);border-top:1px solid var(--border);display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+.bnav button{flex:1;background:none;border:none;color:var(--muted);font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;position:relative}
+.bnav button .ic{font-size:20px;line-height:1}
+.bnav button.on{color:var(--gold)}
+.bnav .bdg{position:absolute;top:0;right:calc(50% - 20px);background:var(--gold);color:#14141b;font-size:10px;font-weight:700;border-radius:999px;min-width:17px;height:17px;display:flex;align-items:center;justify-content:center;padding:0 4px}
+body{padding-bottom:150px}
+.homecards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}
+.homecard{border:1px solid var(--border);border-radius:14px;padding:12px;background:linear-gradient(160deg,#1b1b24,#12121a)}
+.homecard .big{font-size:19px;font-weight:800;color:var(--gold)}
+.cattiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0 4px}
+.cattile{border:1px solid var(--border);border-radius:14px;padding:14px;background:#17171f;text-align:left;color:var(--text);font-size:15px;font-weight:600}
+.cattile .ic{font-size:20px;margin-right:8px}
+.cattile.on{border-color:var(--gold)}
+.bar{bottom:64px}
 </style></head><body>
+<div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
+ <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
+ <h1 style="font-size:30px;margin:14px 0 6px">Benvenuto!</h1>
+ <p class="mut" style="max-width:300px">Il tuo shop di servizi streaming, veloce e sicuro. Scopri i nostri servizi e inizia subito!</p>
+ <button onclick="enterShop()" style="width:min(320px,90%);margin-top:18px;padding:15px;font-size:16px">Entra nello Shop 🚀</button>
+</div>
 <header>
 <div class="greet"><img class="avatar hidden" id="uAvatar" alt=""><div class="avatar-fallback" id="uAvatarFb">R</div>
 <div><div class="greet-name" id="greetName">Ciao!</div><div class="greet-sub"><span id="shopName">Rainbow Service Shop</span></div></div>
@@ -46,11 +66,19 @@ details summary{cursor:pointer;padding:6px 0}
 <section id="catalogView">
  <div id="maintBanner" class="toast hidden"></div>
  <img class="banner" src="/welcome.jpg" alt="Rainbow Service">
+ <div id="homeCards"></div>
+ <div id="catTiles"></div>
  <div class="chips" id="cats"></div>
  <div class="grid" id="grid"></div>
  <div id="detail"></div>
 </section>
 <section id="profileView" class="hidden"><h2>Il mio profilo</h2><div id="profileBox"></div>
+ <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al negozio</button></section>
+<section id="supportView" class="hidden"><h2>Assistenza</h2>
+ <div class="card" style="text-align:center;padding:22px"><div style="font-size:40px">🎧</div>
+ <b>Hai bisogno di aiuto?</b><p class="mut">Contattaci e il nostro team ti risponderà il prima possibile.</p>
+ <button onclick="openSupport()" style="width:100%">Apri supporto 🚀</button></div>
+ <h2>Domande frequenti</h2><div class="card" id="faqBox"></div>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al negozio</button></section>
 <section id="cartView" class="hidden"><h2>Carrello</h2><div id="cartList"></div>
  <h2>Dati per l'ordine</h2>
@@ -59,7 +87,7 @@ details summary{cursor:pointer;padding:6px 0}
  <label>Nota</label><textarea id="cNote"></textarea>
  <label>Coupon (facoltativo)</label><div class="row"><input id="cCoupon" placeholder="Codice coupon"><button class="sec" onclick="applyCoupon()">Applica</button></div>
  <div id="cartTotals"></div>
- <label>Pagamento</label><select id="cPay"><option value="manuale">Paga tramite assistenza (ti scriviamo noi)</option><option value="saldo">Paga con il saldo</option></select>
+ <label>Pagamento</label><select id="cPay"><option value="manuale">Paga tramite assistenza (ti scriviamo noi)</option><option value="saldo">Usa il saldo disponibile (anche in parte)</option></select>
  <div class="mut" id="payInfo"></div>
  <button id="orderBtn" style="width:100%">Invia ordine</button>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px">Torna al catalogo</button>
@@ -90,6 +118,12 @@ details summary{cursor:pointer;padding:6px 0}
 </section>
 </main>
 <div class="bar"><span id="cartInfo">Carrello vuoto</span><button id="cartBtn">Carrello</button></div>
+<nav class="bnav" id="bottomNav">
+ <button data-v="catalog" class="on" onclick="navGo('catalog')"><span class="ic">🏠</span>Home</button>
+ <button data-v="cart" onclick="navGo('cart')"><span class="ic">🛒</span>Carrello<span class="bdg hidden" id="cartBadge">0</span></button>
+ <button data-v="profile" onclick="navGo('profile')"><span class="ic">👤</span>Profilo</button>
+ <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span>Supporto</button>
+</nav>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 if(tg){tg.ready(); tg.expand();}
@@ -100,8 +134,8 @@ const esc = s => String(s??'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','
 function headers(){const h={'Content-Type':'application/json'}; if(token)h['Authorization']='Bearer '+token; if(tg&&tg.initData)h['X-Telegram-Init-Data']=tg.initData; return h;}
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}}); const d=await r.json().catch(()=>({})); if(!r.ok)throw new Error(d.detail||('Errore '+r.status)); return d;}
 function toast(t){document.getElementById('msg').innerHTML='<div class="toast">'+esc(t)+'</div>'; setTimeout(()=>document.getElementById('msg').innerHTML='',3500);}
-function show(v){['catalogView','cartView','loginView','adminView','profileView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
- document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView',profile:'profileView'}[v]).classList.remove('hidden');
+function show(v){['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
+ document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView',profile:'profileView',support:'supportView'}[v]).classList.remove('hidden');
  if(tg){ if(v==='cart'){tg.MainButton.setText('Invia ordine'); tg.MainButton.show(); tg.MainButton.onClick(sendOrder);} else tg.MainButton.hide();
   if(v!=='catalog'){tg.BackButton.show(); tg.BackButton.onClick(()=>show('catalog'));} else tg.BackButton.hide(); }}
 function renderGreeting(){const u=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user)||null;
@@ -121,7 +155,7 @@ async function load(){renderGreeting();
  document.getElementById('setupBtn').textContent=(tgu&&tgu.id)?'Collega il mio ID e crea l\'accesso':'Crea accesso proprietario';
  document.getElementById('bindBox').classList.toggle('hidden', !(tgu&&tgu.id&&m.has_owner&&!me));
  if(tgu&&tgu.id)document.getElementById('bindInfo').textContent='ID Telegram rilevato: '+tgu.id+'. Inserisci il codice di setup per collegarlo all\'accesso proprietario ed entrare in Admin senza PIN.';
- const p=await api('/api/products'); products=p.products; renderCats(); renderGrid();
+ const p=await api('/api/products'); products=p.products; renderCats(); renderGrid(); renderCatTiles(); renderHomeCards();
  const sel=await api('/api/sellers'); const cs=document.getElementById('cSeller');
  cs.innerHTML='<option value="">Nessuno / diretto</option>'+sel.sellers.map(x=>`<option value="${esc(x.seller_code)}">${esc(x.name)}</option>`).join('');
  if(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user){document.getElementById('cName').value=[tg.initDataUnsafe.user.first_name,tg.initDataUnsafe.user.last_name].filter(Boolean).join(' ');}
@@ -146,12 +180,28 @@ async function applyCoupon(){const code=document.getElementById('cCoupon').value
 function renderCartTotals(){const sub=cartTotal(); const vipAmt=myProfile?Math.floor(sub*(myProfile.vip_pct||0)/100):0;
  const cpAmt=appliedCoupon?appliedCoupon.discount:0; const disc=Math.max(vipAmt,cpAmt); const tot=sub-disc;
  document.getElementById('cartTotals').innerHTML=`<div class="card"><div class="row"><span>Subtotale</span><b>${eur(sub)}</b></div>${disc?`<div class="row"><span>Sconto ${vipAmt>=cpAmt?('VIP '+(myProfile?myProfile.vip_level:'')):('coupon '+appliedCoupon.code)}</span><b>-${eur(disc)}</b></div>`:''}<div class="row"><span>Totale</span><b style="color:var(--gold)">${eur(tot)}</b></div></div>`;
- document.getElementById('payInfo').textContent=myProfile?('Il tuo saldo: '+eur(myProfile.customer.balance_cents)+(myProfile.customer.balance_cents>=tot?' · sufficiente per pagare con saldo':' · insufficiente per questo ordine')):'Apri il negozio da Telegram per usare il saldo.';}
+ const bal=myProfile?myProfile.customer.balance_cents:0;
+ document.getElementById('payInfo').textContent=myProfile?('Il tuo saldo: '+eur(bal)+(bal>=tot?' · copre tutto l\'ordine':(bal>0?(' · copre '+eur(bal)+', restano '+eur(tot-bal)+' da pagare in assistenza'):' · il saldo si accumula con bonus e referral'))):'Apri il negozio da Telegram per usare il saldo.';}
+function navGo(v){document.querySelectorAll('#bottomNav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+ if(v==='cart'){refreshProfile().then(renderCart);} if(v==='profile'){openProfile(); return;} if(v==='support'){renderSupport();} show(v);}
+function openSupport(){const u='https://t.me/RainbowServiceShopBot'; if(tg&&tg.openTelegramLink)tg.openTelegramLink(u); else window.open(u,'_blank');}
+async function renderSupport(){try{const s=await api('/api/settings'); document.getElementById('faqBox').innerHTML=esc(s.faq_text||'').replace(/\n/g,'<br>');}catch(e){}}
+const catIcons={'Abbonamenti':'👑','Servizi':'⚡','Bundle':'🎁','Altro':'⚙️','Streaming':'📺','Generale':'🛍️'};
+function renderCatTiles(){const cats=[...new Set(products.map(p=>p.category||'Generale'))];
+ document.getElementById('catTiles').innerHTML=cats.length?'<h2 style="margin:8px 0 0">Categorie</h2><div class="cattiles">'+cats.map(c=>`<button class="cattile ${category===c?'on':''}" onclick="setCat('${esc(c)}')"><span class="ic">${catIcons[c]||'🛍️'}</span>${esc(c)}</button>`).join('')+'</div>':'';}
+function setCat(c){category=category===c?'Tutti':c; renderCats(); renderGrid(); renderCatTiles(); renderHomeCards(); renderCatTiles();}
+async function renderHomeCards(){const box=document.getElementById('homeCards'); if(!box)return;
+ const d=await refreshProfile(); if(!d){box.innerHTML=''; return;}
+ const next=d.vip_level==='Bronze'?('Silver a '+eur(d.vip_silver_cents)):d.vip_level==='Silver'?('Gold a '+eur(d.vip_gold_cents)):'Livello massimo';
+ box.innerHTML=`<div class="homecards">
+ <div class="homecard"><div class="mut">👑 Il tuo saldo</div><div class="big">${eur(d.customer.balance_cents)}</div><div class="mut">Guadagnalo con referral e bonus</div></div>
+ <div class="homecard"><div class="mut">⭐ Livello VIP</div><div class="big">${esc(d.vip_level)} · ${d.vip_pct}%</div><div class="mut">${next}</div></div></div>`;}
 function renderCart(){const n=Object.values(cart).reduce((a,b)=>a+b,0);
+ const bdg=document.getElementById('cartBadge'); if(bdg){bdg.textContent=n; bdg.classList.toggle('hidden',!n);}
  document.getElementById('cartInfo').textContent=n?`${n} articoli · ${eur(cartTotal())}`:'Carrello vuoto';
  document.getElementById('cartPillTotal').textContent=eur(cartTotal());
  document.getElementById('cartList').innerHTML=Object.entries(cart).map(([id,q])=>{const p=products.find(x=>x.id==id); if(!p)return'';
- return `<div class="card row"><span>${esc(p.name)} × ${q}</span><span><button class="sec" onclick="cart[${id}]--;if(cart[${id}]<1)delete cart[${id}];renderCart()">−</button> <b>${eur(p.price_cents*q)}</b></span></div>`;}).join('')||'<p class="mut">Carrello vuoto</p>';
+ return `<div class="card row"><span>${esc(p.name)} × ${q}</span><span><button class="sec" onclick="cart[${id}]--;if(cart[${id}]<1)delete cart[${id}];renderCart()">−</button> ${q} <button class="sec" onclick="cart[${id}]++;renderCart()">+</button> <b>${eur(p.price_cents*q)}</b></span></div>`;}).join('')||'<p class="mut">Carrello vuoto</p>';
  renderCartTotals();}
 document.getElementById('cartBtn').onclick=async()=>{await refreshProfile(); renderCart(); show('cart');};
 async function sendOrder(){try{const items=Object.entries(cart).map(([id,q])=>({product_id:+id,qty:q}));
@@ -341,8 +391,14 @@ async function openProfile(){show('profile'); const box=document.getElementById(
  box.innerHTML=`<div class="card"><div class="row"><span>👑 Livello VIP</span><b style="color:var(--gold)">${esc(d.vip_level)} (${d.vip_pct}% sconto)</b></div>
  <div class="row"><span>Saldo</span><b>${eur(d.customer.balance_cents)}</b></div>
  <div class="row"><span>Totale speso</span><b>${eur(d.spent_cents)}</b></div>
+ <div class="row"><span>⭐ Punti fedeltà</span><b>${Math.floor(d.spent_cents/10).toLocaleString('it-IT')} XP</b></div>
+ <div class="row"><span>Servizi attivi</span><b>${d.subscriptions.filter(x=>x.status==='active').length}</b></div>
+ ${d.customer.created_at?`<div class="row"><span>Membro da</span><b>${new Date(d.customer.created_at*1000).toLocaleDateString('it-IT')}</b></div>`:''}
+ <div class="row"><span>ID utente</span><b>${esc(d.customer.telegram_id||'')}</b></div>
  <div class="mut">Prossimo livello: ${nextLvl}</div>
  ${d.bonus_daily_enabled?`<button onclick="claimBonus()" style="width:100%;margin-top:8px">🎁 Ritira bonus giornaliero (${eur(d.bonus_daily_cents)})</button>`:''}</div>
+ ${(d.suggestions&&d.suggestions.length)?'<h2>💡 Consigliati per te</h2>'+d.suggestions.map(sg=>`<div class="card row"><span>${esc(sg.text)}</span>${sg.type==='renew'&&sg.product_id?`<button class="sec" onclick="renewSub(${sg.product_id})">Rinnova</button>`:''}</div>`).join(''):''}
+ ${(d.recommended&&d.recommended.length)?'<h2>Potrebbe interessarti</h2>'+d.recommended.map(r=>`<div class="card row"><span><b>${esc(r.name)}</b><br><span class="mut">${eur(r.price_cents)}${r.duration_days?(' · '+r.duration_days+' giorni'):''}</span></span><button class="sec" onclick="add(${r.id});show('cart');renderCart()">Aggiungi</button></div>`).join(''):''}
  <h2>I miei servizi</h2>${d.subscriptions.map(s=>`<div class="card"><b>${esc(s.product_name)}</b><br><span class="mut">Scadenza: ${new Date(s.expires_at*1000).toLocaleDateString('it-IT')} · ${s.days_left} giorni · ${s.status==='active'&&s.expires_at>now?'✅ attivo':'⏰ scaduto'}</span>
  ${s.credentials?`<div>🔑 <code>${esc(s.credentials)}</code> <button class="sec" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.previousElementSibling.textContent);toast('Credenziali copiate')">Copia</button></div>`:'<div class="mut">🔑 Credenziali in arrivo dall\'assistenza</div>'}
  <button class="sec" onclick="renewSub(${s.product_id})" style="margin-top:6px">🔁 Rinnova</button></div>`).join('')||'<p class="mut">Nessun servizio</p>'}
@@ -353,7 +409,10 @@ async function openProfile(){show('profile'); const box=document.getElementById(
 async function claimBonus(){try{const d=await api('/api/profile/bonus',{method:'POST',body:'{}'}); toast('Bonus ricevuto: +'+eur(d.amount_cents)); openProfile();}catch(e){toast(e.message);}}
 function renewSub(pid){if(pid){cart[pid]=(cart[pid]||0)+1; renderCart(); show('cart'); toast('Servizio aggiunto al carrello per il rinnovo');}}
 
+function enterShop(){const sp=document.getElementById('splash'); if(sp)sp.classList.add('hidden'); try{localStorage.setItem('rainbow_welcomed','1');}catch(e){}}
 load().then(()=>{const q=new URLSearchParams(location.search);
+ let welcomed=false; try{welcomed=localStorage.getItem('rainbow_welcomed')==='1';}catch(e){}
+ const sp=document.getElementById('splash'); if(!welcomed && !me && sp) sp.classList.remove('hidden');
  if(q.get('admin')){if(me){renderAdmin(q.get('tab')||undefined); show('admin');} else show('login');}
  else if(me&&q.get('view')!=='shop'){renderAdmin(); show('admin');}}).catch(e=>toast(e.message));
 </script></body></html>

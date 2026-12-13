@@ -92,8 +92,8 @@ def balance_text(user):
     except Exception:
         moves = []
     lines = "\n".join(f"{'➕' if m['delta_cents']>=0 else '➖'} {eur(abs(m['delta_cents']))} — {html.escape(m['reason'] or m['type'])} ({time.strftime('%d/%m', time.localtime(m['created_at']))})" for m in moves) or "Nessun movimento."
-    pt = settings().get("payment_text") or "Per ricaricare il saldo scrivici in assistenza."
-    return f"👑 <b>Il tuo saldo: {eur(cust['balance_cents'])}</b>\n\n<b>Ultimi movimenti:</b>\n{lines}\n\n💳 <b>Ricarica:</b>\n{html.escape(pt)}"
+    pt = settings().get("payment_text") or ""
+    return f"👑 <b>Il tuo saldo: {eur(cust['balance_cents'])}</b>\n\n<b>Ultimi movimenti:</b>\n{lines}\n\n💡 Il saldo si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte.\n\n💳 <b>Pagamenti:</b>\n{html.escape(pt)}"
 
 def services_text(user):
     cust = customer_of(user.get("id"))
