@@ -129,6 +129,8 @@ def init_db():
     if "credit_tiers" not in _pcols: c.execute("ALTER TABLE products ADD COLUMN credit_tiers TEXT DEFAULT '[]'")
     _pcols2 = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
     if "credit_mode" not in _pcols2: c.execute("ALTER TABLE products ADD COLUMN credit_mode TEXT DEFAULT 'fasce'")
+    _pcols3 = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
+    if "description_en" not in _pcols3: c.execute("ALTER TABLE products ADD COLUMN description_en TEXT DEFAULT ''")
     _ccols2 = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
     if "credits" not in _ccols2: c.execute("ALTER TABLE customers ADD COLUMN credits INTEGER DEFAULT 0")
     _oicols = [r["name"] for r in c.execute("PRAGMA table_info(order_items)").fetchall()]
@@ -238,6 +240,18 @@ def init_db():
             _tiers2 = [{"min": 10, "max": 25, "unit_cents": 200, "label": ""}, {"min": 26, "max": 60, "unit_cents": 149, "label": ""}, {"min": 61, "max": 0, "unit_cents": 120, "label": ""}]
             c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       ("Crediti Emby", 2000, None, "Crediti per il pannello rivenditori Emby. Dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati. Prezzo a tranche: i primi 25 crediti a 2,00 \u20ac, dal 26\u00b0 al 60\u00b0 a 1,49 \u20ac, dal 61\u00b0 a 1,20 \u20ac.", "Pannelli", -1, "", 1, int(time.time()), 0, "[]", json.dumps(_tiers2), "tranche"))
+        c.commit()
+    _pv = c.execute("SELECT value FROM settings WHERE key='photos_v1'").fetchone()
+    if not _pv or _pv["value"] != "1":
+        c.execute("INSERT INTO settings(key,value) VALUES('photos_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+        for _nm, _fn in (("Crediti JOYTV", "joytv.jpg"), ("Crediti Emby", "emby.jpg")):
+            _pr = c.execute("SELECT id FROM products WHERE name=?", (_nm,)).fetchone()
+            _fp = BASE / _fn
+            if _pr and _fp.exists():
+                _has = c.execute("SELECT product_id FROM product_photos WHERE product_id=?", (_pr["id"],)).fetchone()
+                if not _has:
+                    c.execute("INSERT INTO product_photos(product_id,mime,data,updated_at) VALUES(?,?,?,?)", (_pr["id"], "image/jpeg", _fp.read_bytes(), int(time.time())))
+                    c.execute("UPDATE products SET photo_url=? WHERE id=?", (f"/api/photos/{_pr['id']}?v=1", _pr["id"]))
         c.commit()
     _poff = c.execute("SELECT value FROM settings WHERE key='promo_off_v1'").fetchone()
     if not _poff:
@@ -736,7 +750,7 @@ class Login(BaseModel):
     username: str; pin: str
 class ProductIn(BaseModel):
     name: str; price_cents: int; compare_at_cents: Optional[int] = None
-    description: str = ""; category: str = "Generale"; stock: int = 0
+    description: str = ""; description_en: str = ""; category: str = "Generale"; stock: int = 0
     photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []; credit_tiers: list = []; credit_mode: str = "fasce"
 
 def clean_tiers(tiers):
@@ -999,8 +1013,8 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
     price = min(pl["price_cents"] for pl in plans) if plans else ((credit_total(tiers, body.credit_mode, tiers[0]["min"]) or tiers[0]["unit_cents"] * tiers[0]["min"]) if tiers else body.price_cents)
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
-    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce"))
+    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en))
     log_admin(c, admin["username"], "product_create", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     return dict(r) | {"visible": bool(r["visible"])}
@@ -1029,8 +1043,8 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
     _old = c.execute("SELECT stock FROM products WHERE id=?", (pid,)).fetchone()
-    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=? WHERE id=?",
-              (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", pid))
+    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=? WHERE id=?",
+              (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, pid))
     log_admin(c, admin["username"], "product_update", body.name)
     if _old and int(_old["stock"] or 0) == 0 and stock != 0:
         try:
@@ -1322,7 +1336,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     if uname: who += f' · <a href="https://t.me/{esc_html(uname)}">@{esc_html(uname)}</a>'
     if tid: who += f"\n🆔 ID Telegram: <code>{tid}</code>"
     if prev_ids: who += f"\n↩️ Prima: {esc_html(', '.join(prev_ids))}"
-    lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p*q)}</b>" for _, n, p, q, _d, _pl, _bq in items)
+    lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q)}</b>" for _, n, p, q, _d, _pl, _bq in items)
     msg = (f"🔔 <b>NUOVO ORDINE #{oid}</b>\n\n"
            f"👤 Cliente: <b>{who}</b>\n")
     if seller: msg += f"🧑‍💼 Venditore: {esc_html(seller['name'])}\n"
@@ -1334,7 +1348,9 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     else: msg += "\n💳 Pagamento da concordare con il cliente"
     if body.note: msg += f"\n\n📝 Nota: {esc_html(body.note)}"
     msg += "\n\n✉️ Scrivi al cliente su Telegram per attivazione e credenziali."
-    kb = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
+    _rows = [[{"text": "✅ Conferma", "callback_data": f"ordok_{oid}"}, {"text": "🎉 Completa", "callback_data": f"orddone_{oid}"}, {"text": "❌ Annulla", "callback_data": f"ordcanc_{oid}"}]]
+    if PUBLIC_URL: _rows.append([{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}])
+    kb = {"inline_keyboard": _rows}
     if owner_chat: notify_telegram(owner_chat, msg, kb)
     if seller and seller["chat_id"] and str(seller["chat_id"]) != str(owner_chat): notify_telegram(seller["chat_id"], msg, kb)
     if paid and tid:
@@ -1361,12 +1377,49 @@ def orders(authorization: Optional[str] = Header(None), x_telegram_init_data: Op
     rows = c.execute("SELECT o.*, cu.telegram_id cust_tid, bu.username cust_username , (SELECT COUNT(*) FROM order_proofs pr WHERE pr.order_id=o.id) has_proof FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY o.id DESC").fetchall()
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
 
+def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
+    c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+    if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
+    old_status = r["status"]
+    c.execute("UPDATE orders SET status=? WHERE id=?", (status, oid))
+    if seller_admin_id is not None:
+        if not admin or admin["role"] != "owner": c.close(); raise HTTPException(403, "Solo il proprietario assegna gli ordini")
+        c.execute("UPDATE orders SET seller_admin_id=? WHERE id=?", (seller_admin_id or None, oid))
+        if r["customer_id"]: c.execute("UPDATE customers SET seller_admin_id=? WHERE id=?", (seller_admin_id or None, r["customer_id"]))
+    if status != old_status:
+        log_admin(c, actor, "order_status", f"#{oid} {old_status} -> {status}")
+        if status == "Completato" and old_status != "Completato":
+            r2 = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+            activate_subscriptions(c, r2)
+            maybe_pay_referral(c, r2)
+            _cr = c.execute("SELECT COALESCE(SUM(qty+COALESCE(bonus_qty,0)),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
+            if _cr and r2["customer_id"]:
+                c.execute("UPDATE customers SET credits=COALESCE(credits,0)+? WHERE id=?", (int(_cr), r2["customer_id"]))
+                log_admin(c, actor, "credits_add", f"ordine #{oid} +{_cr} crediti cliente {r2['customer_id']}")
+        if old_status == "Completato" and status in ("Annullato", "Rifiutato", "Rimborsato"):
+            _cr = c.execute("SELECT COALESCE(SUM(qty+COALESCE(bonus_qty,0)),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
+            if _cr and r["customer_id"]:
+                c.execute("UPDATE customers SET credits=MAX(0,COALESCE(credits,0)-?) WHERE id=?", (int(_cr), r["customer_id"]))
+                log_admin(c, actor, "credits_remove", f"ordine #{oid} -{_cr} crediti cliente {r['customer_id']}")
+        if status in ("Annullato", "Rifiutato", "Rimborsato") and int(r["balance_used_cents"] or 0) > 0:
+            already = c.execute("SELECT id FROM balance_movements WHERE order_id=? AND type='rimborso'", (oid,)).fetchone()
+            if not already:
+                add_balance(c, r["customer_id"], int(r["balance_used_cents"]), "rimborso", f"Rimborso ordine #{oid}", oid, actor)
+                c.execute("UPDATE subscriptions SET status='expired' WHERE order_id=?", (oid,))
+                log_admin(c, actor, "balance_refund", f"ordine #{oid} {r['balance_used_cents']}")
+    c.commit(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close()
+    if status != old_status: notify_customer_status(r, status)
+    return out
+
 @app.patch("/api/orders/{oid}")
 def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
+    if body.status and body.status != old_status:
+        c.close()
+        return apply_order_status(oid, body.status, admin["username"], seller_admin_id=body.seller_admin_id, admin=admin)
     if body.status: c.execute("UPDATE orders SET status=? WHERE id=?", (body.status, oid))
     if body.seller_admin_id is not None:
         if admin["role"] != "owner": c.close(); raise HTTPException(403, "Solo il proprietario assegna gli ordini")
@@ -1837,7 +1890,8 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
     """, (now - day, now - 7 * day, now - 30 * day, now, now, now + 3 * day)).fetchone()
     base = now - (now % day)
     r7 = {int(r["d"]): int(r["s"] or 0) for r in c.execute("SELECT CAST((created_at-?)/86400 AS INTEGER) d, SUM(total_cents) s FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione') GROUP BY d", (base - 6 * day, base - 6 * day)).fetchall()}
-    top = c.execute("SELECT name, SUM(qty) q, SUM(price_cents*qty) s FROM order_items GROUP BY name ORDER BY q DESC LIMIT 5").fetchall()
+    top = c.execute("SELECT name, SUM(qty) q, SUM(CASE WHEN plan_label='crediti' THEN price_cents ELSE price_cents*qty END) s FROM order_items GROUP BY name ORDER BY q DESC LIMIT 5").fetchall()
+    top_rev = c.execute("SELECT oi.name, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY oi.name ORDER BY s DESC LIMIT 5").fetchall()
     expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at<? ORDER BY s.expires_at LIMIT 10", (now + 7 * day,)).fetchall()
     inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY cu.id HAVING last_o<? LIMIT 10", (now - 30 * day,)).fetchall()
     users = int(agg["users"] or 0); customers = int(agg["customers"] or 0)
@@ -1852,6 +1906,7 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
         "buy_pct": (min(100.0, round(100 * int(agg["buyers"] or 0) / max(1, customers), 1))),
         "conversion_pct": (min(100.0, round(100 * customers / max(1, users), 1))),
         "buyers_pct": (min(100.0, round(100 * int(agg["buyers"] or 0) / max(1, customers), 1))),
+        "top_revenue": [{"name": r["name"], "cents": int(r["s"] or 0), "orders": int(r["n"] or 0)} for r in top_rev],
         "revenue_7d": [{"day": time.strftime("%d/%m", time.localtime(base - (6 - i) * day)), "cents": r7.get(i, 0)} for i in range(7)],
         "balances_total": int(agg["balances_total"] or 0),
         "products_active": int(agg["products_active"] or 0),
