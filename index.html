@@ -144,7 +144,7 @@ nav.tabs button.on .ic{background:rgba(23,18,5,.16);border-color:rgba(23,18,5,.2
 <div><div class="greet-name" id="greetName">Ciao!</div><div class="greet-sub"><span id="shopName">Rainbow Service Shop</span></div></div>
 <button class="pill" id="cartPill" onclick="show('cart')">🛒 <span id="cartPillTotal">€0,00</span></button></div>
 <div class="mut" id="shopNote" style="margin-top:8px"></div>
-<div id="searchRow"><div class="searchwrap"><span class="lens">🔍</span><input id="search" placeholder="Cerca un prodotto…"></div><div class="hbtns"><button class="sec" id="langBtn" onclick="toggleLang()">🌐 EN</button><button class="sec" id="profileBtn" onclick="openProfile()">👤 Profilo</button><button class="sec" id="adminBtn">Admin</button></div></div>
+<div id="searchRow"><div class="searchwrap"><span class="lens">🔍</span><input id="search" placeholder="Cerca un prodotto…"></div><div class="hbtns"><button class="sec" id="langBtn" onclick="toggleLang()">🌐 EN</button><button class="sec" id="profileBtn" onclick="openProfile()">👤 Profilo</button><button class="sec" id="refBtn" onclick="openReferral()">🎁 Referral</button><button class="sec" id="adminBtn" style="display:none">Admin</button></div></div>
 </header>
 <div id="loader" style="position:fixed;inset:0;z-index:60;background:#0b0b10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px"><div style="font-size:44px">🛍️</div><b>Rainbow Service Shop</b><span class="mut">⏳ Caricamento…</span></div>
 <main>
@@ -279,11 +279,18 @@ async function load(){renderGreeting();
  document.getElementById('setupBtn').textContent=(tgu&&tgu.id)?'Collega il mio ID e crea l\'accesso':'Crea accesso proprietario';
  document.getElementById('bindBox').classList.toggle('hidden', !(tgu&&tgu.id&&m.has_owner&&!me));
  if(tgu&&tgu.id)document.getElementById('bindInfo').textContent='ID Telegram rilevato: '+tgu.id+'. Inserisci il codice di setup per collegarlo all\'accesso proprietario ed entrare in Admin senza PIN.';
- products=p.products; renderCats(); renderGrid(); renderCatTiles(); renderHomeCards(); renderCart();
+ products=p.products; syncAdminBtn(); renderCats(); renderGrid(); renderCatTiles(); renderHomeCards(); renderCart();
  if(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user){document.getElementById('cName').value=[tg.initDataUnsafe.user.first_name,tg.initDataUnsafe.user.last_name].filter(Boolean).join(' ');}
 }
 function sellable(p){return (p.name||'').trim()&&((p.credit_tiers&&p.credit_tiers.length)||(p.plans&&p.plans.length)||p.price_cents>0);}
 function renderCats(){}
+function syncAdminBtn(){const b=document.getElementById('adminBtn'); if(!b)return; let known=false; try{known=localStorage.getItem('shop_admin_known')==='1';}catch(e){}
+ if(me){try{localStorage.setItem('shop_admin_known','1');}catch(e){} known=true;}
+ if(new URLSearchParams(location.search).get('admin'))known=true;
+ b.style.display=known?'':'none'; const rb=document.getElementById('refBtn'); if(rb)rb.style.display=known?'none':'';}
+async function openReferral(){await openProfile(); setTimeout(()=>{const el=document.getElementById('refCard'); if(el)el.scrollIntoView({behavior:'smooth',block:'start'});},180);}
+let _snTaps=0,_snTimer=null;
+document.addEventListener('DOMContentLoaded',()=>{const sn=document.getElementById('shopName'); if(sn)sn.onclick=()=>{_snTaps++; clearTimeout(_snTimer); _snTimer=setTimeout(()=>_snTaps=0,1200); if(_snTaps>=5){_snTaps=0; try{localStorage.setItem('shop_admin_known','1');}catch(e){} syncAdminBtn(); toast('Accesso Admin attivo su questo dispositivo');}};});
 function renderGrid(){const q=document.getElementById('search').value.toLowerCase();
  const list=products.filter(p=>sellable(p)&&(category==='Tutti'||category===t('all')||p.category===category)&&(p.name+' '+(p.description||'')+' '+(p.category||'')).toLowerCase().includes(q));
  document.getElementById('grid').innerHTML=list.map(p=>{const po=planOf(p); const price=po?po.plan.price_cents:p.price_cents; const dur=po?po.plan.days:p.duration_days;
@@ -627,7 +634,7 @@ async function openProfile(){show('profile'); const box=document.getElementById(
  <h2>${t('myservices')}</h2>${d.subscriptions.map(s=>`<div class="card"><b>${esc(s.product_name)}</b><br><span class="mut">${t('expiry')}: ${new Date(s.expires_at*1000).toLocaleDateString(LANG==='en'?'en-US':'it-IT')} · ${s.days_left} ${t('daysleft')} · ${s.status==='active'&&s.expires_at>now?t('active'):t('expired')}</span>
  <div class="mut">${t('creds')}</div>
  <button class="sec" onclick="renewSub(${s.product_id})" style="margin-top:6px">🔁 ${t('renew')}</button></div>`).join('')||`<p class="mut">${t('noservices')}</p>`}
- <h2>${t('referral')}</h2><div class="card">${t('referraltext')}<br><code>https://t.me/RainbowServiceShopBot?start=ref_${esc(d.referral_code||'')}</code><br><span class="mut">${t('invited')}: ${d.referrals_total} · ${t('valid')}: ${d.referrals_valid}</span></div>
+ <h2 id="refCard">${t('referral')}</h2><div class="card">${t('referraltext')}<br><code>https://t.me/RainbowServiceShopBot?start=ref_${esc(d.referral_code||'')}</code><br><span class="mut">${t('invited')}: ${d.referrals_total} · ${t('valid')}: ${d.referrals_valid}</span></div>
  <h2>${t('movements')}</h2>${d.movements.map(m=>`<div class="card row"><span>${esc(m.reason||m.type)}</span><b>${m.delta_cents>=0?'+':'-'}${eur(Math.abs(m.delta_cents))}</b></div>`).join('')||`<p class="mut">${t('nomovements')}</p>`}
  <h2>${t('myorders')}</h2>${d.orders.map(o=>`<div class="card"><div class="row"><span><b>#${o.id}</b> · ${esc(stLabel(o.status))}</span><b>${eur(o.total_cents)}</b></div>${(o.items&&o.items.length)?`<div class="mut">${o.items.map(i=>esc(i.name)+' ×'+i.qty).join(', ')}</div><button class="sec" style="margin-top:6px" onclick="reorder(${o.id})">🔁 ${t('reorder')}</button>`:''}</div>`).join('')||`<p class="mut">${t('noorders')}</p>`}`;
  }catch(e){box.innerHTML='<p class="mut">'+esc(e.message)+'</p>';}}
@@ -636,7 +643,7 @@ function renewSub(pid,days){if(!pid)return; const p=products.find(x=>x.id===pid)
 
 function enterShop(){const sp=document.getElementById('splash'); if(sp){sp.classList.add('hidden'); sp.style.display='none';} try{localStorage.setItem('rainbow_welcomed','1');}catch(e){}}
 (async()=>{const q=new URLSearchParams(location.search);
- try{const m0=await api('/api/me'); me=m0.admin;}catch(e){me=null;}
+ try{const m0=await api('/api/me'); me=m0.admin;}catch(e){me=null;} syncAdminBtn();
  if(me&&(q.get('admin')||q.get('view')!=='shop')){show('admin'); renderAdmin(q.get('tab')||undefined); load().catch(e=>toast(e.message)); return;}
  if(q.get('admin')){show('login'); load().catch(e=>toast(e.message)); return;}
  await load(); show('catalog');
