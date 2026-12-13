@@ -347,7 +347,10 @@ function pDesc(p){return (LANG==='en'&&p.description_en)?p.description_en:(p.des
 const esc = s => String(s??'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 function headers(){const h={'Content-Type':'application/json'}; if(token)h['Authorization']='Bearer '+token; if(tg&&tg.initData)h['X-Telegram-Init-Data']=tg.initData; return h;}
 async function api(path,opts={}){const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(),15000); let r; try{r=await fetch(path,{...opts,signal:ctl.signal,headers:{...headers(),...(opts.headers||{})}});}catch(e){clearTimeout(to); throw new Error('Connessione lenta o assente, riprova');} clearTimeout(to); const d=await r.json().catch(()=>({})); if(!r.ok)throw new Error(d.detail||('Errore '+r.status)); return d;}
-setTimeout(()=>{const ld=document.getElementById('loader'); if(ld&&ld.style.display!=='none'){ld.innerHTML='<div style="font-size:44px">🛍️</div><b>Rainbow Service Shop</b><span class="mut">Il caricamento sta impiegando più del previsto…</span><button onclick="location.reload()">🔄 Riprova</button>';}},12000);
+let _booted=false;
+function loaderRetry(msg){const ld=document.getElementById('loader'); if(!ld||_booted)return; ld.style.display='flex'; ld.innerHTML='<div style="font-size:44px">🛍️</div><b>Rainbow Service Shop</b><span class="mut">'+(msg||'Il caricamento sta impiegando più del previsto…')+'</span><button onclick="retryBoot()">🔄 Riprova</button>';}
+setTimeout(()=>loaderRetry(),12000);
+async function retryBoot(){const ld=document.getElementById('loader'); if(ld)ld.innerHTML='<div style="font-size:44px">🛍️</div><b>Rainbow Service Shop</b><span class="mut">⏳ Riprovo…</span>'; try{await api('/api/settings'); _booted=true; await boot();}catch(e){loaderRetry('Il negozio non risponde ancora. Controlla la connessione e riprova tra qualche secondo.');}}
 let _cmResolve=null;
 function askConfirm(text, okLabel){return new Promise(res=>{_cmResolve=res; document.getElementById('cmText').textContent=text; document.getElementById('cmYes').textContent=okLabel||'Conferma'; const m=document.getElementById('confirmModal'); m.classList.remove('hidden'); m.style.display='flex';});}
 function cmClose(v){const m=document.getElementById('confirmModal'); m.classList.add('hidden'); m.style.display='none'; if(_cmResolve){_cmResolve(v); _cmResolve=null;}}
@@ -362,7 +365,7 @@ function renderGreeting(){const u=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user
   if(u.photo_url){const img=document.getElementById('uAvatar'); img.src=u.photo_url; img.classList.remove('hidden'); document.getElementById('uAvatarFb').classList.add('hidden');}
   else document.getElementById('uAvatarFb').textContent=(u.first_name||'R').charAt(0).toUpperCase();}}
 async function load(){renderGreeting();
- const [s,m,p]=await Promise.all([api('/api/settings'),api('/api/me'),api('/api/products')]);
+ const [s,m,p]=await Promise.all([api('/api/settings'),api('/api/me').catch(()=>({admin:null,has_owner:true})),api('/api/products')]);
  document.getElementById('shopName').textContent=s.shop_name||'Negozio';
  document.getElementById('shopNote').textContent=(LANG==='en'&&(s.delivery_note_en||'').trim())?s.delivery_note_en:(s.delivery_note||''); window._shopSettings=s;
  const mb=document.getElementById('maintBanner'); if(mb){mb.classList.toggle('hidden', s.maintenance!=='1'); mb.textContent='🛠 '+(s.maintenance_msg||'Negozio in manutenzione');}
@@ -776,7 +779,7 @@ async function claimBonus(){try{const d=await api('/api/profile/bonus',{method:'
 function renewSub(pid,days){if(!pid)return; const p=products.find(x=>x.id===pid); let k=String(pid); if(p&&p.plans&&p.plans.length){let i=p.plans.findIndex(pl=>pl.days===days); if(i<0)i=p.plans.indexOf(p.plans.reduce((a,b)=>b.price_cents<a.price_cents?b:a,p.plans[0])); k=pid+':'+i;} cart[k]=(cart[k]||0)+1; renderCart(); show('cart'); toast(t('renewadded'));}
 
 function enterShop(){const sp=document.getElementById('splash'); if(sp){sp.classList.add('hidden'); sp.style.display='none';} try{localStorage.setItem('rainbow_welcomed','1');}catch(e){}}
-(async()=>{const q=new URLSearchParams(location.search);
+async function boot(){const q=new URLSearchParams(location.search);
  const loadP=load(); loadP.catch(()=>{});
  try{const m0=await api('/api/me'); me=m0.admin;}catch(e){me=null;} syncAdminBtn();
  if(me&&(q.get('admin')||q.get('view')!=='shop')){show('admin'); renderAdmin(q.get('tab')||undefined); return;}
@@ -785,6 +788,7 @@ function enterShop(){const sp=document.getElementById('splash'); if(sp){sp.class
  const addId=parseInt(q.get('add')||'0'); if(addId&&products.find(x=>x.id===addId)){renewSub(addId,parseInt(q.get('days')||'0')||undefined);}
  let welcomed=false; try{welcomed=localStorage.getItem('rainbow_welcomed')==='1';}catch(e){}
  const sp=document.getElementById('splash'); if(!welcomed && !me && sp){sp.classList.remove('hidden'); sp.style.display='flex';}
-})().catch(e=>toast(e.message));
+}
+boot().then(()=>{_booted=true;}).catch(e=>{loaderRetry('Caricamento non riuscito: '+e.message);});
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3>⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 </body></html>

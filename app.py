@@ -1632,7 +1632,7 @@ def delete_admin(aid: int, authorization: Optional[str] = Header(None), x_telegr
 def index():
     p = BASE / "static" / "index.html"
     if not p.exists(): p = BASE / "index.html"
-    return FileResponse(p)
+    return FileResponse(p, headers={"Cache-Control": "no-store, must-revalidate"})
 
 @app.get("/welcome.jpg")
 def welcome_photo():
