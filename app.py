@@ -1537,32 +1537,52 @@ def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None),
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "stats")
+    hit = _resp_cache.get("dashboard")
+    if hit and time.time() - hit[0] < 10: return hit[1]
     c = db(); now = int(time.time()); day = 86400
-    def one(sql, args=()): return c.execute(sql, args).fetchone()["n"]
-    def rev(since): return c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')", (since,)).fetchone()["s"]
+    agg = c.execute("""SELECT
+      (SELECT COUNT(*) FROM bot_users) users,
+      (SELECT COUNT(*) FROM customers) customers,
+      (SELECT COUNT(*) FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')) orders_pending,
+      (SELECT COUNT(*) FROM orders WHERE status='Completato') orders_completed,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')) revenue_day,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')) revenue_week,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato')) revenue_month,
+      (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE status='Completato') buyers,
+      (SELECT COALESCE(SUM(balance_cents),0) FROM customers) balances_total,
+      (SELECT COUNT(*) FROM products WHERE visible=1) products_active,
+      (SELECT COUNT(*) FROM products WHERE visible=1 AND stock=0) products_out,
+      (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at>?) subs_active,
+      (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at BETWEEN ? AND ?) subs_expiring,
+      (SELECT COUNT(*) FROM referrals WHERE bonus_paid=1) referrals_valid,
+      (SELECT COALESCE(SUM(delta_cents),0) FROM balance_movements WHERE type IN ('bonus','referral')) bonus_total
+    """, (now - day, now - 7 * day, now - 30 * day, now, now, now + 3 * day)).fetchone()
+    base = now - (now % day)
+    r7 = {int(r["d"]): int(r["s"] or 0) for r in c.execute("SELECT CAST((created_at-?)/86400 AS INTEGER) d, SUM(total_cents) s FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione') GROUP BY d", (base - 6 * day, base - 6 * day)).fetchall()}
     top = c.execute("SELECT name, SUM(qty) q, SUM(price_cents*qty) s FROM order_items GROUP BY name ORDER BY q DESC LIMIT 5").fetchall()
     expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at<? ORDER BY s.expires_at LIMIT 10", (now + 7 * day,)).fetchall()
     inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu LEFT JOIN orders o ON o.customer_id=cu.id GROUP BY cu.id HAVING last_o IS NULL OR last_o<? LIMIT 10", (now - 30 * day,)).fetchall()
+    users = int(agg["users"] or 0); customers = int(agg["customers"] or 0)
     data = {
-        "users": one("SELECT COUNT(*) n FROM bot_users"), "customers": one("SELECT COUNT(*) n FROM customers"),
-        "orders_pending": one("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')"),
-        "orders_completed": one("SELECT COUNT(*) n FROM orders WHERE status='Completato'"),
-        "revenue_day": rev(now - day), "revenue_week": rev(now - 7 * day), "revenue_month": rev(now - 30 * day),
-        "conversion_pct": (min(100.0, round(100 * one("SELECT COUNT(*) n FROM customers") / max(1, one("SELECT COUNT(*) n FROM bot_users")), 1))),
-        "buyers_pct": (min(100.0, round(100 * one("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status='Completato'") / max(1, one("SELECT COUNT(*) n FROM customers")), 1))),
-        "revenue_7d": [{"day": time.strftime("%d/%m", time.localtime(now - (6 - i) * day)), "cents": c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE created_at>=? AND created_at<? AND status IN ('Completato','Confermato','In lavorazione')", (now - (6 - i) * day - (now % day), now - (5 - i) * day - (now % day) if i < 6 else now + 1)).fetchone()["s"]} for i in range(7)],
-        "balances_total": c.execute("SELECT COALESCE(SUM(balance_cents),0) s FROM customers").fetchone()["s"],
-        "products_active": one("SELECT COUNT(*) n FROM products WHERE visible=1"),
-        "products_out": one("SELECT COUNT(*) n FROM products WHERE visible=1 AND stock=0"),
-        "subs_active": one("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at>?", (now,)),
-        "subs_expiring": one("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at BETWEEN ? AND ?", (now, now + 3 * day)),
-        "referrals_valid": one("SELECT COUNT(*) n FROM referrals WHERE bonus_paid=1"),
-        "bonus_total": c.execute("SELECT COALESCE(SUM(delta_cents),0) s FROM balance_movements WHERE type IN ('bonus','referral')").fetchone()["s"],
+        "users": users, "customers": customers,
+        "orders_pending": int(agg["orders_pending"] or 0),
+        "orders_completed": int(agg["orders_completed"] or 0),
+        "revenue_day": int(agg["revenue_day"] or 0), "revenue_week": int(agg["revenue_week"] or 0), "revenue_month": int(agg["revenue_month"] or 0),
+        "conversion_pct": (min(100.0, round(100 * customers / max(1, users), 1))),
+        "buyers_pct": (min(100.0, round(100 * int(agg["buyers"] or 0) / max(1, customers), 1))),
+        "revenue_7d": [{"day": time.strftime("%d/%m", time.localtime(base - (6 - i) * day)), "cents": r7.get(i, 0)} for i in range(7)],
+        "balances_total": int(agg["balances_total"] or 0),
+        "products_active": int(agg["products_active"] or 0),
+        "products_out": int(agg["products_out"] or 0),
+        "subs_active": int(agg["subs_active"] or 0),
+        "subs_expiring": int(agg["subs_expiring"] or 0),
+        "referrals_valid": int(agg["referrals_valid"] or 0),
+        "bonus_total": int(agg["bonus_total"] or 0),
         "top_products": [dict(r) for r in top],
         "expiring": [dict(r) for r in expiring],
         "inactive": [dict(r) for r in inactive],
     }
-    c.close(); return data
+    c.close(); _resp_cache["dashboard"] = (time.time(), data); return data
 
 @app.get("/api/logs")
 def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
