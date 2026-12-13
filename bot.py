@@ -471,8 +471,8 @@ def handle_callback(cq):
         try:
             _cust = customer_of(user.get("id"))
             if _cust and PUBLIC_URL:
-                _c = db(); _subs = _c.execute("SELECT product_id, product_name FROM subscriptions WHERE customer_id=? AND status='active' AND product_id IS NOT NULL ORDER BY expires_at LIMIT 5", (_cust["id"],)).fetchall(); _c.close()
-                _rows = [[{"text": ("🔁 Renew " if _en else "🔁 Rinnova ") + r["product_name"][:24], "web_app": {"url": PUBLIC_URL + "/?add=" + str(r["product_id"])}}] for r in _subs]
+                _c = db(); _subs = _c.execute("SELECT product_id, product_name, started_at, expires_at FROM subscriptions WHERE customer_id=? AND status='active' AND product_id IS NOT NULL ORDER BY expires_at LIMIT 5", (_cust["id"],)).fetchall(); _c.close()
+                _rows = [[{"text": ("🔁 Renew " if _en else "🔁 Rinnova ") + r["product_name"][:24], "web_app": {"url": PUBLIC_URL + "/?add=" + str(r["product_id"]) + "&days=" + str(max(0, (int(r["expires_at"]) - int(r["started_at"])) // 86400))}}] for r in _subs]
         except Exception: pass
         edit_msg(chat, mid, services_text(user), with_back({"inline_keyboard": _rows}, "welcome", lang_of(user)), has_photo)
     elif data == "referral":
