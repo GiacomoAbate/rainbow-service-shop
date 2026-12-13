@@ -33,6 +33,20 @@ table{width:100%;border-collapse:collapse;background:var(--card);border:1px soli
 .toast{background:var(--card2);border:1px solid var(--line);color:var(--txt);padding:10px;border-radius:12px;margin:8px 0}
 label{font-size:13px;color:var(--mut)}
 details summary{cursor:pointer;padding:6px 0}
+.bnav{position:fixed;left:0;right:0;bottom:0;z-index:40;background:#12121af2;backdrop-filter:blur(12px);border-top:1px solid var(--border);display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+.bnav button{flex:1;background:none;border:none;color:var(--muted);font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;position:relative}
+.bnav button .ic{font-size:20px;line-height:1}
+.bnav button.on{color:var(--gold)}
+.bnav .bdg{position:absolute;top:0;right:calc(50% - 20px);background:var(--gold);color:#14141b;font-size:10px;font-weight:700;border-radius:999px;min-width:17px;height:17px;display:flex;align-items:center;justify-content:center;padding:0 4px}
+body{padding-bottom:150px}
+.homecards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}
+.homecard{border:1px solid var(--border);border-radius:14px;padding:12px;background:linear-gradient(160deg,#1b1b24,#12121a)}
+.homecard .big{font-size:19px;font-weight:800;color:var(--gold)}
+.cattiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0 4px}
+.cattile{border:1px solid var(--border);border-radius:14px;padding:14px;background:#17171f;text-align:left;color:var(--text);font-size:15px;font-weight:600}
+.cattile .ic{font-size:20px;margin-right:8px}
+.cattile.on{border-color:var(--gold)}
+.bar{bottom:64px}
 </style></head><body>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -104,6 +118,12 @@ details summary{cursor:pointer;padding:6px 0}
 </section>
 </main>
 <div class="bar"><span id="cartInfo">Carrello vuoto</span><button id="cartBtn">Carrello</button></div>
+<nav class="bnav" id="bottomNav">
+ <button data-v="catalog" class="on" onclick="navGo('catalog')"><span class="ic">🏠</span>Home</button>
+ <button data-v="cart" onclick="navGo('cart')"><span class="ic">🛒</span>Carrello<span class="bdg hidden" id="cartBadge">0</span></button>
+ <button data-v="profile" onclick="navGo('profile')"><span class="ic">👤</span>Profilo</button>
+ <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span>Supporto</button>
+</nav>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 if(tg){tg.ready(); tg.expand();}
