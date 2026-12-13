@@ -69,6 +69,7 @@ body{padding-bottom:150px}
 <div class="mut" id="shopNote" style="margin-top:8px"></div>
 <div class="hrow" id="searchRow"><input id="search" placeholder="Cerca un prodotto…"><button class="sec" onclick="openProfile()">👤 Profilo</button><button class="sec" id="adminBtn">Admin</button></div>
 </header>
+<div id="loader" style="position:fixed;inset:0;z-index:60;background:#0b0b10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px"><div style="font-size:44px">🛍️</div><b>Rainbow Service Shop</b><span class="mut">⏳ Caricamento…</span></div>
 <main>
 <div id="msg"></div>
 <section id="catalogView">
@@ -142,7 +143,7 @@ const esc = s => String(s??'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','
 function headers(){const h={'Content-Type':'application/json'}; if(token)h['Authorization']='Bearer '+token; if(tg&&tg.initData)h['X-Telegram-Init-Data']=tg.initData; return h;}
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}}); const d=await r.json().catch(()=>({})); if(!r.ok)throw new Error(d.detail||('Errore '+r.status)); return d;}
 function toast(t){document.getElementById('msg').innerHTML='<div class="toast">'+esc(t)+'</div>'; setTimeout(()=>document.getElementById('msg').innerHTML='',3500);}
-function show(v){const adm=(v==='admin'||v==='login'); ['searchRow','shopNote','cartBar','bottomNav','cartPill'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display=adm?'none':'';}); document.body.style.paddingBottom=adm?'24px':'';['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
+function show(v){const ld=document.getElementById('loader'); if(ld)ld.style.display='none'; const adm=(v==='admin'||v==='login'); ['searchRow','shopNote','cartBar','bottomNav','cartPill'].forEach(id=>{const el=document.getElementById(id); if(el)el.style.display=adm?'none':'';}); document.body.style.paddingBottom=adm?'24px':'';['catalogView','cartView','loginView','adminView','profileView','supportView'].forEach(id=>document.getElementById(id).classList.add('hidden'));
  document.getElementById({catalog:'catalogView',cart:'cartView',login:'loginView',admin:'adminView',profile:'profileView',support:'supportView'}[v]).classList.remove('hidden');
  if(tg){ if(v==='cart'){tg.MainButton.setText('Invia ordine'); tg.MainButton.show(); tg.MainButton.onClick(sendOrder);} else tg.MainButton.hide();
   if(v!=='catalog'){tg.BackButton.show(); tg.BackButton.onClick(()=>show('catalog'));} else tg.BackButton.hide(); }}
@@ -151,10 +152,11 @@ function renderGreeting(){const u=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user
   if(u.photo_url){const img=document.getElementById('uAvatar'); img.src=u.photo_url; img.classList.remove('hidden'); document.getElementById('uAvatarFb').classList.add('hidden');}
   else document.getElementById('uAvatarFb').textContent=(u.first_name||'R').charAt(0).toUpperCase();}}
 async function load(){renderGreeting();
- const s=await api('/api/settings'); document.getElementById('shopName').textContent=s.shop_name||'Negozio';
+ const [s,m,p,sel]=await Promise.all([api('/api/settings'),api('/api/me'),api('/api/products'),api('/api/sellers')]);
+ document.getElementById('shopName').textContent=s.shop_name||'Negozio';
  document.getElementById('shopNote').textContent=s.delivery_note||'';
  const mb=document.getElementById('maintBanner'); if(mb){mb.classList.toggle('hidden', s.maintenance!=='1'); mb.textContent='🛠 '+(s.maintenance_msg||'Negozio in manutenzione');}
- const m=await api('/api/me'); me=m.admin;
+ me=m.admin;
  document.getElementById('setupBox').classList.toggle('hidden', !!m.has_owner);
  document.getElementById('loginBox').classList.toggle('hidden', !m.has_owner);
  const tgu=m.telegram_user;
@@ -163,8 +165,8 @@ async function load(){renderGreeting();
  document.getElementById('setupBtn').textContent=(tgu&&tgu.id)?'Collega il mio ID e crea l\'accesso':'Crea accesso proprietario';
  document.getElementById('bindBox').classList.toggle('hidden', !(tgu&&tgu.id&&m.has_owner&&!me));
  if(tgu&&tgu.id)document.getElementById('bindInfo').textContent='ID Telegram rilevato: '+tgu.id+'. Inserisci il codice di setup per collegarlo all\'accesso proprietario ed entrare in Admin senza PIN.';
- const p=await api('/api/products'); products=p.products; renderCats(); renderGrid(); renderCatTiles(); renderHomeCards();
- const sel=await api('/api/sellers'); const cs=document.getElementById('cSeller');
+ products=p.products; renderCats(); renderGrid(); renderCatTiles(); renderHomeCards();
+ const cs=document.getElementById('cSeller');
  cs.innerHTML='<option value="">Nessuno / diretto</option>'+sel.sellers.map(x=>`<option value="${esc(x.seller_code)}">${esc(x.name)}</option>`).join('');
  if(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user){document.getElementById('cName').value=[tg.initDataUnsafe.user.first_name,tg.initDataUnsafe.user.last_name].filter(Boolean).join(' ');}
 }
@@ -232,7 +234,7 @@ document.getElementById('loginBtn').onclick=async()=>{try{const d=await api('/ap
  token=d.token; localStorage.setItem('shop_token',token); await load(); renderAdmin(); show('admin');}catch(e){toast(e.message);}};
 document.getElementById('logoutBtn').onclick=()=>{token=''; localStorage.removeItem('shop_token'); me=null; show('catalog');};
 function tab(name){['dashboard','products','orders','services','customers','coupons','bonus','team','logs','settings'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
- document.getElementById('tab-'+name).classList.remove('hidden');
+ const tel=document.getElementById('tab-'+name); tel.classList.remove('hidden'); if(!tel.innerHTML.trim())tel.innerHTML='<p class="mut">⏳ Caricamento…</p>';
  document.querySelectorAll('#adminTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===name));
  if(name==='dashboard')renderDashboard(); if(name==='products')renderProducts(); if(name==='orders')renderOrders(); if(name==='services')renderServices(); if(name==='customers')renderCustomers(); if(name==='coupons')renderCoupons(); if(name==='bonus')renderBonus(); if(name==='team')renderTeam(); if(name==='logs')renderLogs(); if(name==='settings')renderSettings();}
 function renderAdmin(startTab){const owner=me.role==='owner';
@@ -423,9 +425,12 @@ async function claimBonus(){try{const d=await api('/api/profile/bonus',{method:'
 function renewSub(pid){if(pid){cart[pid]=(cart[pid]||0)+1; renderCart(); show('cart'); toast('Servizio aggiunto al carrello per il rinnovo');}}
 
 function enterShop(){const sp=document.getElementById('splash'); if(sp){sp.classList.add('hidden'); sp.style.display='none';} try{localStorage.setItem('rainbow_welcomed','1');}catch(e){}}
-load().then(()=>{const q=new URLSearchParams(location.search);
+(async()=>{const q=new URLSearchParams(location.search);
+ try{const m0=await api('/api/me'); me=m0.admin;}catch(e){me=null;}
+ if(me&&(q.get('admin')||q.get('view')!=='shop')){show('admin'); renderAdmin(q.get('tab')||undefined); load().catch(e=>toast(e.message)); return;}
+ if(q.get('admin')){show('login'); load().catch(e=>toast(e.message)); return;}
+ await load(); show('catalog');
  let welcomed=false; try{welcomed=localStorage.getItem('rainbow_welcomed')==='1';}catch(e){}
  const sp=document.getElementById('splash'); if(!welcomed && !me && sp){sp.classList.remove('hidden'); sp.style.display='flex';}
- if(q.get('admin')){if(me){renderAdmin(q.get('tab')||undefined); show('admin');} else show('login');}
- else if(me&&q.get('view')!=='shop'){renderAdmin(); show('admin');}}).catch(e=>toast(e.message));
+})().catch(e=>toast(e.message));
 </script></body></html>
