@@ -58,6 +58,8 @@ body{padding-bottom:150px}
 .adminhead h2{margin:0}
 .formcard{background:linear-gradient(160deg,#17171f,#121218);border:1px solid var(--line);border-radius:16px;padding:6px 14px 14px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .fgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.fgrid input,.fgrid select,.fgrid textarea{width:100%;min-width:0;box-sizing:border-box}
+input[type=date]{min-width:0}
 .fgrid>div{min-width:0}
 .chk{display:flex;align-items:center;gap:8px;background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:11px;margin:8px 0;font-size:13px;color:var(--txt)}
 .chk input{width:auto;margin:0}
@@ -372,6 +374,6 @@ body.light ::-webkit-scrollbar-thumb{background:#d8cdb0}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-(function(){var tries=0;function load(){var sc=document.createElement('script');sc.src='/static/shop.js?v=20261214i';sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?'⏳ Connessione lenta, riprovo… ('+tries+')':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.';setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+(function(){var tries=0;function load(){var sc=document.createElement('script');sc.src='/static/shop.js?v=20261214j';sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?'⏳ Connessione lenta, riprovo… ('+tries+')':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.';setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3>⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 </body></html>
