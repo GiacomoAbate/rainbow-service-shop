@@ -74,11 +74,46 @@ def _cached_swr(key, ttl, fn):
                         with _swr_lock: _swr_busy.discard(key)
                 threading.Thread(target=_refresh, daemon=True).start()
         return hit[1]
-    val = fn(); _resp_cache[key] = (time.time(), val); return val
+    try:
+        val = fn()
+    except BaseException:
+        val = fn()
+    _resp_cache[key] = (time.time(), val); return val
 
 def _swr_last(key, default):
     hit = _resp_cache.get(key)
     return hit[1] if hit else default
+
+def _swr_peek(key, ttl, fn, fallback):
+    # Come _cached_swr ma non aspetta MAI il database: se la copia manca,
+    # avvia il caricamento in sottofondo e restituisce subito il ripiego.
+    # Usato dall'avvio: il boot deve rispondere in millisecondi anche
+    # mentre il database e' in stallo.
+    hit = _resp_cache.get(key)
+    if hit:
+        if time.time() - hit[0] >= ttl:
+            with _swr_lock:
+                start = key not in _swr_busy
+                if start: _swr_busy.add(key)
+            if start:
+                def _refresh():
+                    try: _resp_cache[key] = (time.time(), fn())
+                    except BaseException: pass
+                    finally:
+                        with _swr_lock: _swr_busy.discard(key)
+                threading.Thread(target=_refresh, daemon=True).start()
+        return hit[1]
+    with _swr_lock:
+        start = key not in _swr_busy
+        if start: _swr_busy.add(key)
+    if start:
+        def _load():
+            try: _resp_cache[key] = (time.time(), fn())
+            except BaseException: pass
+            finally:
+                with _swr_lock: _swr_busy.discard(key)
+        threading.Thread(target=_load, daemon=True).start()
+    return fallback
 
 # ---------- Sicurezza: limiti anti-abuso ----------
 import threading as _threading
@@ -99,8 +134,10 @@ def _rate_ok(key, limit, window=60):
 async def security_middleware(request, call_next):
     from fastapi.responses import JSONResponse as _JR
     ip = request.client.host if request.client else "?"
+    _cfip = request.headers.get("cf-connecting-ip")
     fwd = request.headers.get("x-forwarded-for")
-    if fwd: ip = fwd.split(",")[0].strip()
+    if _cfip: ip = _cfip.strip()
+    elif fwd: ip = fwd.split(",")[0].strip()
     clen = request.headers.get("content-length")
     _cap = 3_000_000 if (request.url.path.endswith("/photo") or request.url.path.endswith("/proof")) else 1_000_000
     if clen and clen.isdigit() and int(clen) > _cap:
@@ -1244,15 +1281,20 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     admin, tg = current_admin(authorization, x_telegram_init_data)
     _t_admin = time.perf_counter()
     ex = ThreadPoolExecutor(max_workers=4)
-    f_settings = ex.submit(settings)
+    def _settings_load():
+        c = db(); s2 = get_settings(c); c.close(); return s2
+    def _ann_load():
+        c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 20").fetchall(); c.close()
+        return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
+    f_settings = ex.submit(lambda: _swr_peek("settings", 60, _settings_load, {}))
     f_me = ex.submit(_me_core, admin, tg)
-    f_products = ex.submit(_products_core, admin)
-    f_ann = ex.submit(announcements_public)
+    f_products = ex.submit(lambda: _swr_peek("products_owner", 30, lambda: _products_load(admin), _swr_last("products_pub", {"products": []})) if (admin and admin["role"] == "owner") else _swr_peek("products_pub", 60, lambda: _products_load(None), {"products": []}))
+    f_ann = ex.submit(lambda: _swr_peek("announcements", 60, _ann_load, {"announcements": []}))
     _parts = {}
     _vals = {}
     _fb = {"settings": lambda: _swr_last("settings", {}),
            "me": lambda: {"admin": admin_public(admin), "telegram_user": tg, "has_owner": True},
-           "products": lambda: _swr_last("products_pub", []),
+           "products": lambda: _swr_last("products_pub", {"products": []}),
            "ann": lambda: {"announcements": _swr_last("announcements", [])}}
     for _nm, _f in (("settings", f_settings), ("me", f_me), ("products", f_products), ("ann", f_ann)):
         try:
@@ -1267,24 +1309,26 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         # (su reti mobili deboli quelle richieste cadono per strada).
         def _ex_jobs():
             _jobs = {
-                "/api/dashboard": lambda: _cached_swr("dashboard", 20, _dashboard_load),
-                "/api/orders": lambda: _cached_swr("orders_%s" % admin["id"], 12, lambda: _orders_load(admin)),
-                "/api/customers": lambda: _cached_swr("customers_list", 12, _customers_load),
-                "/api/subscriptions": lambda: _cached_swr("subs_%s" % admin["id"], 12, lambda: _subs_load(admin)),
-                "/api/coupons": lambda: _cached_swr("coupons_list", 12, _coupons_load),
-                "/api/categories": lambda: _cached_swr("categories_list", 30, _categories_load),
-                "/api/admins": lambda: _cached_swr("admins_list", 12, _admins_load),
-                "/api/admin/announcements": lambda: _cached_swr("ann_admin", 12, _ann_admin_load),
-                "/api/broadcast/segments": lambda: _cached_swr("segments", 20, _segments_load),
-                "/api/logs": lambda: _cached_swr("logs_list", 12, _logs_load),
-                "/api/backups": lambda: _cached_swr("backups_list", 30, _backups_load),
+                "/api/dashboard": lambda: _swr_peek("dashboard", 20, _dashboard_load, None),
+                "/api/orders": lambda: _swr_peek("orders_%s" % admin["id"], 12, lambda: _orders_load(admin), None),
+                "/api/customers": lambda: _swr_peek("customers_list", 12, _customers_load, None),
+                "/api/subscriptions": lambda: _swr_peek("subs_%s" % admin["id"], 12, lambda: _subs_load(admin), None),
+                "/api/coupons": lambda: _swr_peek("coupons_list", 12, _coupons_load, None),
+                "/api/categories": lambda: _swr_peek("categories_list", 30, _categories_load, None),
+                "/api/admins": lambda: _swr_peek("admins_list", 12, _admins_load, None),
+                "/api/admin/announcements": lambda: _swr_peek("ann_admin", 12, _ann_admin_load, None),
+                "/api/broadcast/segments": lambda: _swr_peek("segments", 20, _segments_load, None),
+                "/api/logs": lambda: _swr_peek("logs_list", 12, _logs_load, None),
+                "/api/backups": lambda: _swr_peek("backups_list", 30, _backups_load, None),
             }
             _ex2 = ThreadPoolExecutor(max_workers=11)
             _fs = {_k: _ex2.submit(_v) for _k, _v in _jobs.items()}
             _out = {}
             for _k, _f in _fs.items():
                 try:
-                    _out[_k] = _f.result(timeout=2.5)
+                    _v = _f.result(timeout=2.5)
+                    if _v is not None:
+                        _out[_k] = _v
                 except Exception:
                     pass
             _ex2.shutdown(wait=False)
@@ -1318,7 +1362,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214u", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -1509,7 +1553,7 @@ def translate_ep(body: TranslateIn, authorization: Optional[str] = Header(None),
 
 @app.post("/api/products")
 def create_product(body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    _cache_bust("products_pub")
+    _cache_bust("products_pub"); _cache_bust("products_owner")
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     if body.description and not body.description_en: body.description_en = translate_it_en(body.description)
     validate_product_input(body)
@@ -1545,7 +1589,7 @@ def notify_me(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
 
 @app.patch("/api/products/{pid}")
 def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    _cache_bust("products_pub")
+    _cache_bust("products_pub"); _cache_bust("products_owner")
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     if body.description and not body.description_en: body.description_en = translate_it_en(body.description)
     validate_product_input(body)
@@ -1638,7 +1682,7 @@ def get_photo(pid: int):
 
 @app.delete("/api/products/{pid}")
 def delete_product(pid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    _cache_bust("products_pub")
+    _cache_bust("products_pub"); _cache_bust("products_owner")
     require_perm(require_admin(authorization, x_telegram_init_data), "products")
     c = db(); c.execute("DELETE FROM products WHERE id=?", (pid,)); c.commit(); c.close()
     return {"ok": True}
@@ -1748,7 +1792,7 @@ def cart_state(body: CartStateIn, x_telegram_init_data: Optional[str] = Header(N
 @app.post("/api/orders")
 def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     _bust_lists()
-    _cache_bust("products_pub")
+    _cache_bust("products_pub"); _cache_bust("products_owner")
     if not body.items: raise HTTPException(400, "Carrello vuoto")
     _, tg = current_admin(authorization, x_telegram_init_data)
     c = db()
@@ -1972,7 +2016,7 @@ def _orders_load(admin):
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
 
 def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
-    _cache_bust("products_pub")
+    _cache_bust("products_pub"); _cache_bust("products_owner")
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
