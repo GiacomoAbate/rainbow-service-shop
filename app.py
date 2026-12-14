@@ -2013,7 +2013,7 @@ def delete_admin(aid: int, authorization: Optional[str] = Header(None), x_telegr
 def index():
     p = BASE / "static" / "index.html"
     if not p.exists(): p = BASE / "index.html"
-    return FileResponse(p, headers={"Cache-Control": "no-store, must-revalidate"})
+    return FileResponse(p, headers={"Cache-Control": "public, max-age=600, stale-while-revalidate=86400"})
 
 @app.get("/welcome.jpg")
 def welcome_photo():
