@@ -2601,12 +2601,36 @@ def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None),
     c.commit(); c.close()
     return {"recipients": len(targets)}
 
+def _dash_empty():
+    return {"users": 0, "customers": 0, "orders_pending": 0, "orders_completed": 0,
+            "revenue_day": 0, "revenue_week": 0, "revenue_month": 0, "visitors": 0,
+            "buyers": 0, "visit_pct": 0, "buy_pct": 0, "conversion_pct": 0, "buyers_pct": 0,
+            "top_revenue": [], "top_views": [], "pending_old": 0,
+            "revenue_7d": [{"day": "", "cents": 0}] * 7, "balances_total": 0,
+            "products_active": 0, "products_out": 0, "subs_active": 0, "subs_expiring": 0,
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "expiring": [], "inactive": []}
+
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "stats")
-    return _cached_swr("dashboard", 20, _dashboard_load)
+    # La Dashboard risponde sempre entro pochi secondi: se il database si
+    # inceppa, serve l'ultima copia nota (o zeri) invece di far aspettare.
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    _ex = _TPE(max_workers=1)
+    try:
+        return _ex.submit(_cached_swr, "dashboard", 20, _dashboard_load).result(timeout=4)
+    except Exception:
+        return _swr_last("dashboard", _dash_empty())
+    finally:
+        _ex.shutdown(wait=False)
 
 def _dashboard_load():
+    try:
+        return _dashboard_load_inner()
+    except BaseException:
+        return _swr_last("dashboard", _dash_empty())
+
+def _dashboard_load_inner():
     c = db(); now = int(time.time()); day = 86400
     agg = c.execute("""SELECT
       (SELECT COUNT(*) FROM bot_users) users,
