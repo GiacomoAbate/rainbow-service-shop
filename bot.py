@@ -336,20 +336,34 @@ def welcome_keyboard(role, perms=None, lang="it", shop_url=None):
     rows = []
     if PUBLIC_URL:
         rows.append([{"text": "🛍️ OPEN THE SHOP" if en else "🛍️ APRI IL NEGOZIO", "web_app": {"url": shop_url or SHOP_URL}}])
-    if PUBLIC_URL:
-        rows.append([{"text": "📢 Announcements" if en else "📢 Annunci", "callback_data": "annunci"},
-                     {"text": "🎁 Gifts" if en else "🎁 Regali", "web_app": {"url": PUBLIC_URL + "/?view=gifts"}}])
     rows.append([{"text": "📦 My Orders" if en else "📦 I miei ordini", "callback_data": "orders"},
                  {"text": "📺 My Services" if en else "📺 I miei servizi", "callback_data": "services"}])
-    rows.append([{"text": "👤 Profile" if en else "👤 Profilo", "callback_data": "profile"},
-                 {"text": "👑 Balance" if en else "👑 Saldo", "callback_data": "balance"}])
-    rows.append([{"text": "🎁 Referral", "callback_data": "referral"},
-                 {"text": "❓ FAQ", "callback_data": "faq"}])
-    rows.append([{"text": "🆘 Support" if en else "🆘 Assistenza", "callback_data": "support"},
-                 {"text": "🆔 My ID" if en else "🆔 Il mio ID", "callback_data": "myid"}])
+    _r3 = [{"text": "👤 My Account" if en else "👤 Il mio account", "callback_data": "account"},
+           {"text": "🆘 Help" if en else "🆘 Aiuto", "callback_data": "help"}]
+    rows.append(_r3)
+    if PUBLIC_URL:
+        rows.append([{"text": "🎁 Gifts" if en else "🎁 Regali", "web_app": {"url": PUBLIC_URL + "/?view=gifts"}},
+                     {"text": "📢 Announcements" if en else "📢 Annunci", "callback_data": "annunci"}])
     if role in ("owner", "subadmin"):
         rows.append([{"text": "⚙️ Impostazioni", "callback_data": "settings"}])
     return {"inline_keyboard": rows}
+
+def account_keyboard(lang="it"):
+    en = lang == "en"
+    return {"inline_keyboard": [
+        [{"text": "👤 Profile" if en else "👤 Profilo", "callback_data": "profile"},
+         {"text": "👑 Balance" if en else "👑 Saldo", "callback_data": "balance"}],
+        [{"text": "🎁 Referral", "callback_data": "referral"},
+         {"text": "🆔 My ID" if en else "🆔 Il mio ID", "callback_data": "myid"}],
+        [{"text": "⬅️ Back" if en else "⬅️ Indietro", "callback_data": "welcome"}]]}
+
+def help_keyboard(lang="it"):
+    en = lang == "en"
+    return {"inline_keyboard": [
+        [{"text": "❓ FAQ", "callback_data": "faq"},
+         {"text": "📢 Announcements" if en else "📢 Annunci", "callback_data": "annunci"}],
+        [{"text": "🆘 Support" if en else "🆘 Assistenza", "callback_data": "support"}],
+        [{"text": "⬅️ Back" if en else "⬅️ Indietro", "callback_data": "welcome"}]]}
 
 def settings_keyboard(role, perms=None):
     perms = perms or []
@@ -544,10 +558,10 @@ def handle_callback(cq):
                 _seen.add(_it["product_id"])
                 _rows.append([{"text": ("🔁 Renew: " if _en else "🔁 Rinnova: ") + (_it["name"] or "")[:28], "web_app": {"url": PUBLIC_URL + "/?add=" + str(_it["product_id"]) + "&days=" + str(_it["duration_days"] or 0)}}])
         except Exception: pass
-        _kb = {"inline_keyboard": _rows + [[{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "welcome"}]]} if _rows else with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user))
+        _kb = {"inline_keyboard": _rows + [[{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "help"}]]} if _rows else with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user))
         edit_msg(chat, mid, my_orders(user.get("id"), lang_of(user)), _kb, has_photo)
     elif data == "myid":
-        edit_msg(chat, mid, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>", with_back(welcome_keyboard(role)), has_photo)
+        edit_msg(chat, mid, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>", account_keyboard(lang_of(user)), has_photo)
     elif data == "payments":
         edit_msg(chat, mid, payments_text(user.get("id")), with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
     elif data == "stats" and (role == "owner" or "stats" in admin_perms(user.get("id"))):
@@ -594,12 +608,18 @@ def handle_callback(cq):
         export_csv(chat)
     elif data == "settings" and role in ("owner", "subadmin"):
         edit_msg(chat, mid, "⚙️ <b>Impostazioni</b>\n\nScegli cosa vuoi gestire:", settings_keyboard(role, admin_perms(user.get("id"))), has_photo)
+    elif data == "account":
+        _en = lang_of(user) == "en"
+        edit_msg(chat, mid, ("👤 <b>My Account</b>\n\nProfile, balance, referral and your Telegram ID." if _en else "👤 <b>Il mio account</b>\n\nProfilo, saldo, referral e il tuo ID Telegram."), account_keyboard(lang_of(user)), has_photo)
+    elif data == "help":
+        _en = lang_of(user) == "en"
+        edit_msg(chat, mid, ("🆘 <b>Help</b>\n\nFrequently asked questions, announcements and support." if _en else "🆘 <b>Aiuto</b>\n\nDomande frequenti, annunci e assistenza."), help_keyboard(lang_of(user)), has_photo)
     elif data == "welcome":
         edit_msg(chat, mid, welcome_caption(user), welcome_keyboard(role, admin_perms(user.get("id")), lang_of(user)), has_photo)
     elif data == "profile":
-        edit_msg(chat, mid, profile_text(user), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
+        edit_msg(chat, mid, profile_text(user), account_keyboard(lang_of(user)), has_photo)
     elif data == "balance":
-        edit_msg(chat, mid, balance_text(user), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
+        edit_msg(chat, mid, balance_text(user), account_keyboard(lang_of(user)), has_photo)
     elif data == "services":
         _en = lang_of(user) == "en"; _rows = []
         try:
@@ -618,7 +638,7 @@ def handle_callback(cq):
         except Exception: pass
         _rlink = f"https://t.me/RainbowServiceShopBot?start=ref_{_code}" if _code else ""
         _rows = ([[{"text": "📤 Condividi il mio link", "url": "https://t.me/share/url?url=" + _q(_rlink) + "&text=" + _q("Prova Rainbow Service Shop: abbonamenti streaming premium 🌈")}]] if _rlink else [])
-        edit_msg(chat, mid, referral_text(user), with_back({"inline_keyboard": _rows}, "welcome", lang_of(user)), has_photo)
+        edit_msg(chat, mid, referral_text(user), with_back({"inline_keyboard": _rows}, "account", lang_of(user)), has_photo)
     elif data == "annunci":
         try:
             c = db(); _rows = c.execute("SELECT title,text,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 10").fetchall(); c.close()
@@ -628,17 +648,17 @@ def handle_callback(cq):
             _txt = "📢 <b>Annunci</b>\n\n" + "\n\n".join(("📌 " if r["pinned"] else "") + f"<b>{html.escape(r['title'] or 'Annuncio')}</b>\n{html.escape(r['text'])}" for r in _rows)
         else:
             _txt = "📢 <b>Annunci</b>\n\nNessun annuncio al momento."
-        _kb = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": SHOP_URL}}], [{"text": "⬅️ Indietro", "callback_data": "welcome"}]]} if PUBLIC_URL else with_back(welcome_keyboard(role, admin_perms(user.get("id"))), "welcome")
+        _kb = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": SHOP_URL}}], [{"text": "⬅️ Indietro", "callback_data": "help"}]]} if PUBLIC_URL else help_keyboard(lang_of(user))
         edit_msg(chat, mid, _txt, _kb, has_photo); return
     elif data == "faq":
         _en = lang_of(user) == "en"
         _blocks = faq_blocks(user)
         if _blocks:
             _rows = [[{"text": q[:60], "callback_data": f"faq_q_{i}"}] for i, (q, a) in enumerate(_blocks)]
-            _rows.append([{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "welcome"}])
+            _rows.append([{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "help"}])
             edit_msg(chat, mid, ("❓ <b>Frequently asked questions</b>\n\nTap a question:" if _en else "❓ <b>Domande frequenti</b>\n\nTocca una domanda:"), {"inline_keyboard": _rows}, has_photo)
         else:
-            edit_msg(chat, mid, ("❓ <b>FAQ</b>\n\nNo questions yet." if _en else "❓ <b>FAQ</b>\n\nNessuna domanda ancora."), with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user)), has_photo)
+            edit_msg(chat, mid, ("❓ <b>FAQ</b>\n\nNo questions yet." if _en else "❓ <b>FAQ</b>\n\nNessuna domanda ancora."), help_keyboard(lang_of(user)), has_photo)
     elif data.startswith("faq_q_"):
         _en = lang_of(user) == "en"
         _blocks = faq_blocks(user)
