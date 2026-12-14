@@ -927,15 +927,20 @@ def _translate_backfill():
 threading.Thread(target=_translate_backfill, daemon=True).start()
 
 def _warm_caches():
-    # Riscalda le copie in memoria all'avvio: la prima apertura dopo un
-    # riavvio non deve pagare il caricamento a freddo.
-    for _name in ("settings", "announcements_public"):
-        try: globals()[_name]()
-        except BaseException: pass
-    for _fn in (lambda: _products_core(None), lambda: _cached_swr("dashboard", 20, _dashboard_load), lambda: _cached_swr("categories_list", 30, _categories_load)):
-        try: _fn()
-        except BaseException: pass
-
+    # Riscalda le copie in memoria all'avvio, in parallelo: la prima
+    # apertura dopo un riavvio non deve pagare il caricamento a freddo,
+    # e un database lento su una voce non deve bloccare le altre.
+    _jobs = (settings, announcements_public,
+             lambda: _products_core(None),
+             lambda: _cached_swr("dashboard", 20, _dashboard_load),
+             lambda: _cached_swr("categories_list", 30, _categories_load))
+    for _fn in _jobs:
+        def _one(f=_fn):
+            try:
+                f()
+            except BaseException:
+                pass
+        threading.Thread(target=_one, daemon=True).start()
 # ---------- Backup automatico ----------
 BACKUP_TABLES = ("settings", "categories", "products", "admins", "customers", "orders",
                  "order_items", "subscriptions", "balance_movements", "coupons",
@@ -1220,7 +1225,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
            "ann": lambda: {"announcements": _swr_last("announcements", [])}}
     for _nm, _f in (("settings", f_settings), ("me", f_me), ("products", f_products), ("ann", f_ann)):
         try:
-            _vals[_nm] = _f.result(timeout=3)
+            _vals[_nm] = _f.result(timeout=2.5)
         except Exception:
             _vals[_nm] = _fb[_nm]()
         _parts[_nm] = round((time.perf_counter() - _t_admin) * 1000)
