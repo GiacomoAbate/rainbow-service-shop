@@ -1055,8 +1055,12 @@ def _db_warm_once():
 
 def _db_warm_loop():
     while True:
-        time.sleep(30)
+        time.sleep(10)
         _db_warm_once()
+        try:
+            settings(); products(); announcements_public()
+        except Exception:
+            pass
 
 @app.on_event("startup")
 def _start_keepalive():
@@ -1114,7 +1118,17 @@ def _has_owner():
         c = db(); n = c.execute("SELECT COUNT(*) n FROM admins WHERE role='owner'").fetchone()["n"]; c.close(); return n > 0
     return _cached("has_owner", 300, _load)
 
+_me_cache = {}
 def _me_core(admin, tg):
+    _mk = (str(tg.get("id")) if tg else "", admin["id"] if admin else 0)
+    _hit = _me_cache.get(_mk)
+    if _hit and time.time() - _hit[0] < 10:
+        return _hit[1]
+    _res = _me_core_fresh(admin, tg)
+    _me_cache[_mk] = (time.time(), _res)
+    return _res
+
+def _me_core_fresh(admin, tg):
     has_owner = _has_owner()
     if tg:
         c = db()
