@@ -1040,8 +1040,12 @@ def _db_warm_once():
     conns = []
     try:
         conns = [db() for _ in range(4)]
+        warm_q = ["SELECT value FROM settings LIMIT 1",
+                  "SELECT id FROM products LIMIT 1",
+                  "SELECT id FROM announcements LIMIT 1",
+                  "SELECT id FROM customers LIMIT 1"]
         with ThreadPoolExecutor(max_workers=4) as ex:
-            list(ex.map(lambda c: c.execute("SELECT 1"), conns))
+            list(ex.map(lambda cq: cq[0].execute(cq[1]), zip(conns, warm_q)))
     except Exception:
         pass
     finally:
@@ -1051,7 +1055,7 @@ def _db_warm_once():
 
 def _db_warm_loop():
     while True:
-        time.sleep(60)
+        time.sleep(30)
         _db_warm_once()
 
 @app.on_event("startup")
