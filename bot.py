@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214l") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214m") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -722,6 +722,15 @@ def run_bot():
             print("Menu button attuale:", (chk.get("result") or {}).get("type"), (chk.get("result") or {}).get("text"))
         except Exception as e:
             print("Menu button errore:", e)
+    if PUBLIC_URL and PUBLIC_URL.startswith("https://"):
+        try:
+            _c = db(); _uids = [r[0] for r in _c.execute("SELECT telegram_id FROM bot_users LIMIT 500").fetchall()]; _c.close()
+            for _uid in _uids:
+                try: api_call("setChatMenuButton", {"chat_id": int(_uid), "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": SHOP_URL}}})
+                except Exception: pass
+            print("Menu button utenti aggiornati:", len(_uids))
+        except Exception as e:
+            print("Menu button utenti errore:", e)
     from concurrent.futures import ThreadPoolExecutor
     import threading as _th
     _pool = ThreadPoolExecutor(max_workers=8)
