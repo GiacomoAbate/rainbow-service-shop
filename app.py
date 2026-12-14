@@ -1046,7 +1046,7 @@ def _db_warm_once():
                   "SELECT id FROM customers LIMIT 1"]
         with ThreadPoolExecutor(max_workers=4) as ex:
             list(ex.map(lambda cq: cq[0].execute(cq[1]), zip(conns, warm_q)))
-    except Exception:
+    except BaseException:
         pass
     finally:
         for c in conns:
@@ -1056,10 +1056,12 @@ def _db_warm_once():
 def _db_warm_loop():
     while True:
         time.sleep(10)
-        _db_warm_once()
         try:
+            _db_warm_once()
             settings(); products(); announcements_public()
-        except Exception:
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:
             pass
 
 @app.on_event("startup")
