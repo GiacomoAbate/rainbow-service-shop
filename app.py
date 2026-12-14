@@ -45,8 +45,15 @@ def _cached(key, ttl, fn):
     if hit and now - hit[0] < ttl: return hit[1]
     val = fn(); _resp_cache[key] = (now, val); return val
 
+def _bust_lists():
+    _cache_bust("orders_*", "subs_*", "customers_list", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard")
+
 def _cache_bust(*keys):
-    for k in keys: _resp_cache.pop(k, None)
+    for k in keys:
+        if k.endswith("*"):
+            for kk in [x for x in _resp_cache if x.startswith(k[:-1])]: _resp_cache.pop(kk, None)
+        else:
+            _resp_cache.pop(k, None)
 
 _swr_busy = set()
 _swr_lock = threading.Lock()
@@ -1594,6 +1601,7 @@ def customer_identities(cid: int, authorization: Optional[str] = Header(None), x
 
 @app.patch("/api/customers/{cid}/note")
 def set_customer_note(cid: int, body: NoteIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "customers")
     c = db(); c.execute("UPDATE customers SET admin_note=? WHERE id=?", (body.note[:500], cid)); c.commit(); c.close()
     return {"ok": True}
@@ -1615,6 +1623,7 @@ def cart_state(body: CartStateIn, x_telegram_init_data: Optional[str] = Header(N
 
 @app.post("/api/orders")
 def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     _cache_bust("products_pub")
     if not body.items: raise HTTPException(400, "Carrello vuoto")
     _, tg = current_admin(authorization, x_telegram_init_data)
@@ -1821,6 +1830,9 @@ def order_with_items(c, r):
 @app.get("/api/orders")
 def orders(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
+    return _cached_swr("orders_%s" % admin["id"], 12, lambda: _orders_load(admin))
+
+def _orders_load(admin):
     c = db()
     rows = c.execute("SELECT o.*, cu.telegram_id cust_tid, bu.username cust_username , (SELECT COUNT(*) FROM order_proofs pr WHERE pr.order_id=o.id) has_proof FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY o.id DESC").fetchall()
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
@@ -1910,13 +1922,16 @@ class AnnouncementIn(BaseModel):
 @app.get("/api/admin/announcements")
 def announcements_admin(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    return _cached_swr("ann_admin", 12, _ann_admin_load)
+
+def _ann_admin_load():
     c = db(); rows = c.execute("SELECT * FROM announcements ORDER BY pinned DESC, id DESC LIMIT 30").fetchall(); c.close()
     return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "pinned": r["pinned"], "active": r["active"], "created_at": r["created_at"], "created_by": r["created_by"]} for r in rows]}
 
 @app.post("/api/admin/announcements")
 def announcements_create(body: AnnouncementIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
-    _cache_bust("announcements")
+    _cache_bust("announcements", "ann_admin")
     if not (body.text or "").strip(): raise HTTPException(400, "Scrivi il testo dell'annuncio")
     _title = (body.title or "").strip()[:120]; _text = body.text.strip()[:2000]
     _title_en = translate_it_en(_title) if _title else ""
@@ -1928,7 +1943,7 @@ def announcements_create(body: AnnouncementIn, authorization: Optional[str] = He
 @app.patch("/api/admin/announcements/{aid}")
 def announcements_patch(aid: int, body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
-    _cache_bust("announcements")
+    _cache_bust("announcements", "ann_admin")
     c = db()
     if not c.execute("SELECT id FROM announcements WHERE id=?", (aid,)).fetchone(): c.close(); raise HTTPException(404, "Annuncio non trovato")
     if "active" in body: c.execute("UPDATE announcements SET active=? WHERE id=?", (1 if body["active"] else 0, aid))
@@ -1938,7 +1953,7 @@ def announcements_patch(aid: int, body: dict, authorization: Optional[str] = Hea
 @app.delete("/api/admin/announcements/{aid}")
 def announcements_delete(aid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
-    _cache_bust("announcements")
+    _cache_bust("announcements", "ann_admin")
     c = db()
     if not c.execute("SELECT id FROM announcements WHERE id=?", (aid,)).fetchone(): c.close(); raise HTTPException(404, "Annuncio non trovato")
     c.execute("DELETE FROM announcements WHERE id=?", (aid,)); c.commit(); c.close(); return {"ok": True}
@@ -1999,6 +2014,7 @@ def broadcast_cancel(bid: int, authorization: Optional[str] = Header(None), x_te
 
 @app.post("/api/orders/manual")
 def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
     if body.status not in ("In attesa", "Confermato", "Completato"): raise HTTPException(400, "Stato non valido")
     c = db(); st = get_settings(c)
@@ -2067,6 +2083,7 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
 
 @app.post("/api/orders/{oid}/cancel-mine")
 def cancel_my_order(oid: int, x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     _, tg = current_admin(None, x_telegram_init_data)
     if not tg: raise HTTPException(401, "Apri il negozio da Telegram")
     c = db(); r = c.execute("SELECT o.status, cu.telegram_id FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.id=?", (oid,)).fetchone()
@@ -2078,6 +2095,7 @@ def cancel_my_order(oid: int, x_telegram_init_data: Optional[str] = Header(None)
 
 @app.patch("/api/orders/{oid}")
 def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
@@ -2118,6 +2136,9 @@ def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Heade
 @app.get("/api/customers")
 def customers(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "customers")
+    return _cached_swr("customers_list", 12, _customers_load)
+
+def _customers_load():
     c = db()
     rows = c.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
     out = []
@@ -2139,6 +2160,7 @@ class CreditsAdjust(BaseModel):
 
 @app.patch("/api/customers/{cid}/credits-adjust")
 def credits_adjust(cid: int, body: CreditsAdjust, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data)
     if admin["role"] != "owner": raise HTTPException(403, "Solo il proprietario modifica i crediti")
     c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
@@ -2151,6 +2173,7 @@ def credits_adjust(cid: int, body: CreditsAdjust, authorization: Optional[str] =
 
 @app.patch("/api/customers/{cid}/block")
 def block_customer(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     require_perm(require_admin(authorization, x_telegram_init_data), "customers")
     c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
@@ -2172,11 +2195,15 @@ def customer_balance(cid: int, body: BalanceIn, authorization: Optional[str] = H
 @app.get("/api/admins")
 def admins(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
+    return _cached_swr("admins_list", 12, _admins_load)
+
+def _admins_load():
     c = db(); rows = c.execute("SELECT * FROM admins ORDER BY role DESC,name").fetchall(); c.close()
     return {"admins": [admin_public(r) for r in rows]}
 
 @app.post("/api/admins")
 def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     require_admin(authorization, x_telegram_init_data, owner_only=True)
     tid = (body.telegram_id or "").strip()
     if tid and not tid.isdigit(): raise HTTPException(400, "ID Telegram non valido: deve essere un numero")
@@ -2211,6 +2238,7 @@ def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_t
 
 @app.patch("/api/admins/{aid}")
 def patch_admin(aid: int, body: AdminPatch, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db(); r = c.execute("SELECT * FROM admins WHERE id=?", (aid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Admin non trovato")
@@ -2226,6 +2254,7 @@ def patch_admin(aid: int, body: AdminPatch, authorization: Optional[str] = Heade
 
 @app.delete("/api/admins/{aid}")
 def delete_admin(aid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     if aid == admin["id"]: raise HTTPException(400, "Non puoi eliminare te stesso")
     c = db(); c.execute("UPDATE orders SET seller_admin_id=NULL WHERE seller_admin_id=?", (aid,))
@@ -2268,6 +2297,9 @@ def tg_customer(x_telegram_init_data, create=False):
 def profile(x_telegram_init_data: Optional[str] = Header(None)):
     cust, tg = tg_customer(x_telegram_init_data, create=True)
     if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
+    return _cached_swr("profile_%s" % cust["id"], 15, lambda: _profile_load(cust))
+
+def _profile_load(cust):
     c = db()
     cust = c.execute("SELECT * FROM customers WHERE id=?", (cust["id"],)).fetchone()
     lvl, pct = vip_level(c, cust)
@@ -2316,6 +2348,7 @@ def profile(x_telegram_init_data: Optional[str] = Header(None)):
 
 @app.post("/api/profile/bonus")
 def claim_bonus(x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     cust, tg = tg_customer(x_telegram_init_data, create=True)
     if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
     c = db(); st = get_settings(c)
@@ -2349,11 +2382,15 @@ def coupon_validate(body: dict, x_telegram_init_data: Optional[str] = Header(Non
 @app.get("/api/coupons")
 def coupons_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "coupons")
+    return _cached_swr("coupons_list", 12, _coupons_load)
+
+def _coupons_load():
     c = db(); rows = c.execute("SELECT cp.*, (SELECT COUNT(*) FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=cp.id AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))) uses FROM coupons cp ORDER BY id DESC").fetchall(); c.close()
     return {"coupons": [dict(r) for r in rows]}
 
 @app.post("/api/coupons")
 def coupon_create(body: CouponIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "coupons")
     c = db()
     try:
@@ -2367,6 +2404,7 @@ def coupon_create(body: CouponIn, authorization: Optional[str] = Header(None), x
 
 @app.patch("/api/coupons/{cid}")
 def coupon_patch(cid: int, body: CouponIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "coupons")
     c = db()
     c.execute("UPDATE coupons SET code=?,kind=?,value=?,expires_at=?,max_uses=?,max_per_customer=?,min_order_cents=?,active=? WHERE id=?",
@@ -2378,6 +2416,7 @@ def coupon_patch(cid: int, body: CouponIn, authorization: Optional[str] = Header
 
 @app.delete("/api/coupons/{cid}")
 def coupon_delete(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "coupons")
     c = db(); c.execute("DELETE FROM coupons WHERE id=?", (cid,))
     log_admin(c, admin["username"], "coupon_delete", str(cid))
@@ -2385,6 +2424,7 @@ def coupon_delete(cid: int, authorization: Optional[str] = Header(None), x_teleg
 
 @app.patch("/api/customers/{cid}/balance-adjust")
 def balance_adjust(cid: int, body: BalanceAdjust, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
@@ -2396,6 +2436,7 @@ def balance_adjust(cid: int, body: BalanceAdjust, authorization: Optional[str] =
 
 @app.patch("/api/customers/{cid}/vip")
 def vip_set(cid: int, body: VipIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     if body.level and body.level not in ("Bronze", "Silver", "Gold", "Reseller"): raise HTTPException(400, "Livello non valido")
     c = db(); c.execute("UPDATE customers SET vip_override=? WHERE id=?", (body.level or None, cid))
@@ -2407,6 +2448,9 @@ def vip_set(cid: int, body: VipIn, authorization: Optional[str] = Header(None), 
 @app.get("/api/subscriptions")
 def subscriptions_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
+    return _cached_swr("subs_%s" % admin["id"], 12, lambda: _subs_load(admin))
+
+def _subs_load(admin):
     c = db()
     if admin["role"] == "owner":
         rows = c.execute("SELECT s.*, cu.name customer_name FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id ORDER BY s.expires_at ASC").fetchall()
@@ -2428,6 +2472,7 @@ def sub_credentials(sid: int, body: CredentialsIn, authorization: Optional[str] 
 
 @app.patch("/api/subscriptions/{sid}/extend")
 def sub_extend(sid: int, body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
     days = int(body.get("days", 0))
     c = db(); r = c.execute("SELECT * FROM subscriptions WHERE id=?", (sid,)).fetchone()
@@ -2440,6 +2485,7 @@ def sub_extend(sid: int, body: dict, authorization: Optional[str] = Header(None)
 
 @app.post("/api/subscriptions")
 def create_subscription(body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
     name = (body.get("customer_name") or "").strip()
     pname = (body.get("product_name") or "").strip()
@@ -2476,6 +2522,7 @@ def create_subscription(body: dict, authorization: Optional[str] = Header(None),
 
 @app.post("/api/subscriptions/import")
 def import_subscriptions(body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
     text = body.get("text") or ""
     dry = bool(body.get("dry_run"))
@@ -2551,11 +2598,15 @@ def delete_subscription(sid: int, authorization: Optional[str] = Header(None), x
 
 @app.get("/api/categories")
 def categories_list():
+    return _cached_swr("categories_list", 30, _categories_load)
+
+def _categories_load():
     c = db(); rows = c.execute("SELECT * FROM categories ORDER BY sort, name").fetchall(); c.close()
     return {"categories": [dict(r) for r in rows]}
 
 @app.post("/api/categories")
 def category_create(body: CategoryIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     c = db()
     try:
@@ -2577,6 +2628,7 @@ def category_patch(cid: int, body: CategoryIn, authorization: Optional[str] = He
 
 @app.delete("/api/categories/{cid}")
 def category_delete(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     c = db(); c.execute("DELETE FROM categories WHERE id=?", (cid,))
     log_admin(c, admin["username"], "category_delete", str(cid))
