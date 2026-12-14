@@ -241,6 +241,16 @@ def init_db():
         c.execute("INSERT INTO settings(key,value) VALUES('credits_disc_off_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
         c.execute("INSERT INTO settings(key,value) VALUES('credits_discounts','0') ON CONFLICT(key) DO UPDATE SET value='0'")
         c.commit()
+    _wa = c.execute("SELECT value FROM settings WHERE key='welcome_ann_v1'").fetchone()
+    if not _wa:
+        c.execute("INSERT INTO settings(key,value) VALUES('welcome_ann_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+        c.execute("INSERT INTO announcements(title,text,title_en,text_en,pinned,active,created_by,created_at) VALUES(?,?,?,?,1,1,'Muse',?)",
+                  ("🎉 Benvenuto in Rainbow Service Shop!",
+                   "Ciao e benvenuto! 🌈\n\nQui trovi i tuoi servizi streaming preferiti: scegli il piano che fa per te, invia l'ordine e ti scriviamo su Telegram per completare tutto in pochi minuti.\n\n🎁 Per il tuo primo ordine usa il coupon BENVENUTO10: -10% di sconto!\n\n💬 Dubbi o domande? Scrivici in assistenza, rispondiamo noi di persona.\n\nBuono shopping! 🛍️",
+                   "🎉 Welcome to Rainbow Service Shop!",
+                   "Hello and welcome! 🌈\n\nHere you will find your favourite streaming services: pick the plan that suits you, send your order and we will message you on Telegram to complete everything in a few minutes.\n\n🎁 For your first order use coupon BENVENUTO10: 10% off!\n\n💬 Any questions? Message our support, we reply personally.\n\nHappy shopping! 🛍️",
+                   int(time.time())))
+        c.commit()
     _jv = c.execute("SELECT value FROM settings WHERE key='joytv_v1'").fetchone()
     if not _jv or _jv["value"] != "1":
         c.execute("INSERT INTO settings(key,value) VALUES('joytv_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
