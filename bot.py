@@ -409,8 +409,8 @@ def welcome_caption(user):
             "✨ <i>The ultimate streaming experience.</i>\n"
             "✅ Premium quality, exclusive catalog.\n"
             "🛒 Order in a few taps, right from Telegram.\n"
-            f"👑 <b>Your balance: {bal}</b>\n\n"
-            "━━━━━━━━━━━━━━━\n\n"
+            f"👑 <b>Your balance: {bal}</b>\n"
+            "━━━━━━━━━━━━━━━\n"
             "👇 <b>Choose an option:</b>" + maint
         )
     return (
@@ -420,8 +420,8 @@ def welcome_caption(user):
         "✨ <i>Un'esperienza streaming definitiva.</i>\n"
         "✅ Qualità premium, catalogo esclusivo.\n"
         "🛒 Ordina in pochi tocchi, direttamente da Telegram.\n"
-        f"👑 <b>Il tuo saldo: {bal}</b>\n\n"
-        "━━━━━━━━━━━━━━━\n\n"
+        f"👑 <b>Il tuo saldo: {bal}</b>\n"
+        "━━━━━━━━━━━━━━━\n"
         "👇 <b>Seleziona un'opzione:</b>" + maint
     )
 
