@@ -1229,16 +1229,67 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         except Exception:
             _vals[_nm] = _fb[_nm]()
         _parts[_nm] = round((time.perf_counter() - _t_admin) * 1000)
+    _extra = {}
+    if admin:
+        # Pacchetto Admin completo nell'unica richiesta di avvio: le sezioni
+        # si aprono gia piene, senza dipendere da una richiesta per tocco
+        # (su reti mobili deboli quelle richieste cadono per strada).
+        def _ex_jobs():
+            _jobs = {
+                "/api/dashboard": lambda: _cached_swr("dashboard", 20, _dashboard_load),
+                "/api/orders": lambda: _cached_swr("orders_%s" % admin["id"], 12, lambda: _orders_load(admin)),
+                "/api/customers": lambda: _cached_swr("customers_list", 12, _customers_load),
+                "/api/subscriptions": lambda: _cached_swr("subs_%s" % admin["id"], 12, lambda: _subs_load(admin)),
+                "/api/coupons": lambda: _cached_swr("coupons_list", 12, _coupons_load),
+                "/api/categories": lambda: _cached_swr("categories_list", 30, _categories_load),
+                "/api/admins": lambda: _cached_swr("admins_list", 12, _admins_load),
+                "/api/admin/announcements": lambda: _cached_swr("ann_admin", 12, _ann_admin_load),
+            }
+            _ex2 = ThreadPoolExecutor(max_workers=8)
+            _fs = {_k: _ex2.submit(_v) for _k, _v in _jobs.items()}
+            _out = {}
+            for _k, _f in _fs.items():
+                try:
+                    _out[_k] = _f.result(timeout=2.5)
+                except Exception:
+                    pass
+            _ex2.shutdown(wait=False)
+            return _out
+        _fx = ex.submit(_ex_jobs)
+        try:
+            _extra = _fx.result(timeout=3)
+        except Exception:
+            _extra = {}
+    if tg:
+        def _prof_job():
+            try:
+                _c = db()
+                _cu = _c.execute("SELECT * FROM customers WHERE telegram_id=?", (tg["id"],)).fetchone()
+                _c.close()
+                if _cu:
+                    return _cached_swr("profile_%s" % _cu["id"], 15, lambda: _profile_load(_cu))
+            except BaseException:
+                pass
+            return None
+        _fp = ex.submit(_prof_job)
+        try:
+            _pv = _fp.result(timeout=2.5)
+            if _pv:
+                _extra["/api/profile"] = _pv
+        except Exception:
+            pass
     ex.shutdown(wait=False)
     _hdr = "admin=%d settings=%d me=%d products=%d ann=%d total=%d" % (
         round((_t_admin - _t0) * 1000), _parts["settings"], _parts["me"],
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    return JSONResponse({"settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
-            "announcements": _vals["ann"]["announcements"]},
-            headers={"X-Boot-Ms": _hdr})
+            "announcements": _vals["ann"]["announcements"]}
+    if _extra:
+        _payload["extra"] = _extra
+    return JSONResponse(_payload, headers={"X-Boot-Ms": _hdr})
 
 @app.put("/api/settings")
 def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
