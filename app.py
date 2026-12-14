@@ -120,11 +120,14 @@ async def _guarded(request, call_next, ip):
     if _osec and path != "/api/health":
         import hmac as _hm
         if not _hm.compare_digest(request.headers.get("x-origin-secret", ""), _osec):
-            if request.method == "GET" and (path == "/" or path.startswith("/static/") or path == "/welcome.jpg"):
+            if request.method == "GET" and (path.startswith("/static/") or path == "/welcome.jpg"):
+                pass  # public static assets: serve directly so old cached pages can bootstrap
+            elif request.method == "GET" and path == "/":
                 from fastapi.responses import RedirectResponse as _RR
                 _q = ("?" + request.url.query) if request.url.query else ""
                 return _RR(PUBLIC_URL + path + _q, status_code=302)
-            return _JR({"detail": "Accesso non consentito"}, status_code=403)
+            else:
+                return _JR({"detail": "Accesso non consentito"}, status_code=403)
     resp = await call_next(request)
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
