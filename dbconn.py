@@ -73,6 +73,7 @@ _pool = _queue.Queue()
 _pool_lock = threading.Lock()
 _pool_size = 8
 _pool_made = [0]
+_overflow_sem = threading.Semaphore(4)
 
 def _pool_acquire(make):
     try:
@@ -90,14 +91,24 @@ def _pool_acquire(make):
     try:
         return _pool.get(timeout=2)
     except _queue.Empty:
-        # Pool saturated: overflow with a temporary connection instead of failing.
-        conn = make()
+        # Pool saturated: bounded overflow (max 4 temporary connections).
+        # Beyond that, fail fast: callers serve memory copies instead of
+        # piling up threads during a database stall.
+        if not _overflow_sem.acquire(timeout=2):
+            raise TimeoutError("pool overflow saturated")
+        try:
+            conn = make()
+        except BaseException:
+            _overflow_sem.release()
+            raise
         conn._overflow = True
         return conn
 
 def _pool_release(conn):
     if getattr(conn, "_overflow", False):
         try: conn.close()
+        except Exception: pass
+        try: _overflow_sem.release()
         except Exception: pass
         return
     _pool.put(conn)
