@@ -2527,8 +2527,9 @@ def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None),
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "stats")
-    hit = _resp_cache.get("dashboard")
-    if hit and time.time() - hit[0] < 10: return hit[1]
+    return _cached_swr("dashboard", 10, _dashboard_load)
+
+def _dashboard_load():
     c = db(); now = int(time.time()); day = 86400
     agg = c.execute("""SELECT
       (SELECT COUNT(*) FROM bot_users) users,
@@ -2580,7 +2581,7 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
         "expiring": [dict(r) for r in expiring],
         "inactive": [dict(r) for r in inactive],
     }
-    c.close(); _resp_cache["dashboard"] = (time.time(), data); return data
+    c.close(); return data
 
 @app.get("/api/logs")
 def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
