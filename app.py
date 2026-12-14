@@ -149,6 +149,9 @@ def init_db():
     if "duration_days" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN duration_days INTEGER DEFAULT 0")
     if "plan_label" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN plan_label TEXT DEFAULT ''")
     if "bonus_qty" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN bonus_qty INTEGER DEFAULT 0")
+    if "plan_days" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN plan_days INTEGER DEFAULT 0")
+    _scols = [r["name"] for r in c.execute("PRAGMA table_info(subscriptions)").fetchall()]
+    if _scols and "plan_days" not in _scols: c.execute("ALTER TABLE subscriptions ADD COLUMN plan_days INTEGER DEFAULT 0")
     bcols = [r["name"] for r in c.execute("PRAGMA table_info(bot_users)")]
     if "referral_code" not in bcols:
         c.execute("ALTER TABLE bot_users ADD COLUMN referral_code TEXT")
@@ -172,7 +175,7 @@ def init_db():
         c.execute("ALTER TABLE orders ADD COLUMN balance_used_cents INTEGER NOT NULL DEFAULT 0")
     c.executescript("""
     CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, sort INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS subscriptions(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, product_id INTEGER, product_name TEXT NOT NULL, order_id INTEGER, seller_admin_id INTEGER, started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', credentials TEXT DEFAULT '', notified_3d INTEGER NOT NULL DEFAULT 0, notified_0d INTEGER NOT NULL DEFAULT 0, notified_expired INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS subscriptions(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, product_id INTEGER, product_name TEXT NOT NULL, order_id INTEGER, seller_admin_id INTEGER, started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', credentials TEXT DEFAULT '', notified_3d INTEGER NOT NULL DEFAULT 0, notified_0d INTEGER NOT NULL DEFAULT 0, notified_expired INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, plan_days INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS balance_movements(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, delta_cents INTEGER NOT NULL, balance_after INTEGER NOT NULL, type TEXT NOT NULL, reason TEXT DEFAULT '', order_id INTEGER, actor TEXT DEFAULT '', created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS coupons(id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAULT 'percent', value INTEGER NOT NULL, expires_at INTEGER, max_uses INTEGER NOT NULL DEFAULT 0, max_per_customer INTEGER NOT NULL DEFAULT 1, min_order_cents INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS coupon_uses(id INTEGER PRIMARY KEY, coupon_id INTEGER NOT NULL, customer_id INTEGER, order_id INTEGER, created_at INTEGER NOT NULL);
@@ -182,6 +185,8 @@ def init_db():
     CREATE TABLE IF NOT EXISTS announcements(id INTEGER PRIMARY KEY, title TEXT DEFAULT '', text TEXT DEFAULT '', title_en TEXT DEFAULT '', text_en TEXT DEFAULT '', pinned INTEGER DEFAULT 0, active INTEGER DEFAULT 1, created_by TEXT DEFAULT '', created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS scheduled_broadcasts(id INTEGER PRIMARY KEY, text TEXT DEFAULT '', photo TEXT DEFAULT '', segment TEXT DEFAULT 'all', send_at INTEGER NOT NULL, sent INTEGER DEFAULT 0, created_by TEXT DEFAULT '', created_at INTEGER NOT NULL);
     """)
+    _scols2 = [r["name"] for r in c.execute("PRAGMA table_info(subscriptions)").fetchall()]
+    if _scols2 and "plan_days" not in _scols2: c.execute("ALTER TABLE subscriptions ADD COLUMN plan_days INTEGER DEFAULT 0")
     pmig = c.execute("SELECT value FROM settings WHERE key='payment_text_v2'").fetchone()
     if not pmig:
         c.execute("INSERT INTO settings(key,value) VALUES('payment_text',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -542,14 +547,22 @@ def tg_lang(tg):
 
 def notify_gift_recipient(c, order):
     if not ("gift_customer_id" in order.keys() and order["gift_customer_id"]): return
-    _gr = c.execute("SELECT telegram_id FROM customers WHERE id=?", (order["gift_customer_id"],)).fetchone()
+    _gr = c.execute("SELECT telegram_id, lang FROM customers WHERE id=?", (order["gift_customer_id"],)).fetchone()
     _gtid = (order["gift_tid"] or (_gr["telegram_id"] if _gr else "")) or ""
     if not _gtid: return
     _items_txt = ", ".join(i["name"] for i in c.execute("SELECT name FROM order_items WHERE order_id=?", (order["id"],)).fetchall())
-    _gmsg = f"🎁 <b>Hai ricevuto un regalo!</b>\n\n<b>{esc_html(_items_txt)}</b>\nDa: {esc_html(order['customer_name'])}"
-    if order["gift_msg"]: _gmsg += f"\n\n💌 {esc_html(order['gift_msg'])}"
-    _gmsg += "\n\nApri il negozio per vedere il tuo servizio e le scadenze. Per le credenziali scrivici in assistenza."
-    notify_telegram(_gtid, _gmsg, {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?view=shop"}}]]} if PUBLIC_URL else None)
+    _gen = (_gr is not None and (_gr["lang"] or "it") == "en")
+    if _gen:
+        _gmsg = f"🎁 <b>You received a gift!</b>\n\n<b>{esc_html(_items_txt)}</b>\nFrom: {esc_html(order['customer_name'])}"
+        if order["gift_msg"]: _gmsg += f"\n\n💌 {esc_html(order['gift_msg'])}"
+        _gmsg += "\n\nOpen the shop to see your service and its expiry. For credentials, message us in support."
+        _gbtn = "🛍️ Open the shop"
+    else:
+        _gmsg = f"🎁 <b>Hai ricevuto un regalo!</b>\n\n<b>{esc_html(_items_txt)}</b>\nDa: {esc_html(order['customer_name'])}"
+        if order["gift_msg"]: _gmsg += f"\n\n💌 {esc_html(order['gift_msg'])}"
+        _gmsg += "\n\nApri il negozio per vedere il tuo servizio e le scadenze. Per le credenziali scrivici in assistenza."
+        _gbtn = "🛍️ Apri il negozio"
+    notify_telegram(_gtid, _gmsg, {"inline_keyboard": [[{"text": _gbtn, "web_app": {"url": PUBLIC_URL + "/?view=shop"}}]]} if PUBLIC_URL else None)
 
 def activate_subscriptions(c, order):
     now = int(time.time())
@@ -564,14 +577,18 @@ def activate_subscriptions(c, order):
         if dur <= 0: continue
         for _ in range(int(it["qty"])):
             existing = c.execute("SELECT * FROM subscriptions WHERE customer_id=? AND product_id=? AND status='active' AND expires_at>? ORDER BY expires_at DESC", (_target_cid, it["product_id"], now)).fetchone()
+            _pdays = 0
+            try: _pdays = int(it["plan_days"] or 0)
+            except Exception: _pdays = 0
+            if _pdays <= 0: _pdays = dur
             if existing:
                 new_exp = int(existing["expires_at"]) + dur * 86400
-                c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], existing["id"]))
+                c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], it["name"], _pdays, existing["id"]))
                 created.append((it["name"], new_exp, True))
             else:
                 exp = now + dur * 86400
-                c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                          (_target_cid, it["product_id"], it["name"], order["id"], order["seller_admin_id"], now, exp, "active", now))
+                c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at,plan_days) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                          (_target_cid, it["product_id"], it["name"], order["id"], order["seller_admin_id"], now, exp, "active", now, _pdays))
                 created.append((it["name"], exp, False))
     return created
 
@@ -606,11 +623,21 @@ def maybe_pay_referral(c, order):
     add_balance(c, cust["id"], amount, "referral", "Bonus benvenuto referral", order["id"], "sistema")
     c.execute("UPDATE referrals SET status='valid', bonus_paid=1 WHERE id=?", (ref["id"],))
     log_admin(c, "sistema", "referral_bonus", f"referral {ref['id']} pagato {amount}")
-    notify_telegram(ref["referrer_telegram_id"], f"🎁 <b>Bonus referral ricevuto!</b>\n\nHai guadagnato <b>{eur_fmt(amount)}</b> di saldo perché un tuo invitato ha completato il primo acquisto.")
-    notify_telegram(cust["telegram_id"], f"🎁 <b>Bonus di benvenuto!</b>\n\nHai ricevuto <b>{eur_fmt(amount)}</b> di saldo dal programma referral.")
+    _ren = (referrer["lang"] or "it") == "en" if "lang" in referrer.keys() else False
+    _cen = (cust["lang"] or "it") == "en" if "lang" in cust.keys() else False
+    notify_telegram(ref["referrer_telegram_id"], f"🎁 <b>Referral bonus received!</b>\n\nYou earned <b>{eur_fmt(amount)}</b> of balance because someone you invited completed their first purchase." if _ren else f"🎁 <b>Bonus referral ricevuto!</b>\n\nHai guadagnato <b>{eur_fmt(amount)}</b> di saldo perché un tuo invitato ha completato il primo acquisto.")
+    notify_telegram(cust["telegram_id"], f"🎁 <b>Welcome bonus!</b>\n\nYou received <b>{eur_fmt(amount)}</b> of balance from the referral program." if _cen else f"🎁 <b>Bonus di benvenuto!</b>\n\nHai ricevuto <b>{eur_fmt(amount)}</b> di saldo dal programma referral.")
 
 def fmt_date(ts):
     return time.strftime("%d/%m/%Y", time.localtime(int(ts)))
+
+def _sub_plan_days(sub):
+    try:
+        pd = int(sub["plan_days"] or 0)
+    except Exception:
+        pd = 0
+    if pd > 0: return pd
+    return max(0, (int(sub["expires_at"]) - int(sub["started_at"])) // 86400)
 
 def notify_customer_status(order, status):
     c = db(); cust = c.execute("SELECT telegram_id, lang FROM customers WHERE id=?", (order["customer_id"],)).fetchone(); c.close()
@@ -682,13 +709,13 @@ def expiry_job():
                     exp = int(sub["expires_at"]); tid = sub["telegram_id"]
                     if exp < now:
                         c.execute("UPDATE subscriptions SET status='expired', notified_expired=1 WHERE id=?", (sub["id"],))
-                        if tid: notify_telegram(tid, f"⏰ <b>Service expired</b>\n\n<b>{esc_html(sub['product_name'])}</b> expired on {fmt_date(exp)}.\nRenew in the shop to reactivate it right away." if (sub["clang"] or "it") == "en" else f"⏰ <b>Servizio scaduto</b>\n\n<b>{esc_html(sub['product_name'])}</b> è scaduto il {fmt_date(exp)}.\nRinnova dal negozio per riattivarlo subito.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(max(0, (int(sub["expires_at"]) - int(sub["started_at"])) // 86400))}}]]} if PUBLIC_URL and sub["product_id"] else None)
+                        if tid: notify_telegram(tid, f"⏰ <b>Service expired</b>\n\n<b>{esc_html(sub['product_name'])}</b> expired on {fmt_date(exp)}.\nRenew in the shop to reactivate it right away." if (sub["clang"] or "it") == "en" else f"⏰ <b>Servizio scaduto</b>\n\n<b>{esc_html(sub['product_name'])}</b> è scaduto il {fmt_date(exp)}.\nRinnova dal negozio per riattivarlo subito.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub))}}]]} if PUBLIC_URL and sub["product_id"] else None)
                     elif exp - now <= 86400 and not sub["notified_0d"]:
                         c.execute("UPDATE subscriptions SET notified_0d=1 WHERE id=?", (sub["id"],))
-                        if tid: notify_telegram(tid, f"⏰ <b>Expires today</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires today ({fmt_date(exp)}). Renew now: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏰ <b>Scadenza oggi</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade oggi ({fmt_date(exp)}). Rinnova ora: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(max(0, (int(sub["expires_at"]) - int(sub["started_at"])) // 86400))}}]]} if PUBLIC_URL and sub["product_id"] else None)
+                        if tid: notify_telegram(tid, f"⏰ <b>Expires today</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires today ({fmt_date(exp)}). Renew now: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏰ <b>Scadenza oggi</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade oggi ({fmt_date(exp)}). Rinnova ora: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub))}}]]} if PUBLIC_URL and sub["product_id"] else None)
                     elif exp - now <= 3 * 86400 and not sub["notified_3d"]:
                         c.execute("UPDATE subscriptions SET notified_3d=1 WHERE id=?", (sub["id"],))
-                        if tid: notify_telegram(tid, f"⏳ <b>Expiring soon</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires on {fmt_date(exp)} (in {max(1,(exp-now)//86400)} days). Renew early: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏳ <b>Scadenza vicina</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade il {fmt_date(exp)} (tra {max(1,(exp-now)//86400)} giorni). Rinnova in anticipo: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(max(0, (int(sub["expires_at"]) - int(sub["started_at"])) // 86400))}}]]} if PUBLIC_URL and sub["product_id"] else None)
+                        if tid: notify_telegram(tid, f"⏳ <b>Expiring soon</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires on {fmt_date(exp)} (in {max(1,(exp-now)//86400)} days). Renew early: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏳ <b>Scadenza vicina</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade il {fmt_date(exp)} (tra {max(1,(exp-now)//86400)} giorni). Rinnova in anticipo: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub))}}]]} if PUBLIC_URL and sub["product_id"] else None)
                 c.commit()
             # Riepilogo giornaliero al proprietario (una volta al giorno, dal mattino)
             try:
@@ -1283,6 +1310,7 @@ def validate_coupon(c, code, customer_id, subtotal):
     if not cp: raise HTTPException(400, "Coupon non valido")
     now = int(time.time())
     if cp["expires_at"] and int(cp["expires_at"]) < now: raise HTTPException(400, "Coupon scaduto")
+    if subtotal <= 0: raise HTTPException(400, "Coupon non applicabile a questo ordine")
     if subtotal < int(cp["min_order_cents"]): raise HTTPException(400, f"Coupon valido da {eur_fmt(int(cp['min_order_cents']))}")
     uses = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (cp["id"],)).fetchone()["n"]
     if cp["max_uses"] and uses >= int(cp["max_uses"]): raise HTTPException(400, "Coupon esaurito")
@@ -1402,7 +1430,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
             _lvl = credit_level(tiers, it.qty)
             iname = f"{p['name']} ({it.qty} crediti" + (f" · {_lvl}" if _lvl else "") + ")" + (f" +{bqty} gratis 🎁" if bqty else ""); plabel = "crediti"
             subtotal += price; credits_subtotal += price
-            items.append((p["id"], iname, price, it.qty, dur, plabel, bqty))
+            items.append((p["id"], iname, price, it.qty, dur, plabel, bqty, 0))
             continue
         if plans:
             idx = it.plan if 0 <= it.plan < len(plans) else 0
@@ -1410,11 +1438,12 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
             price = int(pl["price_cents"]); dur = int(pl["days"]); iname = f"{p['name']} — {pl['label']}"; plabel = pl["label"]
         else:
             price = int(p["price_cents"]); dur = int(p["duration_days"] or 0); iname = p["name"]; plabel = ""
+        _pd = dur
         _bd = promo_bonus_days(st, dur)
         if _bd: dur += _bd; iname += f" +{_bd}gg gratis 🎁"
         price = promo_price(st, price)
         subtotal += price * it.qty
-        items.append((p["id"], iname, price, it.qty, dur, plabel, 0))
+        items.append((p["id"], iname, price, it.qty, dur, plabel, 0, _pd))
     tid = str(tg.get("id")) if tg else None
     if tg:
         _tname = " ".join(x for x in [(tg.get("first_name") or "").strip(), (tg.get("last_name") or "").strip()] if x)
@@ -1440,7 +1469,10 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     lvl, vip_pct = vip_level(c, cust)
     disc_base = subtotal if st.get("credits_discounts", "1") == "1" else max(0, subtotal - credits_subtotal)
     vip_amt = disc_base * vip_pct // 100
-    cp, cp_amt = validate_coupon(c, body.coupon_code, cid, disc_base)
+    try:
+        cp, cp_amt = validate_coupon(c, body.coupon_code, cid, disc_base)
+    except HTTPException:
+        c.close(); raise
     discount = max(vip_amt, cp_amt)
     total = subtotal - discount
     if recent:
@@ -1471,13 +1503,14 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
             _cur = c.execute("INSERT INTO customers(name,phone,telegram_id,created_at) VALUES(?,?,?,?)", (_gname, "", gift_tid or None, int(time.time())))
             _g = c.execute("SELECT * FROM customers WHERE id=?", (_cur.lastrowid,)).fetchone()
         if tid and _g["telegram_id"] and str(_g["telegram_id"]) == str(tid): c.close(); raise HTTPException(400, "Non puoi regalare a te stesso")
+        if _g["blocked"]: c.close(); raise HTTPException(403, "Non è possibile inviare un regalo a questo destinatario")
         gift_cid = _g["id"]
     cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at,discount_cents,coupon_code,payment_method,balance_used_cents,gift_customer_id,gift_tid,gift_username,gift_msg) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt >= vip_amt else None), "saldo" if paid else ("saldo_parziale" if balance_used else "manuale"), balance_used, gift_cid, gift_tid, gift_un, (body.gift_msg or "")[:300]))
+                    (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt > vip_amt else None), "saldo" if paid else ("saldo_parziale" if balance_used else "manuale"), balance_used, gift_cid, gift_tid, gift_un, (body.gift_msg or "")[:300]))
     oid = cur.lastrowid
     low_stock = []
-    for pid_, name, price, qty, dur, plabel, bqty in items:
-        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty) VALUES(?,?,?,?,?,?,?,?)", (oid, pid_, name, price, qty, dur, plabel, bqty))
+    for pid_, name, price, qty, dur, plabel, bqty, pdays in items:
+        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty,plan_days) VALUES(?,?,?,?,?,?,?,?,?)", (oid, pid_, name, price, qty, dur, plabel, bqty, pdays))
         prow = c.execute("SELECT stock FROM products WHERE id=?", (pid_,)).fetchone()
         prev_stock = int(prow["stock"]) if prow else -1
         c.execute("UPDATE products SET stock=CASE WHEN stock>0 THEN stock-? ELSE stock END WHERE id=?", (qty, pid_))
@@ -1485,7 +1518,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
             new_stock = prev_stock - qty
             if new_stock <= 0: low_stock.append(f"❌ <b>{esc_html(name)}</b>: esaurito (0 posti)")
             elif new_stock <= 2 and prev_stock > 2: low_stock.append(f"⚠️ <b>{esc_html(name)}</b>: restano solo {new_stock} posti")
-    if cp and cp_amt >= vip_amt:
+    if cp and cp_amt > vip_amt:
         c.execute("INSERT INTO coupon_uses(coupon_id,customer_id,order_id,created_at) VALUES(?,?,?,?)", (cp["id"], cid, oid, int(time.time())))
     subs_created = []
     if balance_used:
@@ -1513,7 +1546,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     if uname: who += f' · <a href="https://t.me/{esc_html(uname)}">@{esc_html(uname)}</a>'
     if tid: who += f"\n🆔 ID Telegram: <code>{tid}</code>"
     if prev_ids: who += f"\n↩️ Prima: {esc_html(', '.join(prev_ids))}"
-    lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q)}</b>" for _, n, p, q, _d, _pl, _bq in items)
+    lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q)}</b>" for _, n, p, q, _d, _pl, _bq, _pd2 in items)
     msg = (f"🔔 <b>NUOVO ORDINE #{oid}</b>\n\n"
            f"👤 Cliente: <b>{who}</b>\n")
     if seller: msg += f"🧑‍💼 Venditore: {esc_html(seller['name'])}\n"
@@ -1532,20 +1565,26 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     if owner_chat: notify_telegram(owner_chat, msg, kb)
     if seller and seller["chat_id"] and str(seller["chat_id"]) != str(owner_chat): notify_telegram(seller["chat_id"], msg, kb)
     if paid and tid:
+        _en1 = tg_lang(tg) == "en"
         if gift_cid:
-            sub_txt = f"\n🎁 Regalo attivato per {('@' + esc_html(gift_un)) if gift_un else ('ID ' + gift_tid)}: gli abbiamo mandato un messaggio su Telegram."
+            _gwho = ('@' + esc_html(gift_un)) if gift_un else ('ID ' + gift_tid)
+            if _en1:
+                sub_txt = f"\n🎁 Gift activated for {_gwho}: " + ("we messaged them on Telegram." if gift_tid else "they will receive it as soon as they open the shop or the bot.")
+            else:
+                sub_txt = f"\n🎁 Regalo attivato per {_gwho}: " + ("gli abbiamo mandato un messaggio su Telegram." if gift_tid else "lo riceverà appena aprirà il negozio o il bot.")
         else:
-            sub_txt = "".join(f"\n📺 {esc_html(n)} attivo fino al {fmt_date(exp)}" for n, exp, _ in subs_created)
-        notify_telegram(tid, f"✅ <b>Ordine #{oid} pagato con saldo!</b>\nTotale: <b>{eur_fmt(total)}</b>{sub_txt}\n\nTi scriviamo qui per le credenziali.")
+            sub_txt = "".join(f"\n📺 {esc_html(n)} " + (f"active until {fmt_date(exp)}" if _en1 else f"attivo fino al {fmt_date(exp)}") for n, exp, _ in subs_created)
+        notify_telegram(tid, f"✅ <b>Order #{oid} paid with balance!</b>\nTotal: <b>{eur_fmt(total)}</b>{sub_txt}\n\nWe will message you here with your credentials." if _en1 else f"✅ <b>Ordine #{oid} pagato con saldo!</b>\nTotale: <b>{eur_fmt(total)}</b>{sub_txt}\n\nTi scriviamo qui per le credenziali.")
     elif balance_used and tid:
-        notify_telegram(tid, f"🧾 <b>Ordine #{oid} ricevuto!</b>\nTotale: <b>{eur_fmt(total)}</b>\nSaldo usato: {eur_fmt(balance_used)}\n<b>Da pagare: {eur_fmt(total - balance_used)}</b>\n\nTi scriviamo qui per completare il pagamento.")
+        _en1 = tg_lang(tg) == "en"
+        notify_telegram(tid, f"🧾 <b>Order #{oid} received!</b>\nTotal: <b>{eur_fmt(total)}</b>\nBalance used: {eur_fmt(balance_used)}\n<b>To pay: {eur_fmt(total - balance_used)}</b>\n\nWe will message you here to complete the payment." if _en1 else f"🧾 <b>Ordine #{oid} ricevuto!</b>\nTotale: <b>{eur_fmt(total)}</b>\nSaldo usato: {eur_fmt(balance_used)}\n<b>Da pagare: {eur_fmt(total - balance_used)}</b>\n\nTi scriviamo qui per completare il pagamento.")
     if tid:
         _en = tg_lang(tg) == "en"
-        _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p*q)}</b>" for _, n, p, q, _d, _pl, _bq in items)
+        _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q)}</b>" for _, n, p, q, _d, _pl, _bq, _pd2 in items)
         _pay = "" if paid else ("\n\n💳 To pay, open <b>Payments</b> in the bot or message support: we activate your service right after payment." if _en else "\n\n💳 Per pagare apri <b>Pagamenti</b> nel bot o scrivici in assistenza: attiviamo il servizio subito dopo il pagamento.")
         _msg = (f"✅ <b>Order #{oid} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{_pay}" if _en else f"✅ <b>Ordine #{oid} ricevuto!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{_pay}")
         notify_telegram(tid, _msg, {"inline_keyboard": [[{"text": "💬 Support" if _en else "💬 Assistenza", "url": st.get("support_url") or "https://t.me/RainbowServiceShopBot"}]]})
-    return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q, _d, _pl, _bq in items], "discount_cents": discount, "paid": paid}
+    return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q, _d, _pl, _bq, _pd2 in items], "discount_cents": discount, "paid": paid}
 
 def order_with_items(c, r):
     items = c.execute("SELECT * FROM order_items WHERE order_id=?", (r["id"],)).fetchall()
@@ -1747,6 +1786,7 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
     if int(p["stock"]) == 0: c.close(); raise HTTPException(400, f"{p['name']} è esaurito")
     if int(p["stock"]) > 0 and body.qty > int(p["stock"]): c.close(); raise HTTPException(400, "Disponibilità insufficiente")
     tiers = parse_tiers(p); plans = parse_plans(p)
+    _mpd = 0
     if tiers:
         _mode = (p["credit_mode"] or "fasce") if "credit_mode" in p.keys() else "fasce"
         _tot = credit_total(tiers, _mode, body.qty)
@@ -1757,13 +1797,13 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
         total = price
     elif plans:
         idx = body.plan if 0 <= body.plan < len(plans) else 0
-        pl = plans[idx]; price = promo_price(st, int(pl["price_cents"])); dur = int(pl["days"]); bqty = 0
+        pl = plans[idx]; price = promo_price(st, int(pl["price_cents"])); dur = int(pl["days"]); bqty = 0; _mpd = dur
         _bd = promo_bonus_days(st, dur)
         if _bd: dur += _bd
         iname = f"{p['name']} — {pl['label']}" + (f" +{_bd}gg gratis 🎁" if _bd else ""); plabel = pl["label"]
         total = price * body.qty
     else:
-        price = promo_price(st, int(p["price_cents"])); dur = int(p["duration_days"] or 0); bqty = 0
+        price = promo_price(st, int(p["price_cents"])); dur = int(p["duration_days"] or 0); bqty = 0; _mpd = dur
         _bd = promo_bonus_days(st, dur)
         if _bd: dur += _bd
         iname = p["name"] + (f" +{_bd}gg gratis 🎁" if _bd else ""); plabel = ""
@@ -1789,17 +1829,17 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
     oid = cur.lastrowid
     _rem = (total - price * body.qty) if plabel != "crediti" else 0
     if _rem and body.qty > 1:
-        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty) VALUES(?,?,?,?,?,?,?,?)", (oid, p["id"], iname, price, body.qty - 1, dur, plabel, bqty))
-        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty) VALUES(?,?,?,?,?,?,?,?)", (oid, p["id"], iname, price + _rem, 1, dur, plabel, 0))
+        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty,plan_days) VALUES(?,?,?,?,?,?,?,?,?)", (oid, p["id"], iname, price, body.qty - 1, dur, plabel, bqty, _mpd))
+        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty,plan_days) VALUES(?,?,?,?,?,?,?,?,?)", (oid, p["id"], iname, price + _rem, 1, dur, plabel, 0, _mpd))
     else:
-        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty) VALUES(?,?,?,?,?,?,?,?)", (oid, p["id"], iname, price, body.qty, dur, plabel, bqty))
+        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty,plan_days) VALUES(?,?,?,?,?,?,?,?,?)", (oid, p["id"], iname, price, body.qty, dur, plabel, bqty, _mpd))
     c.execute("UPDATE products SET stock=CASE WHEN stock>0 THEN stock-? ELSE stock END WHERE id=?", (body.qty, p["id"]))
     log_admin(c, admin["username"], "manual_order", f"#{oid} {iname} {eur_fmt(total)} cliente {cid}")
     c.commit(); c.close()
     if body.status != "In attesa":
         apply_order_status(oid, body.status, admin["username"], admin=admin)
     elif cust["telegram_id"]:
-        notify_telegram(cust["telegram_id"], f"🧾 <b>Ordine #{oid} registrato</b>\n\n{esc_html(iname)}\nTotale: <b>{eur_fmt(total)}</b>\n\nPer le credenziali e i dettagli scrivici in assistenza. Grazie! 🛍️")
+        notify_telegram(cust["telegram_id"], f"🧾 <b>Order #{oid} registered</b>\n\n{esc_html(iname)}\nTotal: <b>{eur_fmt(total)}</b>\n\nFor credentials and details, message us in support. Thank you! 🛍️" if (cust["lang"] or "it") == "en" else f"🧾 <b>Ordine #{oid} registrato</b>\n\n{esc_html(iname)}\nTotale: <b>{eur_fmt(total)}</b>\n\nPer le credenziali e i dettagli scrivici in assistenza. Grazie! 🛍️")
     return {"ok": True, "order_id": oid, "total_cents": total}
 
 @app.post("/api/orders/{oid}/cancel-mine")
@@ -2022,9 +2062,9 @@ def profile(x_telegram_init_data: Optional[str] = Header(None)):
     for r in subs:
         exp = int(r["expires_at"])
         if r["status"] == "active" and 0 <= exp - now <= 5 * 86400:
-            suggestions.append({"type": "renew", "product_id": r["product_id"], "text": (f"⏳ {r['product_name']} expires in {max(0,(exp-now)//86400)} days: renew now and keep your remaining days." if en else f"⏳ {r['product_name']} scade tra {max(0,(exp-now)//86400)} giorni: rinnova ora e conserva i giorni residui.")})
+            suggestions.append({"type": "renew", "product_id": r["product_id"], "plan_days": _sub_plan_days(r), "text": (f"⏳ {r['product_name']} expires in {max(0,(exp-now)//86400)} days: renew now and keep your remaining days." if en else f"⏳ {r['product_name']} scade tra {max(0,(exp-now)//86400)} giorni: rinnova ora e conserva i giorni residui.")})
         elif r["status"] != "active" or exp < now:
-            suggestions.append({"type": "renew", "product_id": r["product_id"], "text": (f"⏰ {r['product_name']} has expired: reactivate it in one tap." if en else f"⏰ {r['product_name']} è scaduto: riattivalo in un tocco.")})
+            suggestions.append({"type": "renew", "product_id": r["product_id"], "plan_days": _sub_plan_days(r), "text": (f"⏰ {r['product_name']} has expired: reactivate it in one tap." if en else f"⏰ {r['product_name']} è scaduto: riattivalo in un tocco.")})
     if int(cust["balance_cents"]) > 0:
         suggestions.append({"type": "balance", "text": (f"👑 You have {eur_fmt(int(cust['balance_cents']))} balance: use it on your next order, even partially." if en else f"👑 Hai {eur_fmt(int(cust['balance_cents']))} di saldo: usalo nel prossimo ordine, anche in parte.")})
     if lvl == "Bronze" and spent > 0:
@@ -2044,8 +2084,8 @@ def profile(x_telegram_init_data: Optional[str] = Header(None)):
     recommended = [dict(r) for r in recs if r["id"] not in owned_active][:3]
     _result = {"customer": dict(cust), "vip_level": lvl, "vip_pct": pct, "spent_cents": spent,
             "suggestions": suggestions[:4], "recommended": recommended,
-            "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400)} for r in subs],
-            "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT product_id, name, qty, price_cents, duration_days FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
+            "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400), "plan_days": _sub_plan_days(r)} for r in subs],
+            "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT product_id, name, qty, price_cents, duration_days, plan_days FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
             "referral_code": ref_code, "referrals_total": ref_stats["total"], "referrals_valid": ref_stats["valid"],
             "bonus_daily_enabled": st.get("bonus_daily_enabled") == "1", "bonus_daily_cents": int(st.get("bonus_daily_cents", 10)),
             "vip_silver_cents": int(st.get("vip_silver_cents", 15000)), "vip_gold_cents": int(st.get("vip_gold_cents", 30000))}
@@ -2128,7 +2168,7 @@ def balance_adjust(cid: int, body: BalanceAdjust, authorization: Optional[str] =
     bal = add_balance(c, cid, body.delta_cents, "manuale", body.reason or ("Accredito" if body.delta_cents >= 0 else "Sottrazione"), None, admin["username"])
     log_admin(c, admin["username"], "balance_adjust", f"cliente {cid} {body.delta_cents}")
     c.commit(); tid = r["telegram_id"]; c.close()
-    if tid: notify_telegram(tid, f"{'➕' if body.delta_cents >= 0 else '➖'} <b>Saldo aggiornato</b>\\n\\nVariazione: <b>{eur_fmt(body.delta_cents)}</b>\\nSaldo attuale: <b>{eur_fmt(bal)}</b>")
+    if tid: notify_telegram(tid, f"{'➕' if body.delta_cents >= 0 else '➖'} <b>Balance updated</b>\\n\\nChange: <b>{eur_fmt(body.delta_cents)}</b>\\nCurrent balance: <b>{eur_fmt(bal)}</b>" if (r["lang"] or "it") == "en" else f"{'➕' if body.delta_cents >= 0 else '➖'} <b>Saldo aggiornato</b>\\n\\nVariazione: <b>{eur_fmt(body.delta_cents)}</b>\\nSaldo attuale: <b>{eur_fmt(bal)}</b>")
     return {"balance_cents": bal}
 
 @app.patch("/api/customers/{cid}/vip")
@@ -2154,13 +2194,13 @@ def subscriptions_list(authorization: Optional[str] = Header(None), x_telegram_i
 @app.patch("/api/subscriptions/{sid}/credentials")
 def sub_credentials(sid: int, body: CredentialsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
-    c = db(); r = c.execute("SELECT s.*, cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.id=?", (sid,)).fetchone()
+    c = db(); r = c.execute("SELECT s.*, cu.telegram_id, cu.lang FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.id=?", (sid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Servizio non trovato")
     if admin["role"] != "owner" and r["seller_admin_id"] != admin["id"]: c.close(); raise HTTPException(403, "Servizio di un altro venditore")
     c.execute("UPDATE subscriptions SET credentials=? WHERE id=?", (body.credentials, sid))
     log_admin(c, admin["username"], "credentials_set", f"subscription {sid}")
     c.commit(); tid = r["telegram_id"]; c.close()
-    if tid and body.credentials: notify_telegram(tid, f"🔑 <b>Credenziali pronte!</b>\\n\\nIl tuo servizio <b>{esc_html(r['product_name'])}</b> è attivo. Trovi le credenziali nella sezione <b>I miei servizi</b> del negozio.")
+    if tid and body.credentials: notify_telegram(tid, f"🔑 <b>Credentials ready!</b>\\n\\nYour service <b>{esc_html(r['product_name'])}</b> is active. You will find your credentials in the <b>My services</b> section of the shop." if (r["lang"] or "it") == "en" else f"🔑 <b>Credenziali pronte!</b>\\n\\nIl tuo servizio <b>{esc_html(r['product_name'])}</b> è attivo. Trovi le credenziali nella sezione <b>I miei servizi</b> del negozio.")
     return {"ok": True}
 
 @app.patch("/api/subscriptions/{sid}/extend")
@@ -2184,8 +2224,9 @@ def create_subscription(body: dict, authorization: Optional[str] = Header(None),
     if not name or not pname or not exp: raise HTTPException(400, "Cliente, servizio e scadenza sono obbligatori")
     if isinstance(exp, str) and "-" in exp:
         try:
-            from datetime import datetime, timezone
-            exp = int(datetime.strptime(exp, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+            from datetime import datetime, timedelta
+            from zoneinfo import ZoneInfo
+            exp = int((datetime.strptime(exp, "%Y-%m-%d").replace(tzinfo=ZoneInfo("Europe/Rome")) + timedelta(hours=23, minutes=59)).timestamp())
         except Exception:
             raise HTTPException(400, "Data di scadenza non valida")
     exp = int(exp); now = int(time.time())
@@ -2195,7 +2236,7 @@ def create_subscription(body: dict, authorization: Optional[str] = Header(None),
     if tid:
         cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (tid,)).fetchone()
     if not cust:
-        cust = c.execute("SELECT * FROM customers WHERE name=? ORDER BY id DESC", (name,)).fetchone()
+        cust = c.execute("SELECT * FROM customers WHERE lower(name)=lower(?) ORDER BY id DESC", (name,)).fetchone()
     if not cust:
         cur = c.execute("INSERT INTO customers(name,telegram_id,created_at) VALUES(?,?,?)", (name, tid or None, now))
         cid = cur.lastrowid
@@ -2215,10 +2256,16 @@ def import_subscriptions(body: dict, authorization: Optional[str] = Header(None)
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
     text = body.get("text") or ""
     dry = bool(body.get("dry_run"))
-    from datetime import datetime, timezone
+    from datetime import datetime, timezone, timedelta
+    from zoneinfo import ZoneInfo
     import re as _re
+    if len(str(text)) > 200000: raise HTTPException(400, "Lista troppo lunga: incolla al massimo 500 righe per volta")
+    _lines = str(text).splitlines()
+    if len([x for x in _lines if x.strip()]) > 500: raise HTTPException(400, "Troppe righe: incolla al massimo 500 righe per volta")
+    _now_ts = int(time.time())
+    _seen_keys = set()
     rows, errors = [], []
-    for i, raw in enumerate(str(text).splitlines(), 1):
+    for i, raw in enumerate(_lines, 1):
         line = raw.strip()
         if not line: continue
         parts = [x.strip() for x in _re.split(r"\s*[—–;|\t]\s*|\s+-\s+", line) if x.strip()]
@@ -2231,10 +2278,17 @@ def import_subscriptions(body: dict, authorization: Optional[str] = Header(None)
         exp = None
         for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%y"):
             try:
-                exp = int(datetime.strptime(dstr, fmt).replace(tzinfo=timezone.utc).timestamp()); break
+                _d = datetime.strptime(dstr, fmt)
+                exp = int((_d.replace(tzinfo=ZoneInfo("Europe/Rome")) + timedelta(hours=23, minutes=59)).timestamp()); break
             except Exception: pass
         if exp is None:
             errors.append({"line": i, "text": line, "error": "Data non valida (usa GG/MM/AAAA)"}); continue
+        if exp <= _now_ts:
+            errors.append({"line": i, "text": line, "error": "Data nel passato: controlla l'anno (la scadenza deve essere futura)"}); continue
+        _key = (tid or name.lower(), pname.lower(), exp)
+        if _key in _seen_keys:
+            errors.append({"line": i, "text": line, "error": "Riga duplicata nella lista: verrà importata una sola volta"}); continue
+        _seen_keys.add(_key)
         rows.append({"line": i, "customer_name": name, "product_name": pname, "expires_at": exp, "telegram_id": tid})
     if dry:
         return {"ok": True, "valid": len(rows), "errors": errors, "rows": rows}
@@ -2247,7 +2301,7 @@ def import_subscriptions(body: dict, authorization: Optional[str] = Header(None)
             if r["telegram_id"]:
                 cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (r["telegram_id"],)).fetchone()
             if not cust:
-                cust = c.execute("SELECT * FROM customers WHERE name=? ORDER BY id DESC", (r["customer_name"],)).fetchone()
+                cust = c.execute("SELECT * FROM customers WHERE lower(name)=lower(?) ORDER BY id DESC", (r["customer_name"],)).fetchone()
             if not cust:
                 cur = c.execute("INSERT INTO customers(name,telegram_id,created_at) VALUES(?,?,?)", (r["customer_name"], r["telegram_id"] or None, now))
                 cid = cur.lastrowid
@@ -2255,6 +2309,9 @@ def import_subscriptions(body: dict, authorization: Optional[str] = Header(None)
                 cid = cust["id"]
                 if r["telegram_id"] and not cust["telegram_id"]:
                     c.execute("UPDATE customers SET telegram_id=? WHERE id=?", (r["telegram_id"], cid))
+            _dup = c.execute("SELECT id FROM subscriptions WHERE customer_id=? AND lower(product_name)=lower(?) AND expires_at=? AND status='active'", (cid, r["product_name"], r["expires_at"])).fetchone()
+            if _dup:
+                errors.append({"line": r["line"], "text": "", "error": f"Già presente: {r['customer_name']} — {r['product_name']} con la stessa scadenza (non duplicato)"}); continue
             c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,started_at,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
                       (cid, None, r["product_name"], None, now, r["expires_at"], "active" if r["expires_at"] > now else "expired", now))
             created += 1
@@ -2316,7 +2373,7 @@ def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None),
         elif body.target == "reseller" and lvl == "Reseller": targets.append(r)
     for r in targets:
         add_balance(c, r["id"], body.amount_cents, "bonus", body.reason, None, admin["username"])
-        if r["telegram_id"]: notify_telegram(r["telegram_id"], f"🎁 <b>Bonus ricevuto!</b>\\n\\nHai ricevuto <b>{eur_fmt(body.amount_cents)}</b> di saldo. {esc_html(body.reason)}")
+        if r["telegram_id"]: notify_telegram(r["telegram_id"], f"🎁 <b>Bonus received!</b>\\n\\nYou received <b>{eur_fmt(body.amount_cents)}</b> of balance. {esc_html(body.reason)}" if (r["lang"] or "it") == "en" else f"🎁 <b>Bonus ricevuto!</b>\\n\\nHai ricevuto <b>{eur_fmt(body.amount_cents)}</b> di saldo. {esc_html(body.reason)}")
     log_admin(c, admin["username"], "bonus_distribute", f"{body.amount_cents} x {len(targets)} ({body.target})")
     c.commit(); c.close()
     return {"recipients": len(targets)}
