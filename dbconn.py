@@ -113,7 +113,7 @@ class _SharedTurso:
                 self.close()
         except Exception:
             pass
-    def _run_timed(self, fn, timeout=10):
+    def _run_timed(self, fn, timeout=4):
         import concurrent.futures
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         try:
@@ -140,7 +140,7 @@ class _SharedTurso:
     def executescript(self, script):
         return self._c.executescript(script)
     def commit(self):
-        try: return self._run_timed(lambda: self._c.commit(), timeout=10)
+        try: return self._run_timed(lambda: self._c.commit(), timeout=4)
         except Exception: pass
     def close(self):
         if getattr(self, "_closed", False):

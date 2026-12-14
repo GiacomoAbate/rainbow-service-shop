@@ -395,14 +395,17 @@ def validate_init_data(init_data: str):
     except Exception:
         return None
 
+_admin_cache = {}
 def current_admin(authorization: Optional[str], x_telegram_init_data: Optional[str]):
-    c = db()
-    # Telegram auth
     tg_user = validate_init_data(x_telegram_init_data or "")
     if tg_user:
         tid = str(tg_user.get("id", ""))
+        _hit = _admin_cache.get(tid)
+        if _hit and time.time() - _hit[0] < 60:
+            return _hit[1], tg_user
+        c = db()
         r = c.execute("SELECT * FROM admins WHERE telegram_id=? AND active=1", (tid,)).fetchone()
-        if r: c.close(); return r, tg_user
+        if r: c.close(); _admin_cache[tid] = (time.time(), r); return r, tg_user
         if OWNER_TELEGRAM_ID and tid == str(OWNER_TELEGRAM_ID):
             owner = c.execute("SELECT * FROM admins WHERE role='owner'").fetchone()
             if not owner:
@@ -411,7 +414,10 @@ def current_admin(authorization: Optional[str], x_telegram_init_data: Optional[s
                                 ("owner", name, hash_pin(secrets.token_hex(16)), "owner", "owner", tid))
                 c.commit(); owner = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone()
             c.close(); return owner, tg_user
-        c.close(); return None, tg_user
+        c.close(); _admin_cache[tid] = (time.time(), None); return None, tg_user
+    if not (authorization and authorization.startswith("Bearer ")):
+        return None, None
+    c = db()
     # Session auth
     if authorization and authorization.startswith("Bearer "):
         tok = authorization[7:]
@@ -1060,12 +1066,12 @@ def _db_warm_once():
     from concurrent.futures import ThreadPoolExecutor
     conns = []
     try:
-        conns = [db() for _ in range(2)]
+        conns = [db() for _ in range(1)]
         warm_q = ["SELECT value FROM settings LIMIT 1",
                   "SELECT id FROM products LIMIT 1",
                   "SELECT id FROM announcements LIMIT 1",
                   "SELECT id FROM customers LIMIT 1"]
-        with ThreadPoolExecutor(max_workers=2) as ex:
+        with ThreadPoolExecutor(max_workers=1) as ex:
             list(ex.map(lambda cq: cq[0].execute(cq[1]), zip(conns, warm_q)))
     except BaseException:
         pass
@@ -1099,7 +1105,7 @@ def _start_keepalive():
 def settings():
     def _load():
         c = db(); s = get_settings(c); c.close(); return s
-    return _cached_swr("settings", 15, _load)
+    return _cached_swr("settings", 60, _load)
 
 @app.get("/api/boot")
 def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -1263,7 +1269,7 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
 
 def _products_core(admin):
     if not (admin and admin["role"] == "owner"):
-        return _cached_swr("products_pub", 15, lambda: _products_load(None))
+        return _cached_swr("products_pub", 60, lambda: _products_load(None))
     return _products_load(admin)
 
 def _products_load(admin):
@@ -1822,7 +1828,7 @@ def announcements_public():
     def _load():
         c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 20").fetchall(); c.close()
         return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
-    return _cached_swr("announcements", 15, _load)
+    return _cached_swr("announcements", 60, _load)
 
 class AnnouncementIn(BaseModel):
     title: str = ""
@@ -2526,7 +2532,7 @@ def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None),
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "stats")
-    return _cached_swr("dashboard", 10, _dashboard_load)
+    return _cached_swr("dashboard", 20, _dashboard_load)
 
 def _dashboard_load():
     c = db(); now = int(time.time()); day = 86400
