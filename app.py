@@ -979,6 +979,7 @@ def _warm_caches():
         _o = _owner()
         _js = [settings, announcements_public,
                lambda: _products_core(None),
+               (lambda: _cached_swr("products_owner", 30, lambda: _products_load(_o))) if _o else (lambda: None),
                lambda: _cached_swr("dashboard", 20, _dashboard_load),
                lambda: _cached_swr("categories_list", 30, _categories_load),
                lambda: _cached_swr("customers_list", 12, _customers_load),
@@ -1362,7 +1363,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214v", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214w", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -1514,7 +1515,7 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
 def _products_core(admin):
     if not (admin and admin["role"] == "owner"):
         return _cached_swr("products_pub", 60, lambda: _products_load(None))
-    return _products_load(admin)
+    return _cached_swr("products_owner", 30, lambda: _products_load(admin))
 
 def _products_load(admin):
     c = db()
