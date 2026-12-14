@@ -88,7 +88,7 @@ def _pool_acquire(make):
                 _pool_made[0] -= 1
                 raise
     try:
-        return _pool.get(timeout=5)
+        return _pool.get(timeout=2)
     except _queue.Empty:
         # Pool saturated: overflow with a temporary connection instead of failing.
         conn = make()
@@ -105,7 +105,7 @@ def _pool_release(conn):
 class _SharedTurso:
     """A pooled Turso connection: up to 4 in parallel, each with hard timeouts."""
     def __init__(self):
-        self._c = _pool_acquire(lambda: self._run_timed(lambda: _TursoConn(), timeout=15))
+        self._c = _pool_acquire(lambda: self._run_timed(lambda: _TursoConn(), timeout=5))
         self._closed = False
     def __del__(self):
         try:
@@ -113,7 +113,7 @@ class _SharedTurso:
                 self.close()
         except Exception:
             pass
-    def _run_timed(self, fn, timeout=4):
+    def _run_timed(self, fn, timeout=2.5):
         import concurrent.futures
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         try:
@@ -134,13 +134,13 @@ class _SharedTurso:
             try: self._c.close()
             except Exception: pass
             _ovf = getattr(self._c, "_overflow", False)
-            self._c = self._run_timed(lambda: _TursoConn(), timeout=15)
+            self._c = self._run_timed(lambda: _TursoConn(), timeout=5)
             self._c._overflow = _ovf
             return self._run_timed(lambda: self._c.execute(sql, params))
     def executescript(self, script):
         return self._c.executescript(script)
     def commit(self):
-        try: return self._run_timed(lambda: self._c.commit(), timeout=4)
+        try: return self._run_timed(lambda: self._c.commit(), timeout=2.5)
         except Exception: pass
     def close(self):
         if getattr(self, "_closed", False):
