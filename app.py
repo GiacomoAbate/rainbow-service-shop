@@ -24,6 +24,21 @@ try:
     app.add_middleware(GZipMiddleware, minimum_size=800)
 except Exception:
     pass
+
+@app.middleware("http")
+async def _static_cache_headers(request, call_next):
+    # shop.js e welcome.jpg sono richiesti con ?v=<versione>: a parita di
+    # versione il contenuto non cambia mai, quindi cache lunga e immutabile.
+    # Cosi le aperture successive non richiedono nemmeno la rivalidazione
+    # di rete (utile con 5G debole). Ogni deploy cambia la versione.
+    resp = await call_next(request)
+    path = request.url.path
+    if path == "/static/shop.js" or path == "/welcome.jpg":
+        if "v=" in (request.url.query or ""):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path == "/static/icon.jpg":
+        resp.headers["Cache-Control"] = "public, max-age=86400, stale-while-revalidate=604800"
+    return resp
 _resp_cache = {}
 def _cached(key, ttl, fn):
     now = time.time(); hit = _resp_cache.get(key)
