@@ -1060,12 +1060,12 @@ def _db_warm_once():
     from concurrent.futures import ThreadPoolExecutor
     conns = []
     try:
-        conns = [db() for _ in range(4)]
+        conns = [db() for _ in range(2)]
         warm_q = ["SELECT value FROM settings LIMIT 1",
                   "SELECT id FROM products LIMIT 1",
                   "SELECT id FROM announcements LIMIT 1",
                   "SELECT id FROM customers LIMIT 1"]
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        with ThreadPoolExecutor(max_workers=2) as ex:
             list(ex.map(lambda cq: cq[0].execute(cq[1]), zip(conns, warm_q)))
     except BaseException:
         pass
@@ -1076,10 +1076,9 @@ def _db_warm_once():
 
 def _db_warm_loop():
     while True:
-        time.sleep(10)
+        time.sleep(30)
         try:
             _db_warm_once()
-            settings(); products(); announcements_public()
         except (KeyboardInterrupt, SystemExit):
             raise
         except BaseException:
