@@ -927,20 +927,51 @@ def _translate_backfill():
 threading.Thread(target=_translate_backfill, daemon=True).start()
 
 def _warm_caches():
-    # Riscalda le copie in memoria all'avvio, in parallelo: la prima
-    # apertura dopo un riavvio non deve pagare il caricamento a freddo,
-    # e un database lento su una voce non deve bloccare le altre.
-    _jobs = (settings, announcements_public,
-             lambda: _products_core(None),
-             lambda: _cached_swr("dashboard", 20, _dashboard_load),
-             lambda: _cached_swr("categories_list", 30, _categories_load))
-    for _fn in _jobs:
-        def _one(f=_fn):
+    # Tiene calde TUTTE le copie in memoria (pubbliche e Admin) fin
+    # dall'avvio e le rinfresca in sottofondo: le sezioni si aprono dalla
+    # memoria anche quando il database rallenta o la rete cade.
+    def _owner():
+        try:
+            _c = db()
+            _r = _c.execute("SELECT * FROM admins WHERE role='owner' AND active=1 LIMIT 1").fetchone()
+            _c.close()
+            return dict(_r) if _r else None
+        except BaseException:
+            return None
+    def _jobs():
+        _o = _owner()
+        _js = [settings, announcements_public,
+               lambda: _products_core(None),
+               lambda: _cached_swr("dashboard", 20, _dashboard_load),
+               lambda: _cached_swr("categories_list", 30, _categories_load),
+               lambda: _cached_swr("customers_list", 12, _customers_load),
+               lambda: _cached_swr("coupons_list", 12, _coupons_load),
+               lambda: _cached_swr("admins_list", 12, _admins_load),
+               lambda: _cached_swr("ann_admin", 12, _ann_admin_load),
+               lambda: _cached_swr("segments", 20, _segments_load),
+               lambda: _cached_swr("logs_list", 12, _logs_load),
+               lambda: _cached_swr("backups_list", 30, _backups_load)]
+        if _o:
+            _js.append(lambda: _cached_swr("orders_%s" % _o["id"], 12, lambda: _orders_load(_o)))
+            _js.append(lambda: _cached_swr("subs_%s" % _o["id"], 12, lambda: _subs_load(_o)))
+        return _js
+    def _round():
+        for _fn in _jobs():
+            def _one(f=_fn):
+                try:
+                    f()
+                except BaseException:
+                    pass
+            threading.Thread(target=_one, daemon=True).start()
+    _round()
+    def _loop():
+        while True:
+            time.sleep(45)
             try:
-                f()
+                _round()
             except BaseException:
                 pass
-        threading.Thread(target=_one, daemon=True).start()
+    threading.Thread(target=_loop, daemon=True).start()
 # ---------- Backup automatico ----------
 BACKUP_TABLES = ("settings", "categories", "products", "admins", "customers", "orders",
                  "order_items", "subscriptions", "balance_movements", "coupons",
@@ -1244,8 +1275,11 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
                 "/api/categories": lambda: _cached_swr("categories_list", 30, _categories_load),
                 "/api/admins": lambda: _cached_swr("admins_list", 12, _admins_load),
                 "/api/admin/announcements": lambda: _cached_swr("ann_admin", 12, _ann_admin_load),
+                "/api/broadcast/segments": lambda: _cached_swr("segments", 20, _segments_load),
+                "/api/logs": lambda: _cached_swr("logs_list", 12, _logs_load),
+                "/api/backups": lambda: _cached_swr("backups_list", 30, _backups_load),
             }
-            _ex2 = ThreadPoolExecutor(max_workers=8)
+            _ex2 = ThreadPoolExecutor(max_workers=11)
             _fs = {_k: _ex2.submit(_v) for _k, _v in _jobs.items()}
             _out = {}
             for _k, _f in _fs.items():
@@ -2061,6 +2095,9 @@ def announcements_delete(aid: int, authorization: Optional[str] = Header(None), 
 @app.get("/api/broadcast/segments")
 def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    return _cached_swr("segments", 20, _segments_load)
+
+def _segments_load():
     import bot as _bot
     return {"segments": [{"key": k, "label": v, "count": len(_bot.segment_recipients(k))} for k, v in SEGMENT_LABELS.items()]}
 
@@ -2839,6 +2876,9 @@ def _dashboard_load_inner():
 @app.get("/api/logs")
 def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
+    return _cached_swr("logs_list", 12, _logs_load)
+
+def _logs_load():
     c = db(); rows = c.execute("SELECT * FROM admin_logs ORDER BY id DESC LIMIT 100").fetchall(); c.close()
     return {"logs": [dict(r) for r in rows]}
 
@@ -2876,6 +2916,9 @@ def export_json(authorization: Optional[str] = Header(None), x_telegram_init_dat
 @app.get("/api/backups")
 def list_backups(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
+    return _cached_swr("backups_list", 30, _backups_load)
+
+def _backups_load():
     c = db()
     rows = c.execute("SELECT id,created_at,size_bytes FROM backups ORDER BY id DESC").fetchall()
     c.close(); return {"backups": [dict(r) for r in rows]}
