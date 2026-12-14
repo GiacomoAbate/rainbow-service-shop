@@ -45,6 +45,9 @@ def _cached(key, ttl, fn):
     if hit and now - hit[0] < ttl: return hit[1]
     val = fn(); _resp_cache[key] = (now, val); return val
 
+def _cache_bust(*keys):
+    for k in keys: _resp_cache.pop(k, None)
+
 # ---------- Sicurezza: limiti anti-abuso ----------
 import threading as _threading
 _rate_lock = _threading.Lock()
@@ -1032,8 +1035,17 @@ def settings():
         c = db(); s = get_settings(c); c.close(); return s
     return _cached("settings", 15, _load)
 
+@app.get("/api/boot")
+def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    # Unico payload di avvio: impostazioni, identita, prodotti e annunci in
+    # una sola richiesta, cosi su reti deboli c'e un solo viaggio da ritentare.
+    return {"settings": settings(), "me": me(authorization, x_telegram_init_data),
+            "products": products(authorization, x_telegram_init_data),
+            "announcements": announcements_public()["announcements"]}
+
 @app.put("/api/settings")
 def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _cache_bust("settings")
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db()
     data = body.model_dump(exclude_none=True)
@@ -1183,6 +1195,7 @@ def translate_ep(body: TranslateIn, authorization: Optional[str] = Header(None),
 
 @app.post("/api/products")
 def create_product(body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _cache_bust("products_pub")
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     if body.description and not body.description_en: body.description_en = translate_it_en(body.description)
     validate_product_input(body)
@@ -1218,6 +1231,7 @@ def notify_me(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
 
 @app.patch("/api/products/{pid}")
 def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _cache_bust("products_pub")
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     if body.description and not body.description_en: body.description_en = translate_it_en(body.description)
     validate_product_input(body)
@@ -1310,6 +1324,7 @@ def get_photo(pid: int):
 
 @app.delete("/api/products/{pid}")
 def delete_product(pid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _cache_bust("products_pub")
     require_perm(require_admin(authorization, x_telegram_init_data), "products")
     c = db(); c.execute("DELETE FROM products WHERE id=?", (pid,)); c.commit(); c.close()
     return {"ok": True}
@@ -1417,6 +1432,7 @@ def cart_state(body: CartStateIn, x_telegram_init_data: Optional[str] = Header(N
 
 @app.post("/api/orders")
 def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _cache_bust("products_pub")
     if not body.items: raise HTTPException(400, "Carrello vuoto")
     _, tg = current_admin(authorization, x_telegram_init_data)
     c = db()
@@ -1624,6 +1640,7 @@ def orders(authorization: Optional[str] = Header(None), x_telegram_init_data: Op
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
 
 def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
+    _cache_bust("products_pub")
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
