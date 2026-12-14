@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214a") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214b") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -550,18 +550,21 @@ def handle_callback(cq):
         _rows = []
         try:
             _c = db()
-            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status='Completato' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
+            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.plan_days, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status='Completato' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
             _c.close()
             _seen = set()
             for _it in _items:
                 if _it["product_id"] in _seen: continue
                 _seen.add(_it["product_id"])
-                _rows.append([{"text": ("🔁 Renew: " if _en else "🔁 Rinnova: ") + (_it["name"] or "")[:28], "web_app": {"url": PUBLIC_URL + "/?add=" + str(_it["product_id"]) + "&days=" + str(_it["duration_days"] or 0)}}])
+                _pd = 0
+                try: _pd = int(_it["plan_days"] or 0)
+                except Exception: _pd = 0
+                _rows.append([{"text": ("🔁 Renew: " if _en else "🔁 Rinnova: ") + (_it["name"] or "")[:28], "web_app": {"url": PUBLIC_URL + "/?add=" + str(_it["product_id"]) + "&days=" + str(_pd or _it["duration_days"] or 0)}}])
         except Exception: pass
         _kb = {"inline_keyboard": _rows + [[{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "help"}]]} if _rows else with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user))
         edit_msg(chat, mid, my_orders(user.get("id"), lang_of(user)), _kb, has_photo)
     elif data == "myid":
-        edit_msg(chat, mid, f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>", account_keyboard(lang_of(user)), has_photo)
+        edit_msg(chat, mid, (f"🆔 Your Telegram ID is: <code>{user.get('id')}</code>" if lang_of(user) == "en" else f"🆔 Il tuo ID Telegram è: <code>{user.get('id')}</code>"), account_keyboard(lang_of(user)), has_photo)
     elif data == "payments":
         edit_msg(chat, mid, payments_text(user.get("id")), with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
     elif data == "stats" and (role == "owner" or "stats" in admin_perms(user.get("id"))):
@@ -625,8 +628,14 @@ def handle_callback(cq):
         try:
             _cust = customer_of(user.get("id"))
             if _cust and PUBLIC_URL:
-                _c = db(); _subs = _c.execute("SELECT product_id, product_name, started_at, expires_at FROM subscriptions WHERE customer_id=? AND status='active' AND product_id IS NOT NULL ORDER BY expires_at LIMIT 5", (_cust["id"],)).fetchall(); _c.close()
-                _rows = [[{"text": ("🔁 Renew " if _en else "🔁 Rinnova ") + r["product_name"][:24], "web_app": {"url": PUBLIC_URL + "/?add=" + str(r["product_id"]) + "&days=" + str(max(0, (int(r["expires_at"]) - int(r["started_at"])) // 86400))}}] for r in _subs]
+                _c = db(); _subs = _c.execute("SELECT product_id, product_name, started_at, expires_at, plan_days FROM subscriptions WHERE customer_id=? AND status='active' AND product_id IS NOT NULL ORDER BY expires_at LIMIT 5", (_cust["id"],)).fetchall(); _c.close()
+                def _rpd(r):
+                    try:
+                        _v = int(r["plan_days"] or 0)
+                    except Exception:
+                        _v = 0
+                    return _v if _v > 0 else max(0, (int(r["expires_at"]) - int(r["started_at"])) // 86400)
+                _rows = [[{"text": ("🔁 Renew " if _en else "🔁 Rinnova ") + r["product_name"][:24], "web_app": {"url": PUBLIC_URL + "/?add=" + str(r["product_id"]) + "&days=" + str(_rpd(r))}}] for r in _subs]
         except Exception: pass
         edit_msg(chat, mid, services_text(user), with_back({"inline_keyboard": _rows}, "welcome", lang_of(user)), has_photo)
     elif data == "referral":
@@ -637,18 +646,22 @@ def handle_callback(cq):
             _code = _bu["referral_code"] if _bu else ""
         except Exception: pass
         _rlink = f"https://t.me/RainbowServiceShopBot?start=ref_{_code}" if _code else ""
-        _rows = ([[{"text": "📤 Condividi il mio link", "url": "https://t.me/share/url?url=" + _q(_rlink) + "&text=" + _q("Prova Rainbow Service Shop: abbonamenti streaming premium 🌈")}]] if _rlink else [])
+        _enr = lang_of(user) == "en"
+        _rows = ([[{"text": ("📤 Share my link" if _enr else "📤 Condividi il mio link"), "url": "https://t.me/share/url?url=" + _q(_rlink) + "&text=" + _q("Try Rainbow Service Shop: premium streaming subscriptions 🌈" if _enr else "Prova Rainbow Service Shop: abbonamenti streaming premium 🌈")}]] if _rlink else [])
         edit_msg(chat, mid, referral_text(user), with_back({"inline_keyboard": _rows}, "account", lang_of(user)), has_photo)
     elif data == "annunci":
         try:
-            c = db(); _rows = c.execute("SELECT title,text,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 10").fetchall(); c.close()
+            c = db(); _rows = c.execute("SELECT title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 10").fetchall(); c.close()
         except Exception:
             _rows = []
+        _ena = lang_of(user) == "en"
+        def _at(r): return (r["title_en"] if _ena and r["title_en"] else r["title"]) or ("Announcement" if _ena else "Annuncio")
+        def _ax(r): return (r["text_en"] if _ena and r["text_en"] else r["text"]) or ""
         if _rows:
-            _txt = "📢 <b>Annunci</b>\n\n" + "\n\n".join(("📌 " if r["pinned"] else "") + f"<b>{html.escape(r['title'] or 'Annuncio')}</b>\n{html.escape(r['text'])}" for r in _rows)
+            _txt = ("📢 <b>Announcements</b>\n\n" if _ena else "📢 <b>Annunci</b>\n\n") + "\n\n".join(("📌 " if r["pinned"] else "") + f"<b>{html.escape(_at(r))}</b>\n{html.escape(_ax(r))}" for r in _rows)
         else:
-            _txt = "📢 <b>Annunci</b>\n\nNessun annuncio al momento."
-        _kb = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": SHOP_URL}}], [{"text": "⬅️ Indietro", "callback_data": "help"}]]} if PUBLIC_URL else help_keyboard(lang_of(user))
+            _txt = "📢 <b>Announcements</b>\n\nNo announcements yet." if _ena else "📢 <b>Annunci</b>\n\nNessun annuncio al momento."
+        _kb = {"inline_keyboard": [[{"text": ("🛍️ Open the shop" if _ena else "🛍️ Apri il negozio"), "web_app": {"url": SHOP_URL}}], [{"text": ("⬅️ Back" if _ena else "⬅️ Indietro"), "callback_data": "help"}]]} if PUBLIC_URL else help_keyboard(lang_of(user))
         edit_msg(chat, mid, _txt, _kb, has_photo); return
     elif data == "faq":
         _en = lang_of(user) == "en"
