@@ -102,7 +102,8 @@ async def security_middleware(request, call_next):
     fwd = request.headers.get("x-forwarded-for")
     if fwd: ip = fwd.split(",")[0].strip()
     clen = request.headers.get("content-length")
-    if clen and clen.isdigit() and int(clen) > 1_000_000:
+    _cap = 3_000_000 if (request.url.path.endswith("/photo") or request.url.path.endswith("/proof")) else 1_000_000
+    if clen and clen.isdigit() and int(clen) > _cap:
         return _JR({"detail": "Richiesta troppo grande"}, status_code=413)
     path = request.url.path
     _inflight[0] += 1
@@ -925,6 +926,16 @@ def _translate_backfill():
         pass
 threading.Thread(target=_translate_backfill, daemon=True).start()
 
+def _warm_caches():
+    # Riscalda le copie in memoria all'avvio: la prima apertura dopo un
+    # riavvio non deve pagare il caricamento a freddo.
+    for _name in ("settings", "announcements_public"):
+        try: globals()[_name]()
+        except BaseException: pass
+    for _fn in (lambda: _products_core(None), lambda: _cached_swr("dashboard", 20, _dashboard_load), lambda: _cached_swr("categories_list", 30, _categories_load)):
+        try: _fn()
+        except BaseException: pass
+
 # ---------- Backup automatico ----------
 BACKUP_TABLES = ("settings", "categories", "products", "admins", "customers", "orders",
                  "order_items", "subscriptions", "balance_movements", "coupons",
@@ -1108,8 +1119,28 @@ class SettingsIn(BaseModel):
     notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None
 
 # ---------- Routes ----------
+_health_cache = [0.0, True]
 @app.get("/api/health")
-def health(): return {"ok": True}
+def health():
+    # Segnala anche la salute del database (controllo leggero, in cache 30s):
+    # il monitoraggio esterno puo cosi accorgersi di un database inceppato.
+    if time.time() - _health_cache[0] > 30:
+        ok = True
+        try:
+            from concurrent.futures import ThreadPoolExecutor as _TPE
+            _ex = _TPE(max_workers=1)
+            try:
+                def _ping():
+                    c = db(); c.execute("SELECT 1").fetchone(); c.close()
+                _ex.submit(_ping).result(timeout=1.5)
+            finally:
+                _ex.shutdown(wait=False)
+        except Exception:
+            ok = False
+        _health_cache[0] = time.time(); _health_cache[1] = ok
+    if not _health_cache[1]:
+        return JSONResponse({"ok": False, "db": "down"}, status_code=503)
+    return {"ok": True}
 
 def _keepalive_loop():
     import httpx
@@ -1197,6 +1228,8 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     _hdr = "admin=%d settings=%d me=%d products=%d ann=%d total=%d" % (
         round((_t_admin - _t0) * 1000), _parts["settings"], _parts["me"],
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
+    if round((time.perf_counter() - _t0) * 1000) > 2000:
+        print("BOOT LENTO:", _hdr)
     return JSONResponse({"settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]},
@@ -1231,6 +1264,7 @@ def _me_core(admin, tg):
     if _hit and time.time() - _hit[0] < 10:
         return _hit[1]
     _res = _me_core_fresh(admin, tg)
+    if len(_me_cache) > 500: _me_cache.clear()
     _me_cache[_mk] = (time.time(), _res)
     return _res
 
@@ -1731,6 +1765,17 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         if tid and _g["telegram_id"] and str(_g["telegram_id"]) == str(tid): c.close(); raise HTTPException(400, "Non puoi regalare a te stesso")
         if _g["blocked"]: c.close(); raise HTTPException(403, "Non è possibile inviare un regalo a questo destinatario")
         gift_cid = _g["id"]
+    # Prenota lo stock in modo atomico: due ordini simultanei sull'ultimo
+    # posto non possono entrambi riuscire.
+    _reserved = []
+    for pid_, name, price, qty, dur, plabel, bqty, pdays in items:
+        _rc = c.execute("UPDATE products SET stock=CASE WHEN stock>0 THEN stock-? ELSE stock END WHERE id=? AND (stock=-1 OR stock>=?) RETURNING stock", (qty, pid_, qty)).fetchone()
+        if _rc is None:
+            for _rp, _rq in _reserved:
+                c.execute("UPDATE products SET stock=CASE WHEN stock>=0 THEN stock+? ELSE stock END WHERE id=?", (_rq, _rp))
+            c.commit(); c.close()
+            raise HTTPException(409, "Un prodotto nel carrello non è più disponibile nella quantità richiesta")
+        _reserved.append((pid_, qty))
     cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at,discount_cents,coupon_code,payment_method,balance_used_cents,gift_customer_id,gift_tid,gift_username,gift_msg) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt > vip_amt else None), "saldo" if paid else ("saldo_parziale" if balance_used else "manuale"), balance_used, gift_cid, gift_tid, gift_un, (body.gift_msg or "")[:300]))
     oid = cur.lastrowid
@@ -1738,8 +1783,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     for pid_, name, price, qty, dur, plabel, bqty, pdays in items:
         c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty,plan_days) VALUES(?,?,?,?,?,?,?,?,?)", (oid, pid_, name, price, qty, dur, plabel, bqty, pdays))
         prow = c.execute("SELECT stock FROM products WHERE id=?", (pid_,)).fetchone()
-        prev_stock = int(prow["stock"]) if prow else -1
-        c.execute("UPDATE products SET stock=CASE WHEN stock>0 THEN stock-? ELSE stock END WHERE id=?", (qty, pid_))
+        prev_stock = (int(prow["stock"]) + qty) if prow and int(prow["stock"]) >= 0 else -1
         if prev_stock > 0:
             new_stock = prev_stock - qty
             if new_stock <= 0: low_stock.append(f"❌ <b>{esc_html(name)}</b>: esaurito (0 posti)")
@@ -2793,3 +2837,5 @@ def download_backup(bid: int, authorization: Optional[str] = Header(None), x_tel
     c = db(); r = c.execute("SELECT payload FROM backups WHERE id=?", (bid,)).fetchone(); c.close()
     if not r: raise HTTPException(404, "Backup non trovato")
     return JSONResponse(content=json.loads(r["payload"]))
+
+threading.Thread(target=_warm_caches, daemon=True).start()

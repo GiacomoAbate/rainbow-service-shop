@@ -5,18 +5,25 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214p") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214q") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
 _http = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=20, max_keepalive_connections=10))
 
 def api_call(method, payload):
-    try:
-        r = _http.post(f"{API}/{method}", json=payload)
-        return r.json()
-    except Exception:
-        return None
+    # Rispetta i limiti Telegram: su 429 aspetta il tempo indicato e riprova.
+    for _att in range(3):
+        try:
+            r = _http.post(f"{API}/{method}", json=payload)
+            d = r.json()
+            if isinstance(d, dict) and d.get("error_code") == 429:
+                _wait = ((d.get("parameters") or {}).get("retry_after") or 3)
+                time.sleep(min(int(_wait) + 1, 30)); continue
+            return d
+        except Exception:
+            return None
+    return None
 
 def send_document(chat_id, filename, content, caption=""):
     try:
