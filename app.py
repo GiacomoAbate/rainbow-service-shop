@@ -69,6 +69,10 @@ def _cached_swr(key, ttl, fn):
         return hit[1]
     val = fn(); _resp_cache[key] = (time.time(), val); return val
 
+def _swr_last(key, default):
+    hit = _resp_cache.get(key)
+    return hit[1] if hit else default
+
 # ---------- Sicurezza: limiti anti-abuso ----------
 import threading as _threading
 _rate_lock = _threading.Lock()
@@ -1165,22 +1169,31 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     _t0 = time.perf_counter()
     admin, tg = current_admin(authorization, x_telegram_init_data)
     _t_admin = time.perf_counter()
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        f_settings = ex.submit(settings)
-        f_me = ex.submit(_me_core, admin, tg)
-        f_products = ex.submit(_products_core, admin)
-        f_ann = ex.submit(announcements_public)
-        _parts = {}
-        _vals = {}
-        for _nm, _f in (("settings", f_settings), ("me", f_me), ("products", f_products), ("ann", f_ann)):
-            _vals[_nm] = _f.result(); _parts[_nm] = round((time.perf_counter() - _t_admin) * 1000)
-        _hdr = "admin=%d settings=%d me=%d products=%d ann=%d total=%d" % (
-            round((_t_admin - _t0) * 1000), _parts["settings"], _parts["me"],
-            _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
-        return JSONResponse({"settings": _vals["settings"], "me": _vals["me"],
-                "products": _vals["products"],
-                "announcements": _vals["ann"]["announcements"]},
-                headers={"X-Boot-Ms": _hdr})
+    ex = ThreadPoolExecutor(max_workers=4)
+    f_settings = ex.submit(settings)
+    f_me = ex.submit(_me_core, admin, tg)
+    f_products = ex.submit(_products_core, admin)
+    f_ann = ex.submit(announcements_public)
+    _parts = {}
+    _vals = {}
+    _fb = {"settings": lambda: _swr_last("settings", {}),
+           "me": lambda: {"admin": admin_public(admin), "telegram_user": tg, "has_owner": True},
+           "products": lambda: _swr_last("products_pub", []),
+           "ann": lambda: {"announcements": _swr_last("announcements", [])}}
+    for _nm, _f in (("settings", f_settings), ("me", f_me), ("products", f_products), ("ann", f_ann)):
+        try:
+            _vals[_nm] = _f.result(timeout=3)
+        except Exception:
+            _vals[_nm] = _fb[_nm]()
+        _parts[_nm] = round((time.perf_counter() - _t_admin) * 1000)
+    ex.shutdown(wait=False)
+    _hdr = "admin=%d settings=%d me=%d products=%d ann=%d total=%d" % (
+        round((_t_admin - _t0) * 1000), _parts["settings"], _parts["me"],
+        _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
+    return JSONResponse({"settings": _vals["settings"], "me": _vals["me"],
+            "products": _vals["products"],
+            "announcements": _vals["ann"]["announcements"]},
+            headers={"X-Boot-Ms": _hdr})
 
 @app.put("/api/settings")
 def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -1214,9 +1227,9 @@ def _me_core(admin, tg):
     _me_cache[_mk] = (time.time(), _res)
     return _res
 
-def _me_core_fresh(admin, tg):
-    has_owner = _has_owner()
-    if tg:
+def _identity_bg(tg):
+    # Scritture di identita in background: l'avvio non deve mai aspettare il database.
+    try:
         c = db()
         _nm = " ".join(x for x in [(tg.get("first_name") or "").strip(), (tg.get("last_name") or "").strip()] if x)
         _wrote = log_identity(c, str(tg.get("id")), _nm or None, tg.get("username"))
@@ -1226,6 +1239,14 @@ def _me_core_fresh(admin, tg):
                 c.execute("UPDATE customers SET telegram_id=?, name=? WHERE id=?", (str(tg.get("id")), _nm or ("@" + tg.get("username")), _ph["id"])); _wrote = True
         if _wrote: c.commit()
         c.close()
+    except BaseException:
+        pass
+
+def _me_core_fresh(admin, tg):
+    has_owner = _has_owner()
+    if tg:
+        import threading as _th
+        _th.Thread(target=_identity_bg, args=(dict(tg),), daemon=True).start()
     return {"admin": admin_public(admin), "telegram_user": tg, "has_owner": has_owner}
 
 @app.post("/api/setup/owner")
