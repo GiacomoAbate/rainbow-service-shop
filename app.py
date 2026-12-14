@@ -73,6 +73,7 @@ def _cached_swr(key, ttl, fn):
 import threading as _threading
 _rate_lock = _threading.Lock()
 _rate_buckets = {}
+_inflight = [0]
 def _rate_ok(key, limit, window=60):
     now = time.time()
     with _rate_lock:
@@ -93,8 +94,21 @@ async def security_middleware(request, call_next):
     if clen and clen.isdigit() and int(clen) > 1_000_000:
         return _JR({"detail": "Richiesta troppo grande"}, status_code=413)
     path = request.url.path
-    if not _rate_ok(f"all:{ip}", 300):
+    _inflight[0] += 1
+    if _inflight[0] > 80:
+        _inflight[0] -= 1
+        return JSONResponse({"detail": "Negozio molto affollato, riprova tra qualche secondo"}, status_code=429)
+    try:
+        return await _guarded(request, call_next, ip)
+    finally:
+        _inflight[0] -= 1
+
+async def _guarded(request, call_next, ip):
+    path = request.url.path
+    if not _rate_ok(f"all:{ip}", 600):
         return _JR({"detail": "Troppe richieste: riprova tra poco"}, status_code=429)
+    if path == "/api/cart-state" and request.method == "POST" and not _rate_ok(f"cart:{ip}", 60):
+        return JSONResponse({"detail": "Troppe richieste, riprova tra un minuto"}, status_code=429)
     if path == "/api/orders" and request.method == "POST" and not _rate_ok(f"orders:{ip}", 15):
         return _JR({"detail": "Troppi ordini ravvicinati: riprova tra poco"}, status_code=429)
     if path.startswith("/api/setup") and not _rate_ok(f"setup:{ip}", 10):
@@ -390,6 +404,8 @@ def validate_init_data(init_data: str):
         secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
         calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(calc, given): return None
+        _ad = int(pairs.get("auth_date", "0") or 0)
+        if _ad and time.time() - _ad > 172800: return None
         user = json.loads(pairs.get("user", "{}"))
         return user
     except Exception:
@@ -462,6 +478,25 @@ def esc_html(t):
 def ensure_identity_tables(c):
     c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
+    for _ix in [
+        "CREATE INDEX IF NOT EXISTS ix_customers_tg ON customers(telegram_id)",
+        "CREATE INDEX IF NOT EXISTS ix_orders_cust ON orders(customer_id)",
+        "CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id)",
+        "CREATE INDEX IF NOT EXISTS ix_subs_cust ON subscriptions(customer_id, status)",
+        "CREATE INDEX IF NOT EXISTS ix_subs_exp ON subscriptions(status, expires_at)",
+        "CREATE INDEX IF NOT EXISTS ix_subs_order ON subscriptions(order_id)",
+        "CREATE INDEX IF NOT EXISTS ix_bal_cust ON balance_movements(customer_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_coupon_uses ON coupon_uses(coupon_id, customer_id)",
+        "CREATE INDEX IF NOT EXISTS ix_identity_tg ON identity_history(telegram_id, changed_at)",
+        "CREATE INDEX IF NOT EXISTS ix_admins_tg ON admins(telegram_id)",
+        "CREATE INDEX IF NOT EXISTS ix_referrals_ref ON referrals(referrer_telegram_id)",
+        "CREATE INDEX IF NOT EXISTS ix_restock_prod ON restock_alerts(product_id, notified)",
+        "CREATE INDEX IF NOT EXISTS ix_logs_time ON admin_logs(created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_cart_updated ON cart_state(updated_at)",
+    ]:
+        try: c.execute(_ix)
+        except Exception: pass
 
 _identity_tables_ready = [False]
 def log_identity(c, tid, name, username):
@@ -1434,7 +1469,7 @@ def get_photo(pid: int):
     from fastapi.responses import Response as _Resp
     c = db(); r = c.execute("SELECT mime, data FROM product_photos WHERE product_id=?", (pid,)).fetchone(); c.close()
     if not r: raise HTTPException(404, "Foto non trovata")
-    return _Resp(content=bytes(r["data"]), media_type=r["mime"], headers={"Cache-Control": "public, max-age=86400"})
+    return _Resp(content=bytes(r["data"]), media_type=r["mime"], headers={"Cache-Control": "public, max-age=2592000, immutable"})
 
 @app.delete("/api/products/{pid}")
 def delete_product(pid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -1599,6 +1634,9 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         cust = claim_gift_placeholder(c, tid, tg.get("username"), body.customer_name)
     if cust and cust["blocked"]:
         c.close(); raise HTTPException(403, "Non puoi effettuare ordini. Contatta il proprietario del negozio.")
+    if cust:
+        _pend = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('In attesa','Da verificare')", (cust["id"],)).fetchone()["n"]
+        if _pend >= 5: c.close(); raise HTTPException(429, "Hai già 5 ordini in attesa: completa o annulla uno di quelli prima di ordinarne altri")
     if cust:
         cid = cust["id"]
         if tg: log_identity(c, tid, body.customer_name, tg.get("username"))
