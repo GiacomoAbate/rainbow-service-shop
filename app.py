@@ -1088,15 +1088,25 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     # L'identita si risolve una volta sola e le quattro parti si caricano in
     # parallelo: il tempo di avvio e quello della parte piu lenta, non la somma.
     from concurrent.futures import ThreadPoolExecutor
+    _t0 = time.perf_counter()
     admin, tg = current_admin(authorization, x_telegram_init_data)
+    _t_admin = time.perf_counter()
     with ThreadPoolExecutor(max_workers=4) as ex:
         f_settings = ex.submit(settings)
         f_me = ex.submit(_me_core, admin, tg)
         f_products = ex.submit(_products_core, admin)
         f_ann = ex.submit(announcements_public)
-        return {"settings": f_settings.result(), "me": f_me.result(),
-                "products": f_products.result(),
-                "announcements": f_ann.result()["announcements"]}
+        _parts = {}
+        _vals = {}
+        for _nm, _f in (("settings", f_settings), ("me", f_me), ("products", f_products), ("ann", f_ann)):
+            _vals[_nm] = _f.result(); _parts[_nm] = round((time.perf_counter() - _t_admin) * 1000)
+        _hdr = "admin=%d settings=%d me=%d products=%d ann=%d total=%d" % (
+            round((_t_admin - _t0) * 1000), _parts["settings"], _parts["me"],
+            _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
+        return JSONResponse({"settings": _vals["settings"], "me": _vals["me"],
+                "products": _vals["products"],
+                "announcements": _vals["ann"]["announcements"]},
+                headers={"X-Boot-Ms": _hdr})
 
 @app.put("/api/settings")
 def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
