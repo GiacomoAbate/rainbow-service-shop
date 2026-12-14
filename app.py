@@ -48,6 +48,27 @@ def _cached(key, ttl, fn):
 def _cache_bust(*keys):
     for k in keys: _resp_cache.pop(k, None)
 
+_swr_busy = set()
+_swr_lock = threading.Lock()
+def _cached_swr(key, ttl, fn):
+    # Serve la copia in memoria subito (anche se scaduta) e la aggiorna in
+    # sottofondo: l'avvio non aspetta mai il database per questi dati.
+    hit = _resp_cache.get(key)
+    if hit:
+        if time.time() - hit[0] >= ttl:
+            with _swr_lock:
+                start = key not in _swr_busy
+                if start: _swr_busy.add(key)
+            if start:
+                def _refresh():
+                    try: _resp_cache[key] = (time.time(), fn())
+                    except BaseException: pass
+                    finally:
+                        with _swr_lock: _swr_busy.discard(key)
+                threading.Thread(target=_refresh, daemon=True).start()
+        return hit[1]
+    val = fn(); _resp_cache[key] = (time.time(), val); return val
+
 # ---------- Sicurezza: limiti anti-abuso ----------
 import threading as _threading
 _rate_lock = _threading.Lock()
@@ -1079,7 +1100,7 @@ def _start_keepalive():
 def settings():
     def _load():
         c = db(); s = get_settings(c); c.close(); return s
-    return _cached("settings", 15, _load)
+    return _cached_swr("settings", 15, _load)
 
 @app.get("/api/boot")
 def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -1128,7 +1149,7 @@ def me(authorization: Optional[str] = Header(None), x_telegram_init_data: Option
 def _has_owner():
     def _load():
         c = db(); n = c.execute("SELECT COUNT(*) n FROM admins WHERE role='owner'").fetchone()["n"]; c.close(); return n > 0
-    return _cached("has_owner", 300, _load)
+    return _cached_swr("has_owner", 300, _load)
 
 _me_cache = {}
 def _me_core(admin, tg):
@@ -1243,8 +1264,10 @@ def products(authorization: Optional[str] = Header(None), x_telegram_init_data: 
 
 def _products_core(admin):
     if not (admin and admin["role"] == "owner"):
-        hit = _resp_cache.get("products_pub")
-        if hit and time.time() - hit[0] < 15: return hit[1]
+        return _cached_swr("products_pub", 15, lambda: _products_load(None))
+    return _products_load(admin)
+
+def _products_load(admin):
     c = db()
     if admin and admin["role"] == "owner":
         rows = c.execute("SELECT * FROM products ORDER BY category,name").fetchall()
@@ -1256,7 +1279,6 @@ def _products_core(admin):
     except Exception: alerts = {}
     c.close()
     out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0), "alerts": alerts.get(r["id"], 0)} for r in rows]}
-    if not (admin and admin["role"] == "owner"): _resp_cache["products_pub"] = (time.time(), out)
     return out
 
 def translate_it_en(text):
@@ -1801,7 +1823,7 @@ def announcements_public():
     def _load():
         c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 20").fetchall(); c.close()
         return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
-    return _cached("announcements", 15, _load)
+    return _cached_swr("announcements", 15, _load)
 
 class AnnouncementIn(BaseModel):
     title: str = ""
