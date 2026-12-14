@@ -479,8 +479,37 @@ def current_admin(authorization: Optional[str], x_telegram_init_data: Optional[s
     if tg_user:
         tid = str(tg_user.get("id", ""))
         _hit = _admin_cache.get(tid)
-        if _hit and time.time() - _hit[0] < 60:
+        if _hit and time.time() - _hit[0] < 120:
             return _hit[1], tg_user
+        # Bounded lookup: identity resolution must never stall a request
+        # during a database hiccup. On timeout serve the last known row
+        # (or none) and refresh in the background.
+        def _lookup():
+            c2 = db()
+            r2 = c2.execute("SELECT * FROM admins WHERE telegram_id=? AND active=1", (tid,)).fetchone()
+            c2.close()
+            return r2
+        _ex = ThreadPoolExecutor(max_workers=1)
+        _f = _ex.submit(_lookup)
+        try:
+            r = _f.result(timeout=1.5)
+            _ex.shutdown(wait=False)
+            if r:
+                _admin_cache[tid] = (time.time(), r)
+                return r, tg_user
+            if _hit:
+                _admin_cache[tid] = (time.time(), None)
+                return None, tg_user
+        except Exception:
+            _ex.shutdown(wait=False)
+            def _bg():
+                try:
+                    r3 = _f.result(timeout=20)
+                    _admin_cache[tid] = (time.time(), r3)
+                except BaseException:
+                    pass
+            threading.Thread(target=_bg, daemon=True).start()
+            return (_hit[1] if _hit else None), tg_user
         c = db()
         r = c.execute("SELECT * FROM admins WHERE telegram_id=? AND active=1", (tid,)).fetchone()
         if r: c.close(); _admin_cache[tid] = (time.time(), r); return r, tg_user
@@ -982,16 +1011,16 @@ def _warm_caches():
                (lambda: _cached_swr("products_owner", 30, lambda: _products_load(_o))) if _o else (lambda: None),
                lambda: _cached_swr("dashboard", 20, _dashboard_load),
                lambda: _cached_swr("categories_list", 30, _categories_load),
-               lambda: _cached_swr("customers_list", 12, _customers_load),
-               lambda: _cached_swr("coupons_list", 12, _coupons_load),
-               lambda: _cached_swr("admins_list", 12, _admins_load),
-               lambda: _cached_swr("ann_admin", 12, _ann_admin_load),
+               lambda: _cached_swr("customers_list", 30, _customers_load),
+               lambda: _cached_swr("coupons_list", 30, _coupons_load),
+               lambda: _cached_swr("admins_list", 30, _admins_load),
+               lambda: _cached_swr("ann_admin", 30, _ann_admin_load),
                lambda: _cached_swr("segments", 20, _segments_load),
-               lambda: _cached_swr("logs_list", 12, _logs_load),
+               lambda: _cached_swr("logs_list", 30, _logs_load),
                lambda: _cached_swr("backups_list", 30, _backups_load)]
         if _o:
-            _js.append(lambda: _cached_swr("orders_%s" % _o["id"], 12, lambda: _orders_load(_o)))
-            _js.append(lambda: _cached_swr("subs_%s" % _o["id"], 12, lambda: _subs_load(_o)))
+            _js.append(lambda: _cached_swr("orders_%s" % _o["id"], 30, lambda: _orders_load(_o)))
+            _js.append(lambda: _cached_swr("subs_%s" % _o["id"], 30, lambda: _subs_load(_o)))
         return _js
     def _round():
         for _fn in _jobs():
@@ -1006,7 +1035,13 @@ def _warm_caches():
         while True:
             time.sleep(45)
             try:
-                _round()
+                _ping_ok = False
+                try:
+                    _pc = db(); _pc.execute("SELECT 1").fetchone(); _pc.close(); _ping_ok = True
+                except BaseException:
+                    _ping_ok = False
+                if _ping_ok:
+                    _round()
             except BaseException:
                 pass
     threading.Thread(target=_loop, daemon=True).start()
@@ -1287,22 +1322,22 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     def _ann_load():
         c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 20").fetchall(); c.close()
         return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
-    f_settings = ex.submit(lambda: _swr_peek("settings", 60, _settings_load, {}))
-    f_me = ex.submit(_me_core, admin, tg)
-    f_products = ex.submit(lambda: _swr_peek("products_owner", 30, lambda: _products_load(admin), _swr_last("products_pub", {"products": []})) if (admin and admin["role"] == "owner") else _swr_peek("products_pub", 60, lambda: _products_load(None), {"products": []}))
-    f_ann = ex.submit(lambda: _swr_peek("announcements", 60, _ann_load, {"announcements": []}))
     _parts = {}
     _vals = {}
-    _fb = {"settings": lambda: _swr_last("settings", {}),
-           "me": lambda: {"admin": admin_public(admin), "telegram_user": tg, "has_owner": True},
-           "products": lambda: _swr_last("products_pub", {"products": []}),
-           "ann": lambda: {"announcements": _swr_last("announcements", [])}}
-    for _nm, _f in (("settings", f_settings), ("me", f_me), ("products", f_products), ("ann", f_ann)):
-        try:
-            _vals[_nm] = _f.result(timeout=2.5)
-        except Exception:
-            _vals[_nm] = _fb[_nm]()
-        _parts[_nm] = round((time.perf_counter() - _t_admin) * 1000)
+    # Memory parts are read directly (they never wait for the database);
+    # only the identity part runs bounded in a thread.
+    _vals["settings"] = _swr_peek("settings", 60, _settings_load, _swr_last("settings", {}))
+    _parts["settings"] = round((time.perf_counter() - _t_admin) * 1000)
+    _vals["products"] = _swr_peek("products_owner", 30, lambda: _products_load(admin), _swr_last("products_pub", {"products": []})) if (admin and admin["role"] == "owner") else _swr_peek("products_pub", 60, lambda: _products_load(None), {"products": []})
+    _parts["products"] = round((time.perf_counter() - _t_admin) * 1000)
+    _vals["ann"] = _swr_peek("announcements", 60, _ann_load, {"announcements": []})
+    _parts["ann"] = round((time.perf_counter() - _t_admin) * 1000)
+    f_me = ex.submit(_me_core, admin, tg)
+    try:
+        _vals["me"] = f_me.result(timeout=1.5)
+    except Exception:
+        _vals["me"] = {"admin": admin_public(admin), "telegram_user": tg, "has_owner": True}
+    _parts["me"] = round((time.perf_counter() - _t_admin) * 1000)
     _extra = {}
     if admin:
         # Pacchetto Admin completo nell'unica richiesta di avvio: le sezioni
@@ -1311,15 +1346,15 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         def _ex_jobs():
             _jobs = {
                 "/api/dashboard": lambda: _swr_peek("dashboard", 20, _dashboard_load, None),
-                "/api/orders": lambda: _swr_peek("orders_%s" % admin["id"], 12, lambda: _orders_load(admin), None),
-                "/api/customers": lambda: _swr_peek("customers_list", 12, _customers_load, None),
-                "/api/subscriptions": lambda: _swr_peek("subs_%s" % admin["id"], 12, lambda: _subs_load(admin), None),
-                "/api/coupons": lambda: _swr_peek("coupons_list", 12, _coupons_load, None),
+                "/api/orders": lambda: _swr_peek("orders_%s" % admin["id"], 30, lambda: _orders_load(admin), None),
+                "/api/customers": lambda: _swr_peek("customers_list", 30, _customers_load, None),
+                "/api/subscriptions": lambda: _swr_peek("subs_%s" % admin["id"], 30, lambda: _subs_load(admin), None),
+                "/api/coupons": lambda: _swr_peek("coupons_list", 30, _coupons_load, None),
                 "/api/categories": lambda: _swr_peek("categories_list", 30, _categories_load, None),
-                "/api/admins": lambda: _swr_peek("admins_list", 12, _admins_load, None),
-                "/api/admin/announcements": lambda: _swr_peek("ann_admin", 12, _ann_admin_load, None),
+                "/api/admins": lambda: _swr_peek("admins_list", 30, _admins_load, None),
+                "/api/admin/announcements": lambda: _swr_peek("ann_admin", 30, _ann_admin_load, None),
                 "/api/broadcast/segments": lambda: _swr_peek("segments", 20, _segments_load, None),
-                "/api/logs": lambda: _swr_peek("logs_list", 12, _logs_load, None),
+                "/api/logs": lambda: _swr_peek("logs_list", 30, _logs_load, None),
                 "/api/backups": lambda: _swr_peek("backups_list", 30, _backups_load, None),
             }
             _ex2 = ThreadPoolExecutor(max_workers=11)
@@ -1363,7 +1398,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214w", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214x", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -2009,7 +2044,7 @@ def order_with_items(c, r):
 @app.get("/api/orders")
 def orders(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
-    return _cached_swr("orders_%s" % admin["id"], 12, lambda: _orders_load(admin))
+    return _cached_swr("orders_%s" % admin["id"], 30, lambda: _orders_load(admin))
 
 def _orders_load(admin):
     c = db()
@@ -2101,7 +2136,7 @@ class AnnouncementIn(BaseModel):
 @app.get("/api/admin/announcements")
 def announcements_admin(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
-    return _cached_swr("ann_admin", 12, _ann_admin_load)
+    return _cached_swr("ann_admin", 30, _ann_admin_load)
 
 def _ann_admin_load():
     c = db(); rows = c.execute("SELECT * FROM announcements ORDER BY pinned DESC, id DESC LIMIT 30").fetchall(); c.close()
@@ -2318,7 +2353,7 @@ def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Heade
 @app.get("/api/customers")
 def customers(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "customers")
-    return _cached_swr("customers_list", 12, _customers_load)
+    return _cached_swr("customers_list", 30, _customers_load)
 
 def _customers_load():
     c = db()
@@ -2377,7 +2412,7 @@ def customer_balance(cid: int, body: BalanceIn, authorization: Optional[str] = H
 @app.get("/api/admins")
 def admins(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
-    return _cached_swr("admins_list", 12, _admins_load)
+    return _cached_swr("admins_list", 30, _admins_load)
 
 def _admins_load():
     c = db(); rows = c.execute("SELECT * FROM admins ORDER BY role DESC,name").fetchall(); c.close()
@@ -2475,6 +2510,25 @@ def tg_customer(x_telegram_init_data, create=False):
     c.close()
     return cust, tg
 
+class LangIn(BaseModel):
+    lang: str
+
+@app.patch("/api/me/lang")
+def set_my_lang(body: LangIn, x_telegram_init_data: Optional[str] = Header(None)):
+    tg = validate_init_data(x_telegram_init_data or "")
+    if not tg:
+        raise HTTPException(401, "Apri il negozio da Telegram")
+    _l = "en" if (body.lang or "").lower().startswith("en") else "it"
+    c = db()
+    c.execute("UPDATE customers SET lang=? WHERE telegram_id=?", (_l, str(tg.get("id", ""))))
+    try:
+        c.execute("UPDATE bot_users SET lang=? WHERE telegram_id=?", (_l, str(tg.get("id", ""))))
+    except Exception:
+        pass
+    c.commit(); c.close()
+    _cache_bust("profile_*")
+    return {"ok": True, "lang": _l}
+
 @app.get("/api/profile")
 def profile(x_telegram_init_data: Optional[str] = Header(None)):
     cust, tg = tg_customer(x_telegram_init_data, create=True)
@@ -2496,18 +2550,22 @@ def _profile_load(cust):
     now = int(time.time())
     en = (cust["lang"] or "it") == "en"
     suggestions = []
+    def _sg(_type, _it, _en, **_kw):
+        _d = {"type": _type, "text": _it, "text_it": _it, "text_en": _en}
+        _d.update(_kw)
+        suggestions.append(_d)
     for r in subs:
         exp = int(r["expires_at"])
         if r["status"] == "active" and 0 <= exp - now <= 5 * 86400:
-            suggestions.append({"type": "renew", "product_id": r["product_id"], "plan_days": _sub_plan_days(r), "text": (f"⏳ {r['product_name']} expires in {max(0,(exp-now)//86400)} days: renew now and keep your remaining days." if en else f"⏳ {r['product_name']} scade tra {max(0,(exp-now)//86400)} giorni: rinnova ora e conserva i giorni residui.")})
+            _sg("renew", f"⏳ {r['product_name']} scade tra {max(0,(exp-now)//86400)} giorni: rinnova ora e conserva i giorni residui.", f"⏳ {r['product_name']} expires in {max(0,(exp-now)//86400)} days: renew now and keep your remaining days.", product_id=r["product_id"], plan_days=_sub_plan_days(r))
         elif r["status"] != "active" or exp < now:
-            suggestions.append({"type": "renew", "product_id": r["product_id"], "plan_days": _sub_plan_days(r), "text": (f"⏰ {r['product_name']} has expired: reactivate it in one tap." if en else f"⏰ {r['product_name']} è scaduto: riattivalo in un tocco.")})
+            _sg("renew", f"⏰ {r['product_name']} è scaduto: riattivalo in un tocco.", f"⏰ {r['product_name']} has expired: reactivate it in one tap.", product_id=r["product_id"], plan_days=_sub_plan_days(r))
     if int(cust["balance_cents"]) > 0:
-        suggestions.append({"type": "balance", "text": (f"👑 You have {eur_fmt(int(cust['balance_cents']))} balance: use it on your next order, even partially." if en else f"👑 Hai {eur_fmt(int(cust['balance_cents']))} di saldo: usalo nel prossimo ordine, anche in parte.")})
+        _sg("balance", f"👑 Hai {eur_fmt(int(cust['balance_cents']))} di saldo: usalo nel prossimo ordine, anche in parte.", f"👑 You have {eur_fmt(int(cust['balance_cents']))} balance: use it on your next order, even partially.")
     if lvl == "Bronze" and spent > 0:
-        suggestions.append({"type": "vip", "text": (f"⭐ You are {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent)} away from Silver and its {st.get('vip_silver_pct',5)}% discount." if en else f"⭐ Ti mancano {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent)} per diventare Silver e avere il {st.get('vip_silver_pct',5)}% di sconto.")})
+        _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent)} per diventare Silver e avere il {st.get('vip_silver_pct',5)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent)} away from Silver and its {st.get('vip_silver_pct',5)}% discount.")
     elif lvl == "Silver":
-        suggestions.append({"type": "vip", "text": (f"⭐ You are {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent)} away from Gold and its {st.get('vip_gold_pct',10)}% discount." if en else f"⭐ Ti mancano {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent)} per diventare Gold e avere il {st.get('vip_gold_pct',10)}% di sconto.")})
+        _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent)} per diventare Gold e avere il {st.get('vip_gold_pct',10)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent)} away from Gold and its {st.get('vip_gold_pct',10)}% discount.")
     owned_active = {r["product_id"] for r in subs if r["status"] == "active" and int(r["expires_at"]) > now}
     bought_cats = [r["category"] for r in c.execute("SELECT DISTINCT p.category FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN products p ON p.id=oi.product_id WHERE o.customer_id=?", (cust["id"],)).fetchall()]
     recs = []
@@ -2564,7 +2622,7 @@ def coupon_validate(body: dict, x_telegram_init_data: Optional[str] = Header(Non
 @app.get("/api/coupons")
 def coupons_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "coupons")
-    return _cached_swr("coupons_list", 12, _coupons_load)
+    return _cached_swr("coupons_list", 30, _coupons_load)
 
 def _coupons_load():
     c = db(); rows = c.execute("SELECT cp.*, (SELECT COUNT(*) FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=cp.id AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))) uses FROM coupons cp ORDER BY id DESC").fetchall(); c.close()
@@ -2630,7 +2688,7 @@ def vip_set(cid: int, body: VipIn, authorization: Optional[str] = Header(None), 
 @app.get("/api/subscriptions")
 def subscriptions_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
-    return _cached_swr("subs_%s" % admin["id"], 12, lambda: _subs_load(admin))
+    return _cached_swr("subs_%s" % admin["id"], 30, lambda: _subs_load(admin))
 
 def _subs_load(admin):
     c = db()
@@ -2921,7 +2979,7 @@ def _dashboard_load_inner():
 @app.get("/api/logs")
 def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
-    return _cached_swr("logs_list", 12, _logs_load)
+    return _cached_swr("logs_list", 30, _logs_load)
 
 def _logs_load():
     c = db(); rows = c.execute("SELECT * FROM admin_logs ORDER BY id DESC LIMIT 100").fetchall(); c.close()
