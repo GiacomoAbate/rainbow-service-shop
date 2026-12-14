@@ -115,8 +115,13 @@ class _SharedTurso:
             pass
     def _run_timed(self, fn, timeout=10):
         import concurrent.futures
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
             return ex.submit(fn).result(timeout=timeout)
+        finally:
+            # Never wait for a hung call: abandoning it lets the caller
+            # discard the stuck connection and rebuild instead of wedging.
+            ex.shutdown(wait=False)
     def execute(self, sql, params=()):
         try:
             return self._run_timed(lambda: self._c.execute(sql, params))
