@@ -104,6 +104,7 @@ async def security_middleware(request, call_next):
         _inflight[0] -= 1
 
 async def _guarded(request, call_next, ip):
+    from fastapi.responses import JSONResponse as _JR
     path = request.url.path
     if not _rate_ok(f"all:{ip}", 600):
         return _JR({"detail": "Troppe richieste: riprova tra poco"}, status_code=429)
@@ -115,6 +116,11 @@ async def _guarded(request, call_next, ip):
         return _JR({"detail": "Troppi tentativi: riprova tra poco"}, status_code=429)
     if path == "/api/auth/login" and not _rate_ok(f"login:{ip}", 20):
         return _JR({"detail": "Troppi tentativi di accesso: riprova tra poco"}, status_code=429)
+    _osec = os.environ.get("ORIGIN_SECRET", "")
+    if _osec and path != "/api/health":
+        import hmac as _hm
+        if not _hm.compare_digest(request.headers.get("x-origin-secret", ""), _osec):
+            return _JR({"detail": "Accesso non consentito"}, status_code=403)
     resp = await call_next(request)
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
