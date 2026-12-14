@@ -436,25 +436,34 @@ def ensure_identity_tables(c):
     c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
 
+_identity_tables_ready = [False]
 def log_identity(c, tid, name, username):
-    """Track name/username changes: the Telegram ID is the permanent key, old identities stay linked."""
-    if not tid: return
+    """Track name/username changes: the Telegram ID is the permanent key, old identities stay linked.
+    Returns True when something was written. Identity changes are always recorded
+    immediately; the last_seen touch is throttled to once per 10 minutes so a
+    plain shop opening stays read-only on the database."""
+    if not tid: return False
+    wrote = False
     try:
-        ensure_identity_tables(c)
+        if not _identity_tables_ready[0]:
+            ensure_identity_tables(c); _identity_tables_ready[0] = True
         now = int(time.time())
-        bu = c.execute("SELECT username, first_name FROM bot_users WHERE telegram_id=?", (str(tid),)).fetchone()
+        bu = c.execute("SELECT username, first_name, last_seen FROM bot_users WHERE telegram_id=?", (str(tid),)).fetchone()
         if bu:
+            changed = False
             if username and bu["username"] and bu["username"] != username:
-                c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (str(tid), "username", bu["username"], username, now))
+                c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (str(tid), "username", bu["username"], username, now)); changed = True
             if name and bu["first_name"] and bu["first_name"] != name:
-                c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (str(tid), "name", bu["first_name"], name, now))
-            c.execute("UPDATE bot_users SET username=COALESCE(?,username), first_name=COALESCE(?,first_name), last_seen=? WHERE telegram_id=?", (username, name, now, str(tid)))
+                c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (str(tid), "name", bu["first_name"], name, now)); changed = True
+            if changed or not bu["last_seen"] or now - int(bu["last_seen"]) >= 600:
+                c.execute("UPDATE bot_users SET username=COALESCE(?,username), first_name=COALESCE(?,first_name), last_seen=? WHERE telegram_id=?", (username, name, now, str(tid))); wrote = True
         cu = c.execute("SELECT id, name FROM customers WHERE telegram_id=?", (str(tid),)).fetchone()
         if cu and name and cu["name"] and cu["name"] != name:
             c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)", (str(tid), "name", cu["name"], name, now))
-            c.execute("UPDATE customers SET name=? WHERE id=?", (name, cu["id"]))
+            c.execute("UPDATE customers SET name=? WHERE id=?", (name, cu["id"])); wrote = True
     except Exception:
         pass
+    return wrote
 
 def prev_identities(c, tid, limit=3):
     try:
@@ -1024,10 +1033,37 @@ def _keepalive_loop():
         try: httpx.get(url, timeout=20)
         except Exception: pass
 
+def _db_warm_once():
+    # Tiene calde le connessioni del pool: senza, la prima apertura dopo
+    # qualche minuto di quiete paga la riconnessione al database remoto.
+    from concurrent.futures import ThreadPoolExecutor
+    conns = []
+    try:
+        conns = [db() for _ in range(4)]
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            list(ex.map(lambda c: c.execute("SELECT 1"), conns))
+    except Exception:
+        pass
+    finally:
+        for c in conns:
+            try: c.close()
+            except Exception: pass
+
+def _db_warm_loop():
+    while True:
+        time.sleep(60)
+        _db_warm_once()
+
 @app.on_event("startup")
 def _start_keepalive():
     if PUBLIC_URL:
         threading.Thread(target=_keepalive_loop, daemon=True).start()
+    try:
+        import dbconn as _dbc
+        if _dbc.TURSO_URL:
+            threading.Thread(target=_db_warm_loop, daemon=True).start()
+    except Exception:
+        pass
 
 @app.get("/api/settings")
 def settings():
@@ -1039,9 +1075,18 @@ def settings():
 def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     # Unico payload di avvio: impostazioni, identita, prodotti e annunci in
     # una sola richiesta, cosi su reti deboli c'e un solo viaggio da ritentare.
-    return {"settings": settings(), "me": me(authorization, x_telegram_init_data),
-            "products": products(authorization, x_telegram_init_data),
-            "announcements": announcements_public()["announcements"]}
+    # L'identita si risolve una volta sola e le quattro parti si caricano in
+    # parallelo: il tempo di avvio e quello della parte piu lenta, non la somma.
+    from concurrent.futures import ThreadPoolExecutor
+    admin, tg = current_admin(authorization, x_telegram_init_data)
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        f_settings = ex.submit(settings)
+        f_me = ex.submit(_me_core, admin, tg)
+        f_products = ex.submit(_products_core, admin)
+        f_ann = ex.submit(announcements_public)
+        return {"settings": f_settings.result(), "me": f_me.result(),
+                "products": f_products.result(),
+                "announcements": f_ann.result()["announcements"]}
 
 @app.put("/api/settings")
 def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -1058,16 +1103,25 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
 @app.get("/api/me")
 def me(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin, tg = current_admin(authorization, x_telegram_init_data)
-    c = db(); has_owner = c.execute("SELECT COUNT(*) n FROM admins WHERE role='owner'").fetchone()["n"] > 0
+    return _me_core(admin, tg)
+
+def _has_owner():
+    def _load():
+        c = db(); n = c.execute("SELECT COUNT(*) n FROM admins WHERE role='owner'").fetchone()["n"]; c.close(); return n > 0
+    return _cached("has_owner", 300, _load)
+
+def _me_core(admin, tg):
+    has_owner = _has_owner()
     if tg:
+        c = db()
         _nm = " ".join(x for x in [(tg.get("first_name") or "").strip(), (tg.get("last_name") or "").strip()] if x)
-        log_identity(c, str(tg.get("id")), _nm or None, tg.get("username"))
+        _wrote = log_identity(c, str(tg.get("id")), _nm or None, tg.get("username"))
         if tg.get("username"):
             _ph = c.execute("SELECT id FROM customers WHERE name=? AND (telegram_id IS NULL OR telegram_id='')", ("@" + tg.get("username"),)).fetchone()
             if _ph and not c.execute("SELECT id FROM customers WHERE telegram_id=?", (str(tg.get("id")),)).fetchone():
-                c.execute("UPDATE customers SET telegram_id=?, name=? WHERE id=?", (str(tg.get("id")), _nm or ("@" + tg.get("username")), _ph["id"]))
-        c.commit()
-    c.close()
+                c.execute("UPDATE customers SET telegram_id=?, name=? WHERE id=?", (str(tg.get("id")), _nm or ("@" + tg.get("username")), _ph["id"])); _wrote = True
+        if _wrote: c.commit()
+        c.close()
     return {"admin": admin_public(admin), "telegram_user": tg, "has_owner": has_owner}
 
 @app.post("/api/setup/owner")
@@ -1093,7 +1147,7 @@ def setup_owner(body: SetupOwner, x_telegram_init_data: Optional[str] = Header(N
         c.close(); raise HTTPException(409, "Nome utente già esistente")
     tok = secrets.token_urlsafe(32)
     c.execute("INSERT INTO sessions(token,admin_id,expires) VALUES(?,?,?)", (tok, cur.lastrowid, int(time.time()) + 7*86400))
-    c.commit(); admin = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
+    c.commit(); admin = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone(); c.close(); _cache_bust("has_owner")
     return {"admin": admin_public(admin), "token": tok}
 
 @app.post("/api/setup/bind-telegram")
@@ -1155,6 +1209,9 @@ def set_my_pin(body: PinIn, authorization: Optional[str] = Header(None), x_teleg
 @app.get("/api/products")
 def products(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin, _ = current_admin(authorization, x_telegram_init_data)
+    return _products_core(admin)
+
+def _products_core(admin):
     if not (admin and admin["role"] == "owner"):
         hit = _resp_cache.get("products_pub")
         if hit and time.time() - hit[0] < 15: return hit[1]
@@ -1711,8 +1768,10 @@ SEGMENT_LABELS = {"all": "Tutti gli utenti", "customers": "Clienti (hanno compra
 
 @app.get("/api/announcements")
 def announcements_public():
-    c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 20").fetchall(); c.close()
-    return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
+    def _load():
+        c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 20").fetchall(); c.close()
+        return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
+    return _cached("announcements", 15, _load)
 
 class AnnouncementIn(BaseModel):
     title: str = ""
@@ -1728,6 +1787,7 @@ def announcements_admin(authorization: Optional[str] = Header(None), x_telegram_
 @app.post("/api/admin/announcements")
 def announcements_create(body: AnnouncementIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    _cache_bust("announcements")
     if not (body.text or "").strip(): raise HTTPException(400, "Scrivi il testo dell'annuncio")
     _title = (body.title or "").strip()[:120]; _text = body.text.strip()[:2000]
     _title_en = translate_it_en(_title) if _title else ""
@@ -1739,6 +1799,7 @@ def announcements_create(body: AnnouncementIn, authorization: Optional[str] = He
 @app.patch("/api/admin/announcements/{aid}")
 def announcements_patch(aid: int, body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    _cache_bust("announcements")
     c = db()
     if not c.execute("SELECT id FROM announcements WHERE id=?", (aid,)).fetchone(): c.close(); raise HTTPException(404, "Annuncio non trovato")
     if "active" in body: c.execute("UPDATE announcements SET active=? WHERE id=?", (1 if body["active"] else 0, aid))
@@ -1748,6 +1809,7 @@ def announcements_patch(aid: int, body: dict, authorization: Optional[str] = Hea
 @app.delete("/api/admin/announcements/{aid}")
 def announcements_delete(aid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    _cache_bust("announcements")
     c = db()
     if not c.execute("SELECT id FROM announcements WHERE id=?", (aid,)).fetchone(): c.close(); raise HTTPException(404, "Annuncio non trovato")
     c.execute("DELETE FROM announcements WHERE id=?", (aid,)); c.commit(); c.close(); return {"ok": True}
