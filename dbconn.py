@@ -160,14 +160,25 @@ class _SharedTurso:
             try: self._c.close()
             except Exception: pass
             _ovf = getattr(self._c, "_overflow", False)
-            self._c = self._run_timed(lambda: _TursoConn(), timeout=5)
-            self._c._overflow = _ovf
-            return self._run_timed(lambda: self._c.execute(sql, params))
+            try:
+                self._c = self._run_timed(lambda: _TursoConn(), timeout=5)
+                self._c._overflow = _ovf
+                return self._run_timed(lambda: self._c.execute(sql, params))
+            except BaseException as _e2:
+                if isinstance(_e2, (KeyboardInterrupt, SystemExit, sqlite3.IntegrityError)):
+                    raise
+                # Never let a driver panic (BaseException) escape: the web
+                # layer turns TimeoutError into a clean 503 with retries.
+                raise TimeoutError("db busy")
     def executescript(self, script):
         return self._c.executescript(script)
     def commit(self):
         try: return self._run_timed(lambda: self._c.commit(), timeout=2.5)
         except Exception: pass
+        except BaseException as _e:
+            if isinstance(_e, (KeyboardInterrupt, SystemExit)):
+                raise
+            raise TimeoutError("db busy")
     def close(self):
         if getattr(self, "_closed", False):
             return
