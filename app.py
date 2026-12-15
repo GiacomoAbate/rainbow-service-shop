@@ -107,7 +107,10 @@ def _swr_peek(key, ttl, fn, fallback):
                 if start: _swr_busy.add(key)
             if start:
                 def _refresh():
-                    try: _resp_cache[key] = (time.time(), fn())
+                    try:
+                        if _swr_sem.acquire(timeout=5):
+                            try: _resp_cache[key] = (time.time(), fn())
+                            finally: _swr_sem.release()
                     except BaseException: pass
                     finally:
                         with _swr_lock: _swr_busy.discard(key)
@@ -118,7 +121,10 @@ def _swr_peek(key, ttl, fn, fallback):
         if start: _swr_busy.add(key)
     if start:
         def _load():
-            try: _resp_cache[key] = (time.time(), fn())
+            try:
+                if _swr_sem.acquire(timeout=5):
+                    try: _resp_cache[key] = (time.time(), fn())
+                    finally: _swr_sem.release()
             except BaseException: pass
             finally:
                 with _swr_lock: _swr_busy.discard(key)
@@ -1441,7 +1447,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ab", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ac", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -1870,11 +1876,15 @@ def cart_state(body: CartStateIn, x_telegram_init_data: Optional[str] = Header(N
 
 @app.post("/api/orders")
 def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    _bust_lists()
-    _cache_bust("products_pub"); _cache_bust("products_owner")
+    # Le cache si svuotano solo dopo un ordine riuscito (sotto, dopo il
+    # commit): ordini invalidi o spam non devono raffreddare le copie in
+    # memoria che tengono veloce il negozio.
     if not body.items: raise HTTPException(400, "Carrello vuoto")
     _, tg = current_admin(authorization, x_telegram_init_data)
-    c = db()
+    try:
+        c = db()
+    except BaseException:
+        raise HTTPException(503, "Database momentaneamente lento: riprova tra qualche secondo")
     st = get_settings(c)
     if st.get("maintenance") == "1":
         c.close(); raise HTTPException(503, st.get("maintenance_msg") or "Negozio in manutenzione")
@@ -2012,6 +2022,8 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         maybe_pay_referral(c, order_row)
         if gift_cid and subs_created: notify_gift_recipient(c, order_row)
     c.commit()
+    _bust_lists()
+    _cache_bust("products_pub"); _cache_bust("products_owner")
     order = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     owner_row = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
     c.close()
@@ -2576,7 +2588,9 @@ def tg_customer(x_telegram_init_data, create=False):
         _cached = _cust_tg_cache.get(_tid)
         if _cached: return _cached, tg
         raise
-    if cust: _cust_tg_cache[_tid] = cust
+    if cust:
+        if len(_cust_tg_cache) > 500: _cust_tg_cache.clear()
+        _cust_tg_cache[_tid] = cust
     return cust, tg
 
 class LangIn(BaseModel):
@@ -2588,13 +2602,18 @@ def set_my_lang(body: LangIn, x_telegram_init_data: Optional[str] = Header(None)
     if not tg:
         raise HTTPException(401, "Apri il negozio da Telegram")
     _l = "en" if (body.lang or "").lower().startswith("en") else "it"
-    c = db()
-    c.execute("UPDATE customers SET lang=? WHERE telegram_id=?", (_l, str(tg.get("id", ""))))
     try:
-        c.execute("UPDATE bot_users SET lang=? WHERE telegram_id=?", (_l, str(tg.get("id", ""))))
-    except Exception:
+        c = db()
+        c.execute("UPDATE customers SET lang=? WHERE telegram_id=?", (_l, str(tg.get("id", ""))))
+        try:
+            c.execute("UPDATE bot_users SET lang=? WHERE telegram_id=?", (_l, str(tg.get("id", ""))))
+        except Exception:
+            pass
+        c.commit(); c.close()
+    except BaseException:
+        # Il telefono ha gia' cambiato lingua: un database lento non deve
+        # trasformare il cambio lingua in un errore visibile.
         pass
-    c.commit(); c.close()
     _cache_bust("profile_*")
     return {"ok": True, "lang": _l}
 
