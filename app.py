@@ -1602,7 +1602,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214al", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214am", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2571,6 +2571,10 @@ def cancel_my_order(oid: int, x_telegram_init_data: Optional[str] = Header(None)
     c.close()
     apply_order_status(oid, "Annullato", "customer:" + str(tg.get("id")))
     return {"ok": True}
+
+@app.post("/api/orders/{oid}/status")
+def patch_order_post(oid: int, body: OrderPatch, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    return patch_order(oid, body, authorization, x_telegram_init_data)
 
 @app.patch("/api/orders/{oid}")
 def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
