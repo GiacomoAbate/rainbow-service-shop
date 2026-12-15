@@ -509,14 +509,26 @@ def current_admin(authorization: Optional[str], x_telegram_init_data: Optional[s
                 return None, tg_user
         except Exception:
             _ex.shutdown(wait=False)
-            def _bg():
-                try:
-                    r3 = _f.result(timeout=20)
-                    _admin_cache[tid] = (time.time(), r3)
-                except BaseException:
-                    pass
-            threading.Thread(target=_bg, daemon=True).start()
-            return (_hit[1] if _hit else None), tg_user
+            if _hit:
+                def _bg():
+                    try:
+                        r3 = _f.result(timeout=20)
+                        _admin_cache[tid] = (time.time(), r3)
+                    except BaseException:
+                        pass
+                threading.Thread(target=_bg, daemon=True).start()
+                return _hit[1], tg_user
+            # No last-known row: admin recognition is critical, so give
+            # the same lookup a longer window instead of answering
+            # "not an admin" on a slow database moment.
+            try:
+                r = _f.result(timeout=6)
+                _admin_cache[tid] = (time.time(), r)
+                if r:
+                    return r, tg_user
+            except BaseException:
+                pass
+            return None, tg_user
         c = db()
         r = c.execute("SELECT * FROM admins WHERE telegram_id=? AND active=1", (tid,)).fetchone()
         if r: c.close(); _admin_cache[tid] = (time.time(), r); return r, tg_user
@@ -1029,7 +1041,17 @@ def _warm_caches():
             _js.append(lambda: _cached_swr("orders_%s" % _o["id"], 30, lambda: _orders_load(_o)))
             _js.append(lambda: _cached_swr("subs_%s" % _o["id"], 30, lambda: _subs_load(_o)))
         return _js
+    def _seed_admin_cache():
+        try:
+            _c = db()
+            _rows = _c.execute("SELECT * FROM admins WHERE active=1 AND telegram_id IS NOT NULL AND telegram_id<>''").fetchall()
+            _c.close()
+            for _r in _rows:
+                _admin_cache[str(_r["telegram_id"])] = (time.time(), _r)
+        except BaseException:
+            pass
     def _round():
+        threading.Thread(target=_seed_admin_cache, daemon=True).start()
         for _fn in _jobs():
             def _one(f=_fn):
                 try:
@@ -1405,7 +1427,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214z", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214aa", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
