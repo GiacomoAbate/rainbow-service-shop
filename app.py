@@ -1500,7 +1500,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ae", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214af", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -1821,7 +1821,7 @@ def get_photo(pid: int):
 @app.delete("/api/products/{pid}")
 def delete_product(pid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "products")
-    c = db(); c.execute("DELETE FROM products WHERE id=?", (pid,)); c.commit(); c.close()
+    c = db(); c.execute("DELETE FROM products WHERE id=?", (pid,)); c.execute("DELETE FROM product_photos WHERE product_id=?", (pid,)); c.execute("DELETE FROM restock_alerts WHERE product_id=?", (pid,)); c.commit(); c.close()
     _cache_bust("products_pub"); _cache_bust("products_owner")
     return {"ok": True}
 
@@ -1938,11 +1938,21 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     if _coid:
         try:
             _cc = db()
-            _ex = _cc.execute("SELECT * FROM orders WHERE client_order_id=?", (_coid,)).fetchone()
+            _ex = _cc.execute("SELECT o.*, cu.telegram_id AS _ctid FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id WHERE o.client_order_id=?", (_coid,)).fetchone()
             if _ex:
-                _items = _cc.execute("SELECT name,price_cents,qty FROM order_items WHERE order_id=?", (_ex["id"],)).fetchall()
-                _cc.close()
-                return {"order": dict(_ex), "items": [{"name": r["name"], "price_cents": r["price_cents"], "qty": r["qty"]} for r in _items], "discount_cents": int(_ex["discount_cents"] or 0), "paid": _ex["payment_method"] == "saldo", "duplicate": True}
+                # La chiave anti-doppione vale solo per lo stesso cliente e
+                # per un ordine ancora valido: una chiave di un altro
+                # cliente (collisione o pagina vecchia) o di un ordine
+                # annullato non deve mai restituire l'ordine sbagliato.
+                _tid_req = str(tg.get("id")) if tg else None
+                _same = (str(_ex["_ctid"]) == _tid_req) if _tid_req else (not _ex["_ctid"] and _ex["customer_name"] == body.customer_name)
+                _dead = _ex["status"] in ("Annullato", "Rifiutato", "Rimborsato")
+                if _same and not _dead:
+                    _items = _cc.execute("SELECT name,price_cents,qty FROM order_items WHERE order_id=?", (_ex["id"],)).fetchall()
+                    _cc.close()
+                    _od = dict(_ex); _od.pop("_ctid", None)
+                    return {"order": _od, "items": [{"name": r["name"], "price_cents": r["price_cents"], "qty": r["qty"]} for r in _items], "discount_cents": int(_ex["discount_cents"] or 0), "paid": _ex["payment_method"] == "saldo", "duplicate": True}
+                _coid = _coid[:56] + "-" + secrets.token_hex(4)
             _cc.close()
         except HTTPException:
             raise
@@ -2014,7 +2024,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         cid = cur.lastrowid
         cust = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
     # duplicate guard
-    recent = c.execute("SELECT id FROM orders WHERE customer_id=? AND total_cents=? AND created_at>? ORDER BY id DESC", (cid, subtotal, int(time.time()) - 120)).fetchone()
+    recent = c.execute("SELECT id FROM orders WHERE customer_id=? AND total_cents=? AND created_at>? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') ORDER BY id DESC", (cid, subtotal, int(time.time()) - 120)).fetchone()
     # discounts: best single between VIP and coupon
     lvl, vip_pct = vip_level(c, cust)
     disc_base = subtotal if st.get("credits_discounts", "1") == "1" else max(0, subtotal - credits_subtotal)
@@ -2178,7 +2188,13 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
-    c.execute("UPDATE orders SET status=? WHERE id=?", (status, oid))
+    _upd = c.execute("UPDATE orders SET status=? WHERE id=? AND status=? RETURNING id", (status, oid, old_status)).fetchone()
+    if _upd is None:
+        # Un altro tocco (Admin + bot insieme) ha gia cambiato lo stato:
+        # gli effetti collaterali li ha fatti lui, qui si restituisce solo
+        # lo stato attuale senza ripeterli.
+        r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+        out = order_with_items(c, r); c.close(); return out
     if seller_admin_id is not None:
         if not admin or admin["role"] != "owner": c.close(); raise HTTPException(403, "Solo il proprietario assegna gli ordini")
         c.execute("UPDATE orders SET seller_admin_id=? WHERE id=?", (seller_admin_id or None, oid))
