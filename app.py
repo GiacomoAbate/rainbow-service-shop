@@ -263,8 +263,12 @@ def init_db():
         c.execute("ALTER TABLE customers ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)")
     _ocols = [r[1] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
-    for _gc, _gt in (("gift_customer_id", "INTEGER"), ("gift_tid", "TEXT DEFAULT ''"), ("gift_username", "TEXT DEFAULT ''"), ("gift_msg", "TEXT DEFAULT ''"), ("credits_applied", "INTEGER DEFAULT 0")):
+    for _gc, _gt in (("gift_customer_id", "INTEGER"), ("gift_tid", "TEXT DEFAULT ''"), ("gift_username", "TEXT DEFAULT ''"), ("gift_msg", "TEXT DEFAULT ''"), ("credits_applied", "INTEGER DEFAULT 0"), ("client_order_id", "TEXT DEFAULT ''")):
         if _gc not in _ocols: c.execute(f"ALTER TABLE orders ADD COLUMN {_gc} {_gt}")
+    try:
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_client_order_id ON orders(client_order_id) WHERE client_order_id<>''")
+    except Exception:
+        pass
     try:
         c.execute("UPDATE orders SET credits_applied=1 WHERE credits_applied=0 AND status='Completato' AND id IN (SELECT order_id FROM order_items WHERE plan_label='crediti')")
     except Exception:
@@ -1089,9 +1093,27 @@ def _warm_caches():
                 _admin_cache[str(_r["telegram_id"])] = (time.time(), _r)
         except BaseException:
             pass
+    def _seed_cust_cache():
+        # Keep the telegram->customer map and the owner's profile warm
+        # so boot always carries the profile, even right after a
+        # restart or a database stall.
+        try:
+            _c = db()
+            _rows = _c.execute("SELECT * FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'' ORDER BY id DESC LIMIT 300").fetchall()
+            _c.close()
+            for _r in _rows:
+                _cust_tg_cache[str(_r["telegram_id"])] = _r
+            _o = _owner()
+            if _o and _o.get("telegram_id"):
+                _cu = _cust_tg_cache.get(str(_o["telegram_id"]))
+                if _cu:
+                    _cached_swr("profile_%s" % _cu["id"], 30, lambda: _profile_load(_cu))
+        except BaseException:
+            pass
     _warm_sem = threading.Semaphore(3)
     def _round():
         threading.Thread(target=_seed_admin_cache, daemon=True).start()
+        threading.Thread(target=_seed_cust_cache, daemon=True).start()
         for _fn in _jobs():
             def _one(f=_fn):
                 try:
@@ -1274,6 +1296,7 @@ class OrderIn(BaseModel):
     seller_code: str = ""; items: list[OrderItemIn]
     coupon_code: str = ""; pay_with_balance: bool = False
     gift_tid: str = ""; gift_username: str = ""; gift_msg: str = ""
+    client_order_id: str = ""
 class CouponIn(BaseModel):
     code: str; kind: str = "percent"; value: int; expires_at: Optional[int] = None
     max_uses: int = 0; max_per_customer: int = 1; min_order_cents: int = 0; active: bool = True; first_order: bool = False
@@ -1442,19 +1465,32 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
             _extra = {}
     if tg:
         def _prof_job():
-            try:
-                _c = db()
-                _cu = _c.execute("SELECT * FROM customers WHERE telegram_id=?", (tg["id"],)).fetchone()
-                _c.close()
-                if _cu:
-                    _cust_tg_cache[str(tg.get("id"))] = _cu
-                    return _cached_swr("profile_%s" % _cu["id"], 30, lambda: _profile_load(_cu))
-            except BaseException:
-                pass
+            for _try in range(4):
+                try:
+                    _c = db()
+                    _cu = _c.execute("SELECT * FROM customers WHERE telegram_id=?", (tg["id"],)).fetchone()
+                    _c.close()
+                    if _cu:
+                        _cust_tg_cache[str(tg.get("id"))] = _cu
+                        return _cached_swr("profile_%s" % _cu["id"], 30, lambda: _profile_load(_cu))
+                    return None
+                except BaseException:
+                    time.sleep(4)
             return None
         _cu = _cust_tg_cache.get(str(tg.get("id")))
         if _cu:
             _pv = _swr_peek("profile_%s" % _cu["id"], 30, lambda: _profile_load(_cu), None)
+            if not _pv:
+                # Profile cache empty (just after an order or a restart):
+                # load it with a short bounded wait so the Profile screen
+                # still opens instantly from boot.
+                try:
+                    from concurrent.futures import ThreadPoolExecutor as _TPE
+                    _ex = _TPE(max_workers=1)
+                    _pv = _ex.submit(lambda: _cached_swr("profile_%s" % _cu["id"], 30, lambda: _profile_load(_cu))).result(timeout=1.2)
+                    _ex.shutdown(wait=False)
+                except BaseException:
+                    _pv = None
             if _pv:
                 _extra["/api/profile"] = _pv
         else:
@@ -1464,7 +1500,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ad", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ae", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -1898,6 +1934,20 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     # memoria che tengono veloce il negozio.
     if not body.items: raise HTTPException(400, "Carrello vuoto")
     _, tg = current_admin(authorization, x_telegram_init_data)
+    _coid = (body.client_order_id or "").strip()[:64]
+    if _coid:
+        try:
+            _cc = db()
+            _ex = _cc.execute("SELECT * FROM orders WHERE client_order_id=?", (_coid,)).fetchone()
+            if _ex:
+                _items = _cc.execute("SELECT name,price_cents,qty FROM order_items WHERE order_id=?", (_ex["id"],)).fetchall()
+                _cc.close()
+                return {"order": dict(_ex), "items": [{"name": r["name"], "price_cents": r["price_cents"], "qty": r["qty"]} for r in _items], "discount_cents": int(_ex["discount_cents"] or 0), "paid": _ex["payment_method"] == "saldo", "duplicate": True}
+            _cc.close()
+        except HTTPException:
+            raise
+        except BaseException:
+            pass
     try:
         c = db()
     except BaseException:
@@ -2016,8 +2066,8 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
             c.commit(); c.close()
             raise HTTPException(409, "Un prodotto nel carrello non è più disponibile nella quantità richiesta")
         _reserved.append((pid_, qty))
-    cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at,discount_cents,coupon_code,payment_method,balance_used_cents,gift_customer_id,gift_tid,gift_username,gift_msg) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt > vip_amt else None), "saldo" if paid else ("saldo_parziale" if balance_used else "manuale"), balance_used, gift_cid, gift_tid, gift_un, (body.gift_msg or "")[:300]))
+    cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at,discount_cents,coupon_code,payment_method,balance_used_cents,gift_customer_id,gift_tid,gift_username,gift_msg,client_order_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt > vip_amt else None), "saldo" if paid else ("saldo_parziale" if balance_used else "manuale"), balance_used, gift_cid, gift_tid, gift_un, (body.gift_msg or "")[:300], _coid))
     oid = cur.lastrowid
     low_stock = []
     for pid_, name, price, qty, dur, plabel, bqty, pdays in items:
