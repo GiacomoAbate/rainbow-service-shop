@@ -1388,7 +1388,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
                 _cu = _c.execute("SELECT * FROM customers WHERE telegram_id=?", (tg["id"],)).fetchone()
                 _c.close()
                 if _cu:
-                    return _cached_swr("profile_%s" % _cu["id"], 15, lambda: _profile_load(_cu))
+                    return _cached_swr("profile_%s" % _cu["id"], 30, lambda: _profile_load(_cu))
             except BaseException:
                 pass
             return None
@@ -1405,7 +1405,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214y", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214z", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -2556,20 +2556,48 @@ def set_my_lang(body: LangIn, x_telegram_init_data: Optional[str] = Header(None)
 def profile(x_telegram_init_data: Optional[str] = Header(None)):
     cust, tg = tg_customer(x_telegram_init_data, create=True)
     if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
-    return _cached_swr("profile_%s" % cust["id"], 15, lambda: _profile_load(cust))
+    return _cached_swr("profile_%s" % cust["id"], 30, lambda: _profile_load(cust))
 
 def _profile_load(cust):
-    c = db()
-    cust = c.execute("SELECT * FROM customers WHERE id=?", (cust["id"],)).fetchone()
-    lvl, pct = vip_level(c, cust)
-    spent = customer_spent(c, cust["id"])
-    subs = c.execute("SELECT * FROM subscriptions WHERE customer_id=? ORDER BY expires_at DESC", (cust["id"],)).fetchall()
-    orders = c.execute("SELECT * FROM orders WHERE customer_id=? ORDER BY id DESC LIMIT 30", (cust["id"],)).fetchall()
-    moves = c.execute("SELECT * FROM balance_movements WHERE customer_id=? ORDER BY id DESC LIMIT 30", (cust["id"],)).fetchall()
-    st = get_settings(c)
-    bu = c.execute("SELECT referral_code FROM bot_users WHERE telegram_id=?", (cust["telegram_id"],)).fetchone()
+    # Independent reads run in parallel on separate connections: the
+    # sequential version stacked ~9 database round trips and the
+    # Profile screen was the last slow one.
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    _cid = cust["id"]; _tid = cust["telegram_id"]
+    def _q(sql, args=()):
+        c = db()
+        try:
+            return c.execute(sql, args).fetchall()
+        finally:
+            c.close()
+    def _q1(sql, args=()):
+        c = db()
+        try:
+            return c.execute(sql, args).fetchone()
+        finally:
+            c.close()
+    _ex = _TPE(max_workers=5)
+    _f_cust = _ex.submit(_q1, "SELECT * FROM customers WHERE id=?", (_cid,))
+    _f_subs = _ex.submit(_q, "SELECT * FROM subscriptions WHERE customer_id=? ORDER BY expires_at DESC", (_cid,))
+    _f_orders = _ex.submit(_q, "SELECT * FROM orders WHERE customer_id=? ORDER BY id DESC LIMIT 30", (_cid,))
+    _f_moves = _ex.submit(_q, "SELECT * FROM balance_movements WHERE customer_id=? ORDER BY id DESC LIMIT 30", (_cid,))
+    _f_ref = _ex.submit(_q1, "SELECT COUNT(*) total, COALESCE(SUM(bonus_paid),0) valid FROM referrals WHERE referrer_telegram_id=?", (_tid,))
+    _f_bu = _ex.submit(_q1, "SELECT referral_code FROM bot_users WHERE telegram_id=?", (_tid,))
+    _f_spent = _ex.submit(_q1, "SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (_cid,))
+    cust = _f_cust.result(); subs = _f_subs.result(); orders = _f_orders.result(); moves = _f_moves.result()
+    ref_stats = _f_ref.result(); bu = _f_bu.result(); spent = int(_f_spent.result()["s"])
+    _ex.shutdown(wait=False)
+    c = db(); st = get_settings(c)
+    if cust["vip_override"]:
+        lvl = cust["vip_override"]
+    elif spent >= int(st.get("vip_gold_cents", 30000)):
+        lvl = "Gold"
+    elif spent >= int(st.get("vip_silver_cents", 15000)):
+        lvl = "Silver"
+    else:
+        lvl = "Bronze"
+    pct = {"Bronze": 0, "Silver": int(st.get("vip_silver_pct", 5)), "Gold": int(st.get("vip_gold_pct", 10)), "Reseller": int(st.get("vip_reseller_pct", 15))}.get(lvl, 0)
     ref_code = bu["referral_code"] if bu else None
-    ref_stats = c.execute("SELECT COUNT(*) total, COALESCE(SUM(bonus_paid),0) valid FROM referrals WHERE referrer_telegram_id=?", (cust["telegram_id"],)).fetchone()
     now = int(time.time())
     en = (cust["lang"] or "it") == "en"
     suggestions = []
