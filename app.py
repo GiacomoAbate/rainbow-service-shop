@@ -19,6 +19,23 @@ OWNER_CHAT_ID = os.environ.get("OWNER_CHAT_ID", "")
 SETUP_CODE = os.environ.get("SETUP_CODE", "")
 
 app = FastAPI(title="Telegram Shop")
+
+@app.exception_handler(TimeoutError)
+def _db_timeout_handler(request, exc):
+    return JSONResponse(status_code=503, content={"detail": "Database momentaneamente lento: riprova tra qualche secondo"})
+
+try:
+    from pyo3_runtime import PanicException as _PanicExc
+except Exception:
+    _PanicExc = None
+if _PanicExc is not None:
+    @app.exception_handler(_PanicExc)
+    def _db_panic_handler(request, exc):
+        try:
+            dbconn.reset_pool()
+        except BaseException:
+            pass
+        return JSONResponse(status_code=503, content={"detail": "Database momentaneamente lento: riprova tra qualche secondo"})
 try:
     from fastapi.middleware.gzip import GZipMiddleware
     app.add_middleware(GZipMiddleware, minimum_size=800)
@@ -1447,7 +1464,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ac", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ad", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -1767,9 +1784,9 @@ def get_photo(pid: int):
 
 @app.delete("/api/products/{pid}")
 def delete_product(pid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    _cache_bust("products_pub"); _cache_bust("products_owner")
     require_perm(require_admin(authorization, x_telegram_init_data), "products")
     c = db(); c.execute("DELETE FROM products WHERE id=?", (pid,)); c.commit(); c.close()
+    _cache_bust("products_pub"); _cache_bust("products_owner")
     return {"ok": True}
 
 @app.get("/api/sellers")

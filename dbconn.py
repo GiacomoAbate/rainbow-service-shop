@@ -181,3 +181,21 @@ def connect(db_path):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+def reset_pool():
+    """Drop every pooled connection (used after a driver panic so the
+    next operations rebuild clean connections)."""
+    with _pool_lock:
+        old = []
+        while True:
+            try:
+                old.append(_pool.get_nowait())
+            except Exception:
+                break
+        _pool_made[0] = 0
+    for conn in old:
+        try:
+            conn.close()
+        except BaseException:
+            pass
