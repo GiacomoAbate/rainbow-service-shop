@@ -436,6 +436,20 @@ def init_db():
         if _fe and "add to your credit balance" in _fe["value"]:
             c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("faq_text_en", _fe["value"].replace("Purchased credits add to your credit balance, shown in your Profile.", "Credits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the more you buy, the less each one costs): after your order we send you the panel login credentials with your credits loaded, via support.")))
         c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("faq_credits_v1", "1"))
+    _fc2 = c.execute("SELECT value FROM settings WHERE key='faq_credits_v2'").fetchone()
+    if not _fc2:
+        _old_it = "dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati."
+        _new_it = "dopo l'ordine te li carichiamo noi sul tuo pannello del servizio: se non hai ancora un pannello, te lo creiamo noi e ti diamo le credenziali in assistenza."
+        _old_en = "after your order we send you the panel login credentials with your credits loaded, via support."
+        _new_en = "after your order we load them onto your service panel: if you don't have a panel yet, we create one for you and send you the login credentials via support."
+        for _k, _o, _n in (("faq_text", _old_it, _new_it), ("faq_text_en", _old_en, _new_en)):
+            _r = c.execute("SELECT value FROM settings WHERE key=?", (_k,)).fetchone()
+            if _r and _o in _r["value"]:
+                c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (_k, _r["value"].replace(_o, _n)))
+        for _svc in ("Emby", "JOYTV"):
+            c.execute("UPDATE products SET description=REPLACE(description, ?, ?) WHERE name=?", ("Dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.", f"Dopo l'ordine te li carichiamo noi sul tuo pannello {_svc}: se non hai ancora un pannello, te lo creiamo noi e ti diamo le credenziali in assistenza.", f"Crediti {_svc}"))
+            c.execute("UPDATE products SET description_en=REPLACE(description_en, ?, ?) WHERE name=?", ("After your order we send you the panel login credentials with your credits loaded, via support.", f"After your order we load them onto your {_svc} panel: if you don't have a panel yet, we create one for you and send you the login credentials via support.", f"Crediti {_svc}"))
+        c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("faq_credits_v2", "1"))
     _cd = c.execute("SELECT value FROM settings WHERE key='credits_disc_off_v1'").fetchone()
     if not _cd:
         c.execute("INSERT INTO settings(key,value) VALUES('credits_disc_off_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
@@ -925,12 +939,17 @@ def _sub_plan_days(sub):
     return max(0, (int(sub["expires_at"]) - int(sub["started_at"])) // 86400)
 
 def notify_customer_status(order, status):
-    c = db(); cust = c.execute("SELECT telegram_id, lang FROM customers WHERE id=?", (order["customer_id"],)).fetchone(); c.close()
+    c = db(); cust = c.execute("SELECT telegram_id, lang FROM customers WHERE id=?", (order["customer_id"],)).fetchone()
+    _has_credits = False
+    try:
+        _has_credits = bool(c.execute("SELECT COUNT(*) n FROM order_items WHERE order_id=? AND plan_label='crediti'", (order["id"],)).fetchone()["n"])
+    except Exception: pass
+    c.close()
     if not cust or not cust["telegram_id"]: return
     if (cust["lang"] or "it") == "en":
         msgs = {
             "Confermato": f"✅ <b>Order #{order['id']} confirmed!</b>\nWe are preparing your service.",
-            "Completato": f"🎉 <b>Order #{order['id']} completed!</b>\nWrite to us in support to receive your credentials.",
+            "Completato": (f"🎉 <b>Order #{order['id']} completed!</b>\nWrite to us in support: we will load the credits onto your panel (if you don't have one yet, we will create it for you)." if _has_credits else f"🎉 <b>Order #{order['id']} completed!</b>\nWrite to us in support to receive your credentials."),
             "Annullato": f"❌ Order #{order['id']} cancelled. Contact support for help.",
             "Rifiutato": f"❌ Order #{order['id']} rejected. Contact support for help.",
             "Rimborsato": f"↩️ Order #{order['id']} refunded.",
@@ -938,7 +957,7 @@ def notify_customer_status(order, status):
     else:
         msgs = {
             "Confermato": f"✅ <b>Ordine #{order['id']} confermato!</b>\nStiamo preparando il tuo servizio.",
-            "Completato": f"🎉 <b>Ordine #{order['id']} completato!</b>\nScrivici in assistenza per ricevere le credenziali.",
+            "Completato": (f"🎉 <b>Ordine #{order['id']} completato!</b>\nScrivici in assistenza: ti carichiamo i crediti sul tuo pannello (se non ce l'hai ancora, te lo creiamo noi)." if _has_credits else f"🎉 <b>Ordine #{order['id']} completato!</b>\nScrivici in assistenza per ricevere le credenziali."),
             "Annullato": f"❌ Ordine #{order['id']} annullato. Per assistenza scrivici qui.",
             "Rifiutato": f"❌ Ordine #{order['id']} rifiutato. Per assistenza scrivici qui.",
             "Rimborsato": f"↩️ Ordine #{order['id']} rimborsato.",
@@ -1583,7 +1602,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ak", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214al", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
