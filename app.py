@@ -65,12 +65,14 @@ def _cached(key, ttl, fn):
 def _bust_lists():
     _cache_bust("orders_*", "subs_*", "customers_list", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard")
 
+_cache_gen = {}
 def _cache_bust(*keys):
     for k in keys:
         if k.endswith("*"):
-            for kk in [x for x in _resp_cache if x.startswith(k[:-1])]: _resp_cache.pop(kk, None)
+            for kk in [x for x in _resp_cache if x.startswith(k[:-1])]: _resp_cache.pop(kk, None); _cache_gen[kk] = _cache_gen.get(kk, 0) + 1
+            _cache_gen[k[:-1]] = _cache_gen.get(k[:-1], 0) + 1
         else:
-            _resp_cache.pop(k, None)
+            _resp_cache.pop(k, None); _cache_gen[k] = _cache_gen.get(k, 0) + 1
 
 _swr_busy = set()
 _swr_lock = threading.Lock()
@@ -85,10 +87,15 @@ def _cached_swr(key, ttl, fn):
                 start = key not in _swr_busy
                 if start: _swr_busy.add(key)
             if start:
+                _gen0 = _cache_gen.get(key, 0)
                 def _refresh():
                     try:
                         if _swr_sem.acquire(timeout=5):
-                            try: _resp_cache[key] = (time.time(), fn())
+                            try:
+                                _v = fn()
+                                # A bust during the refresh (e.g. a delete) wins:
+                                # never write back data loaded before it.
+                                if _cache_gen.get(key, 0) == _gen0: _resp_cache[key] = (time.time(), _v)
                             finally: _swr_sem.release()
                     except BaseException: pass
                     finally:
@@ -1500,7 +1507,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ah", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ai", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -1822,7 +1829,7 @@ def get_photo(pid: int):
 def delete_product(pid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "products")
     c = db(); c.execute("DELETE FROM products WHERE id=?", (pid,)); c.execute("DELETE FROM product_photos WHERE product_id=?", (pid,)); c.execute("DELETE FROM restock_alerts WHERE product_id=?", (pid,)); c.commit(); c.close()
-    _cache_bust("products_pub"); _cache_bust("products_owner")
+    _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
     return {"ok": True}
 
 @app.get("/api/sellers")
