@@ -202,7 +202,10 @@ input,select,textarea{font-size:16px}
 code{word-break:break-all}
 img{max-width:100%}
 #msg{position:fixed;left:12px;right:12px;bottom:calc(146px + env(safe-area-inset-bottom));z-index:95;pointer-events:none}
-#msg .toast{box-shadow:0 10px 30px rgba(0,0,0,.5);text-align:center}
+#msg .toast{box-shadow:0 14px 40px rgba(0,0,0,.65);text-align:center;font-size:17px;font-weight:700;padding:16px 14px;border-radius:16px;border:2px solid var(--gold);background:var(--card2)}
+#msg .toast-ok{border-color:#3ecf7a;background:#12301d;color:#d8ffe6}
+#msg .toast-err{border-color:#e5534b;background:#3a1512;color:#ffe1de}
+#msg .toast-wait{border-color:var(--gold)}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 .tabs button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
@@ -385,6 +388,6 @@ input[type=date]{max-width:100%}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214al';sc.src='/static/shop.js?v=20261214al';sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?'⏳ Connessione lenta, riprovo… ('+tries+')':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.';setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214am';sc.src='/static/shop.js?v=20261214am';sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?'⏳ Connessione lenta, riprovo… ('+tries+')':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.';setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3>⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 </body></html>
