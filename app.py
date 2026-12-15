@@ -57,6 +57,19 @@ async def _static_cache_headers(request, call_next):
         resp.headers["Cache-Control"] = "public, max-age=86400, stale-while-revalidate=604800"
     return resp
 _resp_cache = {}
+def _db_retry(fn, tries=4):
+    """Ride out short database stall episodes inside one request: a tap
+    should succeed on the first try from the customer's point of view."""
+    last = None
+    for i in range(tries):
+        try:
+            return fn()
+        except TimeoutError as e:
+            last = e
+            if i < tries - 1:
+                time.sleep(1.2)
+    raise last
+
 def _cached(key, ttl, fn):
     now = time.time(); hit = _resp_cache.get(key)
     if hit and now - hit[0] < ttl: return hit[1]
@@ -1101,6 +1114,11 @@ def health_watchdog():
 
 @app.on_event("startup")
 def _start_expiry_job():
+    try:
+        import anyio
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 100
+    except Exception:
+        pass
     threading.Thread(target=expiry_job, daemon=True).start()
     threading.Thread(target=health_watchdog, daemon=True).start()
 threading.Thread(target=broadcast_job, daemon=True).start()
@@ -1602,7 +1620,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214am", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214an", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -1619,13 +1637,15 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
 def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     _cache_bust("settings")
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
-    c = db()
     data = body.model_dump(exclude_none=True)
-    for k, v in data.items():
-        if v != "": set_setting(c, k, v)
-    log_admin(c, admin["username"], "settings_update", ",".join(data.keys()))
-    c.commit(); st = get_settings(c); c.close()
-    return {"settings": st}
+    def _save():
+        c = db()
+        for k, v in data.items():
+            if v != "": set_setting(c, k, v)
+        log_admin(c, admin["username"], "settings_update", ",".join(data.keys()))
+        c.commit(); st = get_settings(c); c.close()
+        return st
+    return {"settings": _db_retry(_save)}
 
 @app.get("/api/me")
 def me(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -1929,7 +1949,9 @@ def get_photo(pid: int):
 @app.delete("/api/products/{pid}")
 def delete_product(pid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "products")
-    c = db(); c.execute("DELETE FROM products WHERE id=?", (pid,)); c.execute("DELETE FROM product_photos WHERE product_id=?", (pid,)); c.execute("DELETE FROM restock_alerts WHERE product_id=?", (pid,)); c.commit(); c.close()
+    def _del():
+        c = db(); c.execute("DELETE FROM products WHERE id=?", (pid,)); c.execute("DELETE FROM product_photos WHERE product_id=?", (pid,)); c.execute("DELETE FROM restock_alerts WHERE product_id=?", (pid,)); c.commit(); c.close()
+    _db_retry(_del)
     _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
     return {"ok": True}
 
@@ -2584,7 +2606,7 @@ def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Heade
     old_status = r["status"]
     if body.status and body.status != old_status:
         c.close()
-        return apply_order_status(oid, body.status, admin["username"], seller_admin_id=body.seller_admin_id, admin=admin)
+        return _db_retry(lambda: apply_order_status(oid, body.status, admin["username"], seller_admin_id=body.seller_admin_id, admin=admin))
     if body.status: c.execute("UPDATE orders SET status=? WHERE id=?", (body.status, oid))
     if body.seller_admin_id is not None:
         if admin["role"] != "owner": c.close(); raise HTTPException(403, "Solo il proprietario assegna gli ordini")

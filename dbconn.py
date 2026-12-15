@@ -137,13 +137,28 @@ class _SharedTurso:
         if not _DB_SEM.acquire(timeout=timeout):
             raise TimeoutError("db busy")
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        _slot = {"released": False}
+        _slot_lock = _threading.Lock()
+        def _release_slot():
+            with _slot_lock:
+                if not _slot["released"]:
+                    _slot["released"] = True
+                    _DB_SEM.release()
         def _wrapped():
             try:
                 return fn()
             finally:
-                _DB_SEM.release()
+                _release_slot()
         try:
             return ex.submit(_wrapped).result(timeout=timeout)
+        except concurrent.futures.TimeoutError:
+            # The driver call is hung: free the slot now (the worker's
+            # late release becomes a no-op) so a stall episode cannot
+            # permanently exhaust database capacity, and drop pooled
+            # connections (throttled) so the next calls rebuild clean.
+            _release_slot()
+            _maybe_reset_pool()
+            raise TimeoutError("db busy")
         finally:
             # Never wait for a hung call: abandoning it lets the caller
             # discard the stuck connection and rebuild instead of wedging.
@@ -193,6 +208,18 @@ def connect(db_path):
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
+
+_last_pool_reset = [0.0]
+def _maybe_reset_pool():
+    import time as _t
+    now = _t.time()
+    if now - _last_pool_reset[0] < 10:
+        return
+    _last_pool_reset[0] = now
+    try:
+        reset_pool()
+    except Exception:
+        pass
 
 def reset_pool():
     """Drop every pooled connection (used after a driver panic so the
