@@ -77,7 +77,13 @@ def _cached_swr(key, ttl, fn):
     try:
         val = fn()
     except BaseException:
-        val = fn()
+        try:
+            val = fn()
+        except BaseException:
+            hit2 = _resp_cache.get(key)
+            if hit2:
+                return hit2[1]
+            raise HTTPException(503, "Database momentaneamente lento: riprova tra qualche secondo")
     _resp_cache[key] = (time.time(), val); return val
 
 def _swr_last(key, default):
@@ -489,6 +495,7 @@ def current_admin(authorization: Optional[str], x_telegram_init_data: Optional[s
             r2 = c2.execute("SELECT * FROM admins WHERE telegram_id=? AND active=1", (tid,)).fetchone()
             c2.close()
             return r2
+        from concurrent.futures import ThreadPoolExecutor
         _ex = ThreadPoolExecutor(max_workers=1)
         _f = _ex.submit(_lookup)
         try:
@@ -1398,7 +1405,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214x", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214y", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -2178,8 +2185,24 @@ def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_i
     return _cached_swr("segments", 20, _segments_load)
 
 def _segments_load():
-    import bot as _bot
-    return {"segments": [{"key": k, "label": v, "count": len(_bot.segment_recipients(k))} for k, v in SEGMENT_LABELS.items()]}
+    # Counts computed with a handful of aggregate queries on one
+    # connection (the bot helper opened a connection per segment and
+    # one query per customer for VIP tiers, which stalled under load).
+    c = db(); now = int(time.time())
+    st = get_settings(c)
+    silver_c = int(st.get("vip_silver_cents", 5000)); gold_c = int(st.get("vip_gold_cents", 15000))
+    _paid = "('Completato','Confermato','In lavorazione','Pronto','Consegnato')"
+    counts = {}
+    counts["all"] = c.execute("SELECT COUNT(*) n FROM (SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'')").fetchone()["n"]
+    counts["customers"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN %s WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' AND cu.blocked=0" % _paid).fetchone()["n"]
+    _vip = c.execute("SELECT cu.vip_override, COALESCE(SUM(o.total_cents),0) spent FROM customers cu LEFT JOIN orders o ON o.customer_id=cu.id AND o.status IN %s WHERE cu.telegram_id IS NOT NULL AND cu.blocked=0 GROUP BY cu.id" % _paid).fetchall()
+    counts["silver"] = sum(1 for r in _vip if (r["vip_override"] in ("Silver", "Gold", "Reseller")) or (not r["vip_override"] and int(r["spent"]) >= silver_c))
+    counts["gold"] = sum(1 for r in _vip if (r["vip_override"] in ("Gold", "Reseller")) or (not r["vip_override"] and int(r["spent"]) >= gold_c))
+    counts["expiring"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at BETWEEN ? AND ?", (now, now + 7 * 86400)).fetchone()["n"]
+    counts["expired"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='expired' OR s.expires_at<?", (now,)).fetchone()["n"]
+    counts["inactive"] = c.execute("SELECT COUNT(*) n FROM (SELECT cu.id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN %s WHERE cu.telegram_id IS NOT NULL GROUP BY cu.id HAVING MAX(o.created_at)<?)" % _paid, (now - 30 * 86400,)).fetchone()["n"]
+    c.close()
+    return {"segments": [{"key": k, "label": v, "count": int(counts.get(k, 0))} for k, v in SEGMENT_LABELS.items()]}
 
 class BroadcastIn(BaseModel):
     text: str
