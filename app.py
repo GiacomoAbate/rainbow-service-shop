@@ -1500,7 +1500,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214af", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ag", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -2184,7 +2184,6 @@ def _orders_load(admin):
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
 
 def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
-    _cache_bust("products_pub"); _cache_bust("products_owner")
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
@@ -2243,6 +2242,7 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
                 add_balance(c, r["customer_id"], int(r["balance_used_cents"]), "rimborso", f"Rimborso ordine #{oid}", oid, actor)
                 log_admin(c, actor, "balance_refund", f"ordine #{oid} {r['balance_used_cents']}")
     c.commit(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close()
+    _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
     if status != old_status: notify_customer_status(r, status)
     return out
 
@@ -2466,7 +2466,6 @@ def cancel_my_order(oid: int, x_telegram_init_data: Optional[str] = Header(None)
 
 @app.patch("/api/orders/{oid}")
 def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
@@ -2501,6 +2500,7 @@ def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Heade
                 c.execute("UPDATE subscriptions SET status='expired' WHERE order_id=?", (oid,))
                 log_admin(c, admin["username"], "balance_refund", f"ordine #{oid} {r['balance_used_cents']}")
     c.commit(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close()
+    _bust_lists()
     if body.status and body.status != old_status: notify_customer_status(r, body.status)
     return out
 
