@@ -7,6 +7,9 @@ execute/fetchone/fetchall/lastrowid/commit/close and dict-style rows.
 Secrets only from env: TURSO_DATABASE_URL, TURSO_AUTH_TOKEN.
 """
 import os, sqlite3, threading
+import threading as _threading
+_DB_SEM = _threading.Semaphore(6)
+
 
 TURSO_URL = os.environ.get("TURSO_DATABASE_URL", "")
 TURSO_TOKEN = os.environ.get("TURSO_AUTH_TOKEN", "")
@@ -126,9 +129,21 @@ class _SharedTurso:
             pass
     def _run_timed(self, fn, timeout=2.5):
         import concurrent.futures
+        # Global backpressure: at most _DB_SLOTS database operations run
+        # at once. During a database stall, hung calls hold their slot
+        # until they return, so new operations fail fast (callers serve
+        # memory copies) instead of piling up blocked threads that
+        # starve the whole process.
+        if not _DB_SEM.acquire(timeout=timeout):
+            raise TimeoutError("db busy")
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        def _wrapped():
+            try:
+                return fn()
+            finally:
+                _DB_SEM.release()
         try:
-            return ex.submit(fn).result(timeout=timeout)
+            return ex.submit(_wrapped).result(timeout=timeout)
         finally:
             # Never wait for a hung call: abandoning it lets the caller
             # discard the stuck connection and rebuild instead of wedging.

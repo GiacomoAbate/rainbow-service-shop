@@ -57,6 +57,7 @@ def _cache_bust(*keys):
 
 _swr_busy = set()
 _swr_lock = threading.Lock()
+_swr_sem = threading.Semaphore(3)
 def _cached_swr(key, ttl, fn):
     # Serve la copia in memoria subito (anche se scaduta) e la aggiorna in
     # sottofondo: l'avvio non aspetta mai il database per questi dati.
@@ -68,7 +69,10 @@ def _cached_swr(key, ttl, fn):
                 if start: _swr_busy.add(key)
             if start:
                 def _refresh():
-                    try: _resp_cache[key] = (time.time(), fn())
+                    try:
+                        if _swr_sem.acquire(timeout=5):
+                            try: _resp_cache[key] = (time.time(), fn())
+                            finally: _swr_sem.release()
                     except BaseException: pass
                     finally:
                         with _swr_lock: _swr_busy.discard(key)
@@ -504,6 +508,18 @@ def current_admin(authorization: Optional[str], x_telegram_init_data: Optional[s
             if r:
                 _admin_cache[tid] = (time.time(), r)
                 return r, tg_user
+            if _hit and _hit[1] is not None:
+                # An empty lookup during a database hiccup must never
+                # erase a known admin row: keep serving it and refresh
+                # in the background.
+                def _bg2():
+                    try:
+                        c3 = db(); r3 = c3.execute("SELECT * FROM admins WHERE telegram_id=? AND active=1", (tid,)).fetchone(); c3.close()
+                        if r3: _admin_cache[tid] = (time.time(), r3)
+                    except BaseException:
+                        pass
+                threading.Thread(target=_bg2, daemon=True).start()
+                return _hit[1], tg_user
             if _hit:
                 _admin_cache[tid] = (time.time(), None)
                 return None, tg_user
@@ -1050,12 +1066,15 @@ def _warm_caches():
                 _admin_cache[str(_r["telegram_id"])] = (time.time(), _r)
         except BaseException:
             pass
+    _warm_sem = threading.Semaphore(3)
     def _round():
         threading.Thread(target=_seed_admin_cache, daemon=True).start()
         for _fn in _jobs():
             def _one(f=_fn):
                 try:
-                    f()
+                    if _warm_sem.acquire(timeout=10):
+                        try: f()
+                        finally: _warm_sem.release()
                 except BaseException:
                     pass
             threading.Thread(target=_one, daemon=True).start()
@@ -1361,10 +1380,9 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     _parts["products"] = round((time.perf_counter() - _t_admin) * 1000)
     _vals["ann"] = _swr_peek("announcements", 60, _ann_load, {"announcements": []})
     _parts["ann"] = round((time.perf_counter() - _t_admin) * 1000)
-    f_me = ex.submit(_me_core, admin, tg)
     try:
-        _vals["me"] = f_me.result(timeout=1.5)
-    except Exception:
+        _vals["me"] = _me_core(admin, tg)
+    except BaseException:
         _vals["me"] = {"admin": admin_public(admin), "telegram_user": tg, "has_owner": True}
     _parts["me"] = round((time.perf_counter() - _t_admin) * 1000)
     _extra = {}
@@ -1386,22 +1404,18 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
                 "/api/logs": lambda: _swr_peek("logs_list", 30, _logs_load, None),
                 "/api/backups": lambda: _swr_peek("backups_list", 30, _backups_load, None),
             }
-            _ex2 = ThreadPoolExecutor(max_workers=11)
-            _fs = {_k: _ex2.submit(_v) for _k, _v in _jobs.items()}
             _out = {}
-            for _k, _f in _fs.items():
+            for _k, _v in _jobs.items():
                 try:
-                    _v = _f.result(timeout=2.5)
-                    if _v is not None:
-                        _out[_k] = _v
-                except Exception:
+                    _val = _v()
+                    if _val is not None:
+                        _out[_k] = _val
+                except BaseException:
                     pass
-            _ex2.shutdown(wait=False)
             return _out
-        _fx = ex.submit(_ex_jobs)
         try:
-            _extra = _fx.result(timeout=3)
-        except Exception:
+            _extra = _ex_jobs()
+        except BaseException:
             _extra = {}
     if tg:
         def _prof_job():
@@ -1410,24 +1424,24 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
                 _cu = _c.execute("SELECT * FROM customers WHERE telegram_id=?", (tg["id"],)).fetchone()
                 _c.close()
                 if _cu:
+                    _cust_tg_cache[str(tg.get("id"))] = _cu
                     return _cached_swr("profile_%s" % _cu["id"], 30, lambda: _profile_load(_cu))
             except BaseException:
                 pass
             return None
-        _fp = ex.submit(_prof_job)
-        try:
-            _pv = _fp.result(timeout=2.5)
+        _cu = _cust_tg_cache.get(str(tg.get("id")))
+        if _cu:
+            _pv = _swr_peek("profile_%s" % _cu["id"], 30, lambda: _profile_load(_cu), None)
             if _pv:
                 _extra["/api/profile"] = _pv
-        except Exception:
-            pass
-    ex.shutdown(wait=False)
+        else:
+            threading.Thread(target=_prof_job, daemon=True).start()
     _hdr = "admin=%d settings=%d me=%d products=%d ann=%d total=%d" % (
         round((_t_admin - _t0) * 1000), _parts["settings"], _parts["me"],
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214aa", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ab", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _extra:
@@ -2544,15 +2558,25 @@ if os.environ.get("RUN_BOT") == "1" and BOT_TOKEN:
     threading.Thread(target=run_bot, daemon=True).start()
 
 # ---------- V3 endpoints ----------
+_cust_tg_cache = {}
 def tg_customer(x_telegram_init_data, create=False):
     tg = validate_init_data(x_telegram_init_data or "")
     if not tg: return None, None
-    c = db()
-    cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (str(tg.get("id")),)).fetchone()
-    if not cust and create:
-        cust = ensure_customer_by_tid(c, tg.get("id"), tg.get("first_name") or "Cliente", tg_lang(tg), tg.get("username") or "")
-        c.commit()
-    c.close()
+    _tid = str(tg.get("id"))
+    try:
+        c = db()
+        cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (_tid,)).fetchone()
+        if not cust and create:
+            cust = ensure_customer_by_tid(c, tg.get("id"), tg.get("first_name") or "Cliente", tg_lang(tg), tg.get("username") or "")
+            c.commit()
+        c.close()
+    except BaseException:
+        # Database hiccup: fall back to the last known customer row so
+        # identity-bound screens keep working from memory.
+        _cached = _cust_tg_cache.get(_tid)
+        if _cached: return _cached, tg
+        raise
+    if cust: _cust_tg_cache[_tid] = cust
     return cust, tg
 
 class LangIn(BaseModel):
@@ -2576,7 +2600,10 @@ def set_my_lang(body: LangIn, x_telegram_init_data: Optional[str] = Header(None)
 
 @app.get("/api/profile")
 def profile(x_telegram_init_data: Optional[str] = Header(None)):
-    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    try:
+        cust, tg = tg_customer(x_telegram_init_data, create=True)
+    except BaseException:
+        raise HTTPException(503, "Database momentaneamente lento: riprova tra qualche secondo")
     if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
     return _cached_swr("profile_%s" % cust["id"], 30, lambda: _profile_load(cust))
 
