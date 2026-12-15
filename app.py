@@ -130,10 +130,13 @@ def _swr_peek(key, ttl, fn, fallback):
                 start = key not in _swr_busy
                 if start: _swr_busy.add(key)
             if start:
+                _gen0 = _cache_gen.get(key, 0)
                 def _refresh():
                     try:
                         if _swr_sem.acquire(timeout=5):
-                            try: _resp_cache[key] = (time.time(), fn())
+                            try:
+                                _v = fn()
+                                if _cache_gen.get(key, 0) == _gen0: _resp_cache[key] = (time.time(), _v)
                             finally: _swr_sem.release()
                     except BaseException: pass
                     finally:
@@ -154,6 +157,39 @@ def _swr_peek(key, ttl, fn, fallback):
                 with _swr_lock: _swr_busy.discard(key)
         threading.Thread(target=_load, daemon=True).start()
     return fallback
+
+def _bounded_cold_load(key, fn, timeout=2.5):
+    # Caricamento a freddo con attesa limitata: usato solo quando la copia
+    # in memoria manca del tutto (es. subito dopo un riavvio). Aspetta al
+    # massimo `timeout` secondi; se il database e' in stallo restituisce
+    # (None, False) e il thread in sottofondo continua: quando il database
+    # si riprende, la copia in memoria si riempie da sola. Un solo
+    # caricamento per chiave alla volta (guardia _swr_busy), cosi uno
+    # stallo non accumula thread a ogni boot.
+    hit = _resp_cache.get(key)
+    if hit:
+        return hit[1], True
+    with _swr_lock:
+        start = key not in _swr_busy
+        if start: _swr_busy.add(key)
+    if not start:
+        return None, False
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    _gen0 = _cache_gen.get(key, 0)
+    def _job():
+        try:
+            _v = fn()
+            if _cache_gen.get(key, 0) == _gen0: _resp_cache[key] = (time.time(), _v)
+            return _v
+        finally:
+            with _swr_lock: _swr_busy.discard(key)
+    _ex = _TPE(max_workers=1)
+    try:
+        return _ex.submit(_job).result(timeout=timeout), True
+    except BaseException:
+        return None, False
+    finally:
+        _ex.shutdown(wait=False)
 
 # ---------- Sicurezza: limiti anti-abuso ----------
 import threading as _threading
@@ -1427,9 +1463,49 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     _vals = {}
     # Memory parts are read directly (they never wait for the database);
     # only the identity part runs bounded in a thread.
-    _vals["settings"] = _swr_peek("settings", 60, _settings_load, _swr_last("settings", {}))
+    # Settings e prodotti: a memoria calda il boot resta istantaneo
+    # (peek, nessuna attesa). A freddo (copia assente, es. post-riavvio)
+    # si tenta un caricamento con attesa limitata in parallelo: cosi un
+    # database sano riempie il catalogo gia nel primo boot, e uno stallo
+    # produce un payload esplicitamente degradato invece di un catalogo
+    # vuoto indistinguibile da quello vero.
+    _is_owner = bool(admin and admin["role"] == "owner")
+    _pkey = "products_owner" if _is_owner else "products_pub"
+    _pfn = (lambda: _products_load(admin)) if _is_owner else (lambda: _products_load(None))
+    _set_hit = _resp_cache.get("settings")
+    _prod_hit = _resp_cache.get(_pkey) or (_resp_cache.get("products_pub") if _is_owner else None)
+    _set_ok = _set_hit is not None
+    _prod_ok = _prod_hit is not None
+    if _set_ok and _prod_ok:
+        _vals["settings"] = _swr_peek("settings", 60, _settings_load, _swr_last("settings", {}))
+        _vals["products"] = _swr_peek(_pkey, 30 if _is_owner else 60, _pfn, _swr_last("products_pub", {"products": []}) if _is_owner else {"products": []})
+    else:
+        _cold_ex = ThreadPoolExecutor(max_workers=2)
+        try:
+            _f_set = None if _set_ok else _cold_ex.submit(lambda: _bounded_cold_load("settings", _settings_load, 2.5))
+            _f_prod = None if _prod_ok else _cold_ex.submit(lambda: _bounded_cold_load(_pkey, _pfn, 2.5))
+            if _set_ok:
+                _vals["settings"] = _swr_peek("settings", 60, _settings_load, _swr_last("settings", {}))
+            else:
+                try:
+                    _sv, _set_ok = _f_set.result(timeout=3.0)
+                except BaseException:
+                    _sv, _set_ok = None, False
+                _vals["settings"] = _sv if _set_ok else _swr_last("settings", {})
+            if _prod_ok:
+                _vals["products"] = _swr_peek(_pkey, 30 if _is_owner else 60, _pfn, _swr_last("products_pub", {"products": []}) if _is_owner else {"products": []})
+            else:
+                try:
+                    _pv2, _prod_ok = _f_prod.result(timeout=3.0)
+                except BaseException:
+                    _pv2, _prod_ok = None, False
+                _vals["products"] = _pv2 if _prod_ok else {"products": []}
+        finally:
+            _cold_ex.shutdown(wait=False)
+    if _set_ok and not (_vals["settings"] or {}).get("shop_name"):
+        _set_ok = False
+    _degraded = not (_set_ok and _prod_ok)
     _parts["settings"] = round((time.perf_counter() - _t_admin) * 1000)
-    _vals["products"] = _swr_peek("products_owner", 30, lambda: _products_load(admin), _swr_last("products_pub", {"products": []})) if (admin and admin["role"] == "owner") else _swr_peek("products_pub", 60, lambda: _products_load(None), {"products": []})
     _parts["products"] = round((time.perf_counter() - _t_admin) * 1000)
     _vals["ann"] = _swr_peek("announcements", 60, _ann_load, {"announcements": []})
     _parts["ann"] = round((time.perf_counter() - _t_admin) * 1000)
@@ -1507,9 +1583,15 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ai", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214aj", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
+    if _degraded:
+        # Flag esplicito: i clienti nuovi distinguono "dati non ancora
+        # arrivati" da "catalogo davvero vuoto"; i vecchi lo ignorano.
+        _payload["degraded"] = True
+        if not _prod_ok: _payload["products_pending"] = True
+        if not _set_ok: _payload["settings_pending"] = True
     if _extra:
         _payload["extra"] = _extra
     return JSONResponse(_payload, headers={"X-Boot-Ms": _hdr})
