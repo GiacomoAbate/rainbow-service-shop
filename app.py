@@ -1620,7 +1620,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ap", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214aq", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -3177,8 +3177,16 @@ def categories_list():
     return _cached_swr("categories_list", 30, _categories_load)
 
 def _categories_load():
-    c = db(); rows = c.execute("SELECT * FROM categories ORDER BY sort, name").fetchall(); c.close()
-    return {"categories": [dict(r) for r in rows]}
+    c = db(); rows = c.execute("SELECT * FROM categories ORDER BY sort, name").fetchall()
+    cats = [dict(r) for r in rows]
+    known = {r["name"] for r in cats}
+    # Product categories always appear too, even without a categories row,
+    # so the Admin list and the customer tiles can never lose one.
+    for r in c.execute("SELECT DISTINCT category FROM products WHERE category IS NOT NULL AND category<>''").fetchall():
+        if r["category"] not in known:
+            cats.append({"id": None, "name": r["category"], "sort": 999, "hidden": 0, "from_products": 1})
+    c.close()
+    return {"categories": cats}
 
 @app.post("/api/categories")
 def category_create(body: CategoryIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
