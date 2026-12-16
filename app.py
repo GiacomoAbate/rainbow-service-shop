@@ -59,6 +59,7 @@ async def _static_cache_headers(request, call_next):
     return resp
 _resp_cache = {}
 def _db_retry(fn, tries=7):
+    _deadline = time.time() + 14
     """Ride out short database stall episodes inside one request: a tap
     should succeed on the first try from the customer's point of view."""
     last = None
@@ -67,8 +68,10 @@ def _db_retry(fn, tries=7):
             return fn()
         except TimeoutError as e:
             last = e
+            if time.time() > _deadline:
+                break
             if i < tries - 1:
-                time.sleep(1.2 + i * 0.6)
+                time.sleep(min(1.2 + i * 0.6, max(0.1, _deadline - time.time())))
     raise last
 
 def _cached(key, ttl, fn):
@@ -80,6 +83,12 @@ _last_mutation = [0.0]
 def _bust_lists():
     _last_mutation[0] = time.time()
     _cache_bust("orders_*", "subs_*", "customers_list", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard")
+    # Some endpoints bust before their commit lands; a background refresh
+    # in between could re-cache pre-commit data. Bust again shortly after
+    # so the committed state always wins.
+    def _again():
+        _cache_bust("orders_*", "subs_*", "customers_list", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard")
+    threading.Timer(2.0, _again).start()
 
 _cache_gen = {}
 def _cache_bust(*keys):
@@ -1794,7 +1803,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bo", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bq", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2605,7 +2614,25 @@ def _recomplete_compensations(c, oid, r, actor):
         c.execute("INSERT INTO balance_movements(customer_id,delta_cents,balance_after,type,reason,order_id,actor,created_at) VALUES(?,?,?,?,?,?,?,?)", (r["customer_id"], -_used, int(_deb["balance_cents"]), "riaddebito", f"Ri-completamento ordine #{oid}: saldo riaddebitato", oid, str(actor), int(time.time())))
         log_admin(c, actor, "balance_redebit", f"ordine #{oid} {_used}")
 
+_order_locks = {}
+_order_locks_mu = threading.Lock()
+def _order_lock(oid):
+    with _order_locks_mu:
+        lk = _order_locks.get(oid)
+        if lk is None:
+            lk = threading.Lock(); _order_locks[oid] = lk
+        return lk
+
 def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
+    with _order_lock(int(oid)):
+        _t0 = time.time()
+        _out = _apply_order_status_inner(oid, status, actor, seller_admin_id=seller_admin_id, admin=admin)
+        _dt = time.time() - _t0
+        if _dt > 3:
+            print(f"SLOW STATUS: order={oid} status={status} dt={_dt:.1f}s", flush=True)
+        return _out
+
+def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=None):
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
