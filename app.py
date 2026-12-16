@@ -1506,6 +1506,7 @@ class CredentialsIn(BaseModel):
     credentials: str = ""
 class CategoryIn(BaseModel):
     name: str; sort: int = 0; hidden: bool = False
+    move: str = ""
 class BonusIn(BaseModel):
     amount_cents: int; target: str = "all"; reason: str = "Bonus promozionale"
 class OrderPatch(BaseModel):
@@ -1612,8 +1613,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     def _settings_load():
         c = db(); s2 = get_settings(c); c.close(); return s2
     def _ann_load():
-        c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? ORDER BY pinned DESC, id DESC LIMIT 20", (int(time.time()),)).fetchall(); c.close()
-        return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
+        return _announcements_load()
     _parts = {}
     _vals = {}
     # Memory parts are read directly (they never wait for the database);
@@ -1663,7 +1663,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     _degraded = not (_set_ok and _prod_ok)
     _parts["settings"] = round((time.perf_counter() - _t_admin) * 1000)
     _parts["products"] = round((time.perf_counter() - _t_admin) * 1000)
-    _vals["ann"] = _swr_peek("announcements", 60, _ann_load, {"announcements": []})
+    _vals["ann"] = _swr_peek("announcements", 60, _ann_load, _ann_last["v"] or {"announcements": []})
     _parts["ann"] = round((time.perf_counter() - _t_admin) * 1000)
     try:
         _vals["me"] = _me_core(admin, tg)
@@ -1739,7 +1739,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bc", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bd", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2624,12 +2624,22 @@ class ManualOrderIn(BaseModel):
 
 SEGMENT_LABELS = {"all": "Tutti gli utenti", "customers": "Clienti (hanno comprato)", "silver": "Silver e superiori", "gold": "Gold e Reseller", "expiring": "Scadenza entro 7 giorni", "expired": "Scaduti", "inactive": "Inattivi da 30 giorni"}
 
+_ann_last = {"v": None}
+
+def _announcements_load():
+    c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? ORDER BY pinned DESC, id DESC LIMIT 20", (int(time.time()),)).fetchall(); c.close()
+    out = {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
+    if out["announcements"]:
+        _ann_last["v"] = out
+    elif _ann_last["v"]:
+        # An empty result during a database stall must never erase the
+        # announcements customers were seeing a minute ago.
+        return _ann_last["v"]
+    return out
+
 @app.get("/api/announcements")
 def announcements_public():
-    def _load():
-        c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? ORDER BY pinned DESC, id DESC LIMIT 20", (int(time.time()),)).fetchall(); c.close()
-        return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
-    return _cached_swr("announcements", 60, _load)
+    return _cached_swr("announcements", 60, _announcements_load)
 
 class AnnouncementIn(BaseModel):
     title: str = ""
@@ -2720,6 +2730,7 @@ def admin_broadcast(body: BroadcastIn, authorization: Optional[str] = Header(Non
     recips = _bot.segment_recipients(body.segment)
     if not recips: raise HTTPException(400, "Nessun destinatario in questo segmento")
     photo = (body.photo or "").strip()
+    if photo.startswith("/api/photos/bc/"): photo = PUBLIC_URL.rstrip("/") + photo
     if photo and not photo.startswith("https://"): raise HTTPException(400, "Il link foto deve iniziare con https://")
     if body.when == "now":
         send_at = int(time.time())
@@ -2743,6 +2754,36 @@ def admin_broadcast(body: BroadcastIn, authorization: Optional[str] = Header(Non
     log_admin(c, admin["username"], "broadcast", f"segmento {body.segment} destinatari {len(recips)} {'ora' if body.when=='now' else body.when}")
     c.commit(); c.close()
     return {"ok": True, "id": bid, "recipients": len(recips), "send_at": send_at}
+
+@app.post("/api/broadcast/photo")
+def broadcast_photo_upload(body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    du = (body.get("data_url") or "")
+    if not du.startswith("data:image/"): raise HTTPException(400, "Foto non valida")
+    try:
+        import base64 as _b64
+        _hdr, _b = du.split(",", 1)
+        raw = _b64.b64decode(_b)
+        mime = _hdr.split(";")[0].split(":")[1]
+    except Exception:
+        raise HTTPException(400, "Foto non valida")
+    if len(raw) > 1500000: raise HTTPException(400, "Foto troppo grande")
+    c = db(); c.execute("CREATE TABLE IF NOT EXISTS bc_photos(id INTEGER PRIMARY KEY, mime TEXT, data BLOB, created_at INTEGER)")
+    cur = c.execute("INSERT INTO bc_photos(mime,data,created_at) VALUES(?,?,?)", (mime, raw, int(time.time())))
+    pid = cur.lastrowid; c.commit(); c.close()
+    return {"ok": True, "url": f"/api/photos/bc/{pid}"}
+
+@app.get("/api/photos/bc/{pid}")
+def broadcast_photo(pid: int):
+    c = db()
+    try:
+        r = c.execute("SELECT mime,data FROM bc_photos WHERE id=?", (pid,)).fetchone()
+    except Exception:
+        r = None
+    c.close()
+    if not r: raise HTTPException(404, "Foto non trovata")
+    from fastapi.responses import Response as _Resp
+    return _Resp(content=bytes(r["data"]), media_type=r["mime"] or "image/jpeg", headers={"Cache-Control": "public, max-age=2592000, immutable"})
 
 @app.get("/api/broadcast/scheduled")
 def broadcast_scheduled(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -3501,6 +3542,27 @@ def category_create(body: CategoryIn, authorization: Optional[str] = Header(None
 def category_patch(cid: int, body: CategoryIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     c = db()
+    if getattr(body, "move", "") in ("up", "down"):
+        _all = [dict(r) for r in c.execute("SELECT * FROM categories ORDER BY sort, name").fetchall()]
+        _known = {r["name"] for r in _all}
+        for r in c.execute("SELECT DISTINCT category FROM products WHERE category IS NOT NULL AND category<>''").fetchall():
+            if r["category"] not in _known:
+                c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,?,0)", (r["category"], 999))
+        _all = [dict(r) for r in c.execute("SELECT * FROM categories ORDER BY sort, name").fetchall()]
+        for _i, _r in enumerate(_all):
+            if _r["sort"] != (_i + 1) * 10:
+                c.execute("UPDATE categories SET sort=? WHERE id=?", ((_i + 1) * 10, _r["id"])); _r["sort"] = (_i + 1) * 10
+        _idx = next((_i for _i, _r in enumerate(_all) if _r["id"] == cid), None)
+        if _idx is None:
+            c.close(); raise HTTPException(404, "Categoria non trovata")
+        _j = _idx - 1 if body.move == "up" else _idx + 1
+        if 0 <= _j < len(_all):
+            c.execute("UPDATE categories SET sort=? WHERE id=?", (_all[_j]["sort"], cid))
+            c.execute("UPDATE categories SET sort=? WHERE id=?", (_all[_idx]["sort"], _all[_j]["id"]))
+        log_admin(c, admin["username"], "category_move", str(cid))
+        c.commit(); r = c.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone(); c.close()
+        _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
+        return dict(r)
     _old = c.execute("SELECT name FROM categories WHERE id=?", (cid,)).fetchone()
     if not _old:
         c.close(); raise HTTPException(404, "Categoria non trovata")
