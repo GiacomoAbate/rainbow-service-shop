@@ -1348,7 +1348,7 @@ def credit_level(tiers, qty):
 
 def clean_plans(plans):
     out = []
-    for pl in (plans or [])[:8]:
+    for pl in (plans or [])[:16]:
         try:
             label = str(pl.get("label") or "").strip()[:40]
             days = int(pl.get("days") or 0); price = int(pl.get("price_cents") or 0)
@@ -1620,7 +1620,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214aw", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ax", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
