@@ -348,9 +348,12 @@ def init_db():
     try:
         import random as _rnd
         _used = {r[0] for r in c.execute("SELECT public_code FROM orders WHERE public_code IS NOT NULL AND public_code<>''").fetchall()}
-        for _r in c.execute("SELECT id FROM orders WHERE public_code IS NULL OR public_code=''").fetchall():
-            _code = str(_rnd.randint(100000, 999999))
-            while _code in _used: _code = str(_rnd.randint(100000, 999999))
+        for _r in c.execute("SELECT id, public_code FROM orders").fetchall():
+            _cur = _r[1] or ""
+            if len(_cur) == 6 and _cur[0] == "R" and _cur[1:].isdigit():
+                continue
+            _code = "R" + str(_rnd.randint(10000, 99999))
+            while _code in _used: _code = "R" + str(_rnd.randint(10000, 99999))
             _used.add(_code)
             c.execute("UPDATE orders SET public_code=? WHERE id=?", (_code, _r[0]))
     except Exception:
@@ -1110,10 +1113,10 @@ def fmt_to_html(text):
 def _new_order_code(c):
     import random as _rnd
     for _ in range(30):
-        _code = str(_rnd.randint(100000, 999999))
+        _code = "R" + str(_rnd.randint(10000, 99999))
         if not c.execute("SELECT id FROM orders WHERE public_code=?", (_code,)).fetchone():
             return _code
-    return str(_rnd.randint(1000000, 9999999))
+    return "R" + str(_rnd.randint(100000, 999999))
 
 def _ocode(row):
     try:
@@ -1766,7 +1769,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214be", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bf", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
