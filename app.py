@@ -1640,6 +1640,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
             _cold_ex.shutdown(wait=False)
     if _set_ok and not (_vals["settings"] or {}).get("shop_name"):
         _set_ok = False
+    _t_parts_done = time.perf_counter()
     _degraded = not (_set_ok and _prod_ok)
     _parts["settings"] = round((time.perf_counter() - _t_admin) * 1000)
     _parts["products"] = round((time.perf_counter() - _t_admin) * 1000)
@@ -1714,12 +1715,12 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
                 _extra["/api/profile"] = _pv
         else:
             threading.Thread(target=_prof_job, daemon=True).start()
-    _hdr = "admin=%d settings=%d me=%d products=%d ann=%d total=%d" % (
+    _hdr = "admin=%d settings=%d me=%d products=%d ann=%d extra=%d total=%d" % (
         round((_t_admin - _t0) * 1000), _parts["settings"], _parts["me"],
-        _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
+        _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ba", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bb", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -3657,6 +3658,18 @@ def export_json(authorization: Optional[str] = Header(None), x_telegram_init_dat
     require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db(); out = build_backup(c); c.close(); return out
 
+@app.get("/api/orders/by-key/{key}")
+def order_by_key(key: str, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    cust, _tg = tg_customer(x_telegram_init_data)
+    if not cust:
+        raise HTTPException(401, "Apri il negozio da Telegram")
+    c = db()
+    r = c.execute("SELECT id,status,total_cents,gift_customer_id,gift_username FROM orders WHERE client_order_id=? AND customer_id=? ORDER BY id DESC LIMIT 1", (key, cust["id"])).fetchone()
+    c.close()
+    if not r:
+        return {"found": False}
+    return {"found": True, "order": dict(r)}
+
 @app.get("/api/backups")
 def list_backups(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
@@ -3667,12 +3680,25 @@ def _backups_load():
     rows = c.execute("SELECT id,created_at,size_bytes FROM backups ORDER BY id DESC").fetchall()
     c.close(); return {"backups": [dict(r) for r in rows]}
 
+_backup_running = {"on": False}
+
 @app.post("/api/backups")
 def create_backup(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
-    c = db(); bid = make_backup(c)
-    log_admin(c, admin["username"], "backup_create", str(bid)); c.commit(); c.close()
-    return {"ok": True, "backup_id": bid}
+    if _backup_running["on"]:
+        return {"ok": True, "started": False, "running": True}
+    _backup_running["on"] = True
+    def _job():
+        try:
+            c = db(); bid = make_backup(c)
+            log_admin(c, admin["username"], "backup_create", str(bid)); c.commit(); c.close()
+            _cache_bust("backups_list")
+        except BaseException:
+            pass
+        finally:
+            _backup_running["on"] = False
+    threading.Thread(target=_job, daemon=True).start()
+    return {"ok": True, "started": True}
 
 @app.get("/api/backups/{bid}")
 def download_backup(bid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
