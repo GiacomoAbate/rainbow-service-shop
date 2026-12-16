@@ -76,7 +76,9 @@ def _cached(key, ttl, fn):
     if hit and now - hit[0] < ttl: return hit[1]
     val = fn(); _resp_cache[key] = (now, val); return val
 
+_last_mutation = [0.0]
 def _bust_lists():
+    _last_mutation[0] = time.time()
     _cache_bust("orders_*", "subs_*", "customers_list", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard")
 
 _cache_gen = {}
@@ -1359,6 +1361,10 @@ def _warm_caches():
             pass
     _warm_sem = threading.Semaphore(3)
     def _round():
+        # Mutations get the database first: background warming pauses
+        # briefly after any change so taps never queue behind it.
+        if time.time() - _last_mutation[0] < 6:
+            return
         threading.Thread(target=_seed_admin_cache, daemon=True).start()
         threading.Thread(target=_seed_cust_cache, daemon=True).start()
         for _fn in _jobs():
@@ -1788,7 +1794,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bn", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bo", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2628,11 +2634,11 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
     if status != old_status:
         log_admin(c, actor, "order_status", f"#{oid} {old_status} -> {status}")
         if status == "Completato" and old_status != "Completato":
-            r2 = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+            r2 = r
             _was_active = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE order_id=? AND status='active'", (oid,)).fetchone()["n"]
             activate_subscriptions(c, r2)
             maybe_pay_referral(c, r2)
-            _cr = c.execute("SELECT COALESCE(SUM(qty+COALESCE(bonus_qty,0)),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
+            _cr = sum(int(_i["qty"] or 0) + int(_i["bonus_qty"] or 0) for _i in c.execute("SELECT qty, bonus_qty FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchall())
             _tcid = r2["gift_customer_id"] if ("gift_customer_id" in r2.keys() and r2["gift_customer_id"]) else r2["customer_id"]
             _cr_applied = False
             if _cr and _tcid and not int(r2["credits_applied"] or 0):
