@@ -1788,7 +1788,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bm", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bn", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2642,7 +2642,8 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
                 log_admin(c, actor, "credits_add", f"ordine #{oid} +{_cr} crediti cliente {_tcid}")
             if ("gift_customer_id" in r2.keys() and r2["gift_customer_id"]) and (not _was_active or _cr_applied):
                 _gift_notify = dict(r2)
-        if status in _DEAD_STATUSES and old_status not in _DEAD_STATUSES:
+        _undo_needed = (status in _DEAD_STATUSES and old_status not in _DEAD_STATUSES) or (old_status == "Completato" and status in ("In attesa", "Da verificare", "Confermato"))
+        if _undo_needed:
             _cr = c.execute("SELECT COALESCE(SUM(qty+COALESCE(bonus_qty,0)),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
             _tcid = r["gift_customer_id"] if ("gift_customer_id" in r.keys() and r["gift_customer_id"]) else r["customer_id"]
             if _cr and _tcid and int(r["credits_applied"] or 0):
@@ -2652,7 +2653,7 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
             _undo_order_sub_effects(c, oid, r)
             for _it in c.execute("SELECT product_id, qty FROM order_items WHERE order_id=?", (oid,)).fetchall():
                 c.execute("UPDATE products SET stock=CASE WHEN stock>=0 THEN stock+? ELSE stock END WHERE id=?", (int(_it["qty"]), _it["product_id"]))
-        if status in _DEAD_STATUSES and int(r["balance_used_cents"] or 0) > 0:
+        if _undo_needed and int(r["balance_used_cents"] or 0) > 0:
             # Rimborso netto: dopo un ri-completamento (riaddebito) un
             # secondo annullo deve rimborsare di nuovo, una sola volta.
             _net = c.execute("SELECT COALESCE(SUM(delta_cents),0) s FROM balance_movements WHERE order_id=? AND type IN ('rimborso','riaddebito')", (oid,)).fetchone()["s"]
