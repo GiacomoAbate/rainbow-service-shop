@@ -343,6 +343,18 @@ def init_db():
     c.execute("CREATE TABLE IF NOT EXISTS cart_state(customer_id INTEGER PRIMARY KEY, items TEXT DEFAULT '[]', updated_at INTEGER DEFAULT 0, reminded INTEGER DEFAULT 0)")
     _ocols2 = [r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
     if "reminded_at" not in _ocols2: c.execute("ALTER TABLE orders ADD COLUMN reminded_at INTEGER DEFAULT 0")
+    if "public_code" not in _ocols2:
+        c.execute("ALTER TABLE orders ADD COLUMN public_code TEXT DEFAULT ''")
+    try:
+        import random as _rnd
+        _used = {r[0] for r in c.execute("SELECT public_code FROM orders WHERE public_code IS NOT NULL AND public_code<>''").fetchall()}
+        for _r in c.execute("SELECT id FROM orders WHERE public_code IS NULL OR public_code=''").fetchall():
+            _code = str(_rnd.randint(100000, 999999))
+            while _code in _used: _code = str(_rnd.randint(100000, 999999))
+            _used.add(_code)
+            c.execute("UPDATE orders SET public_code=? WHERE id=?", (_code, _r[0]))
+    except Exception:
+        pass
     _ccols3 = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
     if "admin_note" not in _ccols3: c.execute("ALTER TABLE customers ADD COLUMN admin_note TEXT DEFAULT ''")
     _ccols = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
@@ -1062,19 +1074,19 @@ def notify_customer_status(order, status):
     if not cust or not cust["telegram_id"]: return
     if (cust["lang"] or "it") == "en":
         msgs = {
-            "Confermato": f"✅ <b>Order #{order['id']} confirmed!</b>\nWe are preparing your service.",
-            "Completato": (f"🎉 <b>Order #{order['id']} completed!</b>\nWrite to us in support: we will load the credits onto your panel (if you don't have one yet, we will create it for you)." if _has_credits else f"🎉 <b>Order #{order['id']} completed!</b>\nWrite to us in support to receive your credentials."),
-            "Annullato": f"❌ Order #{order['id']} cancelled. Contact support for help.",
-            "Rifiutato": f"❌ Order #{order['id']} rejected. Contact support for help.",
-            "Rimborsato": f"↩️ Order #{order['id']} refunded.",
+            "Confermato": f"✅ <b>Order #{_ocode(order)} confirmed!</b>\nWe are preparing your service.",
+            "Completato": (f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support: we will load the credits onto your panel (if you don't have one yet, we will create it for you)." if _has_credits else f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support to receive your credentials."),
+            "Annullato": f"❌ Order #{_ocode(order)} cancelled. Contact support for help.",
+            "Rifiutato": f"❌ Order #{_ocode(order)} rejected. Contact support for help.",
+            "Rimborsato": f"↩️ Order #{_ocode(order)} refunded.",
         }
     else:
         msgs = {
-            "Confermato": f"✅ <b>Ordine #{order['id']} confermato!</b>\nStiamo preparando il tuo servizio.",
-            "Completato": (f"🎉 <b>Ordine #{order['id']} completato!</b>\nScrivici in assistenza: ti carichiamo i crediti sul tuo pannello (se non ce l'hai ancora, te lo creiamo noi)." if _has_credits else f"🎉 <b>Ordine #{order['id']} completato!</b>\nScrivici in assistenza per ricevere le credenziali."),
-            "Annullato": f"❌ Ordine #{order['id']} annullato. Per assistenza scrivici qui.",
-            "Rifiutato": f"❌ Ordine #{order['id']} rifiutato. Per assistenza scrivici qui.",
-            "Rimborsato": f"↩️ Ordine #{order['id']} rimborsato.",
+            "Confermato": f"✅ <b>Ordine #{_ocode(order)} confermato!</b>\nStiamo preparando il tuo servizio.",
+            "Completato": (f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza: ti carichiamo i crediti sul tuo pannello (se non ce l'hai ancora, te lo creiamo noi)." if _has_credits else f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza per ricevere le credenziali."),
+            "Annullato": f"❌ Ordine #{_ocode(order)} annullato. Per assistenza scrivici qui.",
+            "Rifiutato": f"❌ Ordine #{_ocode(order)} rifiutato. Per assistenza scrivici qui.",
+            "Rimborsato": f"↩️ Ordine #{_ocode(order)} rimborsato.",
         }
     if status in msgs: notify_telegram(cust["telegram_id"], msgs[status])
 
@@ -1094,6 +1106,21 @@ def fmt_to_html(text):
     t = _re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
     t = _re.sub(r"\[([^\]]+)\]\((https://[^)\s]+)\)", r'<a href="\2">\1</a>', t)
     return t
+
+def _new_order_code(c):
+    import random as _rnd
+    for _ in range(30):
+        _code = str(_rnd.randint(100000, 999999))
+        if not c.execute("SELECT id FROM orders WHERE public_code=?", (_code,)).fetchone():
+            return _code
+    return str(_rnd.randint(1000000, 9999999))
+
+def _ocode(row):
+    try:
+        _v = row["public_code"]
+    except Exception:
+        _v = ""
+    return _v or str(row["id"])
 
 def broadcast_job():
     while True:
@@ -1163,9 +1190,9 @@ def expiry_job():
                 for _o in c.execute("SELECT o.id, o.total_cents, cu.telegram_id, cu.lang FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status='In attesa' AND COALESCE(o.reminded_at,0)=0 AND o.created_at<? AND cu.telegram_id IS NOT NULL", (now_ts2 - 3*3600,)).fetchall():
                     c.execute("UPDATE orders SET reminded_at=? WHERE id=?", (now_ts2, _o["id"])); c.commit()
                     if (_o["lang"] or "it") == "en":
-                        notify_telegram(_o["telegram_id"], f"⏳ <b>Order #{_o['id']} is waiting for payment</b>\nTotal: {eur_fmt(_o['total_cents'])}. Open the shop and attach your payment proof, or message support to pay.")
+                        notify_telegram(_o["telegram_id"], f"⏳ <b>Order #{_ocode(_o)} is waiting for payment</b>\nTotal: {eur_fmt(_o['total_cents'])}. Open the shop and attach your payment proof, or message support to pay.")
                     else:
-                        notify_telegram(_o["telegram_id"], f"⏳ <b>L'ordine #{_o['id']} è in attesa di pagamento</b>\nTotale: {eur_fmt(_o['total_cents'])}. Apri il negozio e allega la prova di pagamento, oppure scrivi in assistenza per pagare.")
+                        notify_telegram(_o["telegram_id"], f"⏳ <b>L'ordine #{_ocode(_o)} è in attesa di pagamento</b>\nTotale: {eur_fmt(_o['total_cents'])}. Apri il negozio e allega la prova di pagamento, oppure scrivi in assistenza per pagare.")
                 for _cs in c.execute("SELECT cs.customer_id, cs.items, cs.updated_at, cu.telegram_id, cu.lang FROM cart_state cs JOIN customers cu ON cu.id=cs.customer_id WHERE cs.reminded=0 AND cs.updated_at<? AND cu.telegram_id IS NOT NULL", (now_ts2 - 86400,)).fetchall():
                     _items = json.loads(_cs["items"] or "[]")
                     c.execute("UPDATE cart_state SET reminded=1 WHERE customer_id=?", (_cs["customer_id"],)); c.commit()
@@ -1739,7 +1766,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bd", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214be", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2136,7 +2163,8 @@ def upload_proof(oid: int, body: ProofIn, x_telegram_init_data: Optional[str] = 
     c.close()
     ochat = OWNER_CHAT_ID or ((orow["chat_id"] or orow["telegram_id"]) if orow else "")
     if ochat:
-        notify_telegram(ochat, f"📎 <b>Prova di pagamento ricevuta</b>\nOrdine <b>#{oid}</b> da verificare in Admin → Ordini.")
+        _pc = c.execute("SELECT public_code FROM orders WHERE id=?", (oid,)).fetchone()
+        notify_telegram(ochat, f"📎 <b>Prova di pagamento ricevuta</b>\nOrdine <b>#{(_pc[0] if _pc and _pc[0] else oid)}</b> da verificare in Admin → Ordini.")
     return {"ok": True}
 
 @app.get("/api/admin/orders/{oid}/proof")
@@ -2346,6 +2374,8 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at,discount_cents,coupon_code,payment_method,balance_used_cents,gift_customer_id,gift_tid,gift_username,gift_msg,client_order_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (cid, body.customer_name, body.phone, body.note, seller["id"] if seller else None, total, status, int(time.time()), discount, (cp["code"] if cp and cp_amt > vip_amt else None), "saldo" if paid else ("saldo_parziale" if balance_used else "manuale"), balance_used, gift_cid, gift_tid, gift_un, (body.gift_msg or "")[:300], _coid))
     oid = cur.lastrowid
+    _oc = _new_order_code(c)
+    c.execute("UPDATE orders SET public_code=? WHERE id=?", (_oc, oid))
     low_stock = []
     for pid_, name, price, qty, dur, plabel, bqty, pdays in items:
         c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty,plan_days) VALUES(?,?,?,?,?,?,?,?,?)", (oid, pid_, name, price, qty, dur, plabel, bqty, pdays))
@@ -2359,7 +2389,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         c.execute("INSERT INTO coupon_uses(coupon_id,customer_id,order_id,created_at) VALUES(?,?,?,?)", (cp["id"], cid, oid, int(time.time())))
     subs_created = []
     if balance_used:
-        add_balance(c, cid, -balance_used, "acquisto", f"Pagamento ordine #{oid}", oid, "cliente")
+        add_balance(c, cid, -balance_used, "acquisto", f"Pagamento ordine #{_oc}", oid, "cliente")
     if paid:
         order_row = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
         subs_created = activate_subscriptions(c, order_row)
@@ -2386,7 +2416,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     if tid: who += f"\n🆔 ID Telegram: <code>{tid}</code>"
     if prev_ids: who += f"\n↩️ Prima: {esc_html(', '.join(prev_ids))}"
     lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q)}</b>" for _, n, p, q, _d, _pl, _bq, _pd2 in items)
-    msg = (f"🔔 <b>NUOVO ORDINE #{oid}</b>\n\n"
+    msg = (f"🔔 <b>NUOVO ORDINE #{_oc}</b>\n\n"
            f"👤 Cliente: <b>{who}</b>\n")
     if seller: msg += f"🧑‍💼 Venditore: {esc_html(seller['name'])}\n"
     msg += f"\n🛒 <b>Prodotti:</b>\n{lines}\n"
@@ -2413,15 +2443,15 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
                 sub_txt = f"\n🎁 Regalo attivato per {_gwho}: " + ("gli abbiamo mandato un messaggio su Telegram." if gift_tid else "lo riceverà appena aprirà il negozio o il bot.")
         else:
             sub_txt = "".join(f"\n📺 {esc_html(n)} " + (f"active until {fmt_date(exp)}" if _en1 else f"attivo fino al {fmt_date(exp)}") for n, exp, _ in subs_created)
-        notify_telegram(tid, f"✅ <b>Order #{oid} paid with balance!</b>\nTotal: <b>{eur_fmt(total)}</b>{sub_txt}\n\nWe will message you here with your credentials." if _en1 else f"✅ <b>Ordine #{oid} pagato con saldo!</b>\nTotale: <b>{eur_fmt(total)}</b>{sub_txt}\n\nTi scriviamo qui per le credenziali.")
+        notify_telegram(tid, f"✅ <b>Order #{_oc} paid with balance!</b>\nTotal: <b>{eur_fmt(total)}</b>{sub_txt}\n\nWe will message you here with your credentials." if _en1 else f"✅ <b>Ordine #{_oc} pagato con saldo!</b>\nTotale: <b>{eur_fmt(total)}</b>{sub_txt}\n\nTi scriviamo qui per le credenziali.")
     elif balance_used and tid:
         _en1 = tg_lang(tg) == "en"
-        notify_telegram(tid, f"🧾 <b>Order #{oid} received!</b>\nTotal: <b>{eur_fmt(total)}</b>\nBalance used: {eur_fmt(balance_used)}\n<b>To pay: {eur_fmt(total - balance_used)}</b>\n\nWe will message you here to complete the payment." if _en1 else f"🧾 <b>Ordine #{oid} ricevuto!</b>\nTotale: <b>{eur_fmt(total)}</b>\nSaldo usato: {eur_fmt(balance_used)}\n<b>Da pagare: {eur_fmt(total - balance_used)}</b>\n\nTi scriviamo qui per completare il pagamento.")
+        notify_telegram(tid, f"🧾 <b>Order #{_oc} received!</b>\nTotal: <b>{eur_fmt(total)}</b>\nBalance used: {eur_fmt(balance_used)}\n<b>To pay: {eur_fmt(total - balance_used)}</b>\n\nWe will message you here to complete the payment." if _en1 else f"🧾 <b>Ordine #{_oc} ricevuto!</b>\nTotale: <b>{eur_fmt(total)}</b>\nSaldo usato: {eur_fmt(balance_used)}\n<b>Da pagare: {eur_fmt(total - balance_used)}</b>\n\nTi scriviamo qui per completare il pagamento.")
     if tid:
         _en = tg_lang(tg) == "en"
         _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q)}</b>" for _, n, p, q, _d, _pl, _bq, _pd2 in items)
         _pay = "" if paid else ("\n\n💳 To pay, open <b>Payments</b> in the bot or message support: we activate your service right after payment." if _en else "\n\n💳 Per pagare apri <b>Pagamenti</b> nel bot o scrivici in assistenza: attiviamo il servizio subito dopo il pagamento.")
-        _msg = (f"✅ <b>Order #{oid} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{_pay}" if _en else f"✅ <b>Ordine #{oid} ricevuto!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{_pay}")
+        _msg = (f"✅ <b>Order #{_oc} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{_pay}" if _en else f"✅ <b>Ordine #{_oc} ricevuto!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{_pay}")
         notify_telegram(tid, _msg, {"inline_keyboard": [[{"text": "💬 Support" if _en else "💬 Assistenza", "url": st.get("support_url") or "https://t.me/RainbowServiceShopBot"}]]})
     return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q, _d, _pl, _bq, _pd2 in items], "discount_cents": discount, "paid": paid}
 
@@ -2853,6 +2883,8 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
     cur = c.execute("INSERT INTO orders(customer_id,customer_name,phone,note,seller_admin_id,total_cents,status,created_at,discount_cents,payment_method,balance_used_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     (cid, cname, "", body.note, admin["id"], total, "In attesa", int(time.time()), 0, "manuale", 0))
     oid = cur.lastrowid
+    _moc = _new_order_code(c)
+    c.execute("UPDATE orders SET public_code=? WHERE id=?", (_moc, oid))
     _rem = (total - price * body.qty) if plabel != "crediti" else 0
     if _rem and body.qty > 1:
         c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty,plan_days) VALUES(?,?,?,?,?,?,?,?,?)", (oid, p["id"], iname, price, body.qty - 1, dur, plabel, bqty, _mpd))
@@ -2865,8 +2897,8 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
     if body.status != "In attesa":
         apply_order_status(oid, body.status, admin["username"], admin=admin)
     elif cust["telegram_id"]:
-        notify_telegram(cust["telegram_id"], f"🧾 <b>Order #{oid} registered</b>\n\n{esc_html(iname)}\nTotal: <b>{eur_fmt(total)}</b>\n\nFor credentials and details, message us in support. Thank you! 🛍️" if (cust["lang"] or "it") == "en" else f"🧾 <b>Ordine #{oid} registrato</b>\n\n{esc_html(iname)}\nTotale: <b>{eur_fmt(total)}</b>\n\nPer le credenziali e i dettagli scrivici in assistenza. Grazie! 🛍️")
-    return {"ok": True, "order_id": oid, "total_cents": total}
+        notify_telegram(cust["telegram_id"], f"🧾 <b>Order #{_moc} registered</b>\n\n{esc_html(iname)}\nTotal: <b>{eur_fmt(total)}</b>\n\nFor credentials and details, message us in support. Thank you! 🛍️" if (cust["lang"] or "it") == "en" else f"🧾 <b>Ordine #{_moc} registrato</b>\n\n{esc_html(iname)}\nTotale: <b>{eur_fmt(total)}</b>\n\nPer le credenziali e i dettagli scrivici in assistenza. Grazie! 🛍️")
+    return {"ok": True, "order_id": oid, "public_code": _moc, "total_cents": total}
 
 @app.post("/api/orders/{oid}/cancel-mine")
 def cancel_my_order(oid: int, x_telegram_init_data: Optional[str] = Header(None)):
@@ -3753,7 +3785,7 @@ def order_by_key(key: str, authorization: Optional[str] = Header(None), x_telegr
     if not cust:
         raise HTTPException(401, "Apri il negozio da Telegram")
     c = db()
-    r = c.execute("SELECT id,status,total_cents,gift_customer_id,gift_username FROM orders WHERE client_order_id=? AND customer_id=? ORDER BY id DESC LIMIT 1", (key, cust["id"])).fetchone()
+    r = c.execute("SELECT id,status,total_cents,gift_customer_id,gift_username,public_code FROM orders WHERE client_order_id=? AND customer_id=? ORDER BY id DESC LIMIT 1", (key, cust["id"])).fetchone()
     c.close()
     if not r:
         return {"found": False}
