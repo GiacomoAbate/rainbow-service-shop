@@ -3,6 +3,7 @@
 import hashlib, hmac, json, os, re, secrets, sqlite3, threading, time
 from pathlib import Path
 from typing import Optional
+import urllib.parse
 from urllib.parse import parse_qsl
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -395,6 +396,7 @@ def init_db():
     """)
     _scols2 = [r["name"] for r in c.execute("PRAGMA table_info(subscriptions)").fetchall()]
     if _scols2 and "plan_days" not in _scols2: c.execute("ALTER TABLE subscriptions ADD COLUMN plan_days INTEGER DEFAULT 0")
+    if _scols2 and "plan_label" not in _scols2: c.execute("ALTER TABLE subscriptions ADD COLUMN plan_label TEXT DEFAULT ''")
     pmig = c.execute("SELECT value FROM settings WHERE key='payment_text_v2'").fetchone()
     if not pmig:
         c.execute("INSERT INTO settings(key,value) VALUES('payment_text',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -513,6 +515,62 @@ def init_db():
         c.execute("INSERT INTO settings(key,value) VALUES('en_desc_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
         c.execute("UPDATE products SET description_en=? WHERE name='Crediti JOYTV'", ("Credits for the JOYTV reseller panel. After your order we send you the panel login credentials with your credits loaded, via support. Tranche pricing: the first 75 credits at \u20ac2.00, credits 76\u2013150 at \u20ac1.00, from 151 at \u20ac1.50.",))
         c.execute("UPDATE products SET description_en=? WHERE name='Crediti Emby'", ("Credits for the Emby reseller panel. After your order we send you the panel login credentials with your credits loaded, via support. Tranche pricing: the first 25 credits at \u20ac2.00, credits 26\u201360 at \u20ac1.49, from 61 at \u20ac1.20.",))
+        c.commit()
+
+    _pv2 = c.execute("SELECT value FROM settings WHERE key='prodotti_veri_v1'").fetchone()
+    if not _pv2 or _pv2["value"] != "1":
+        c.execute("INSERT INTO settings(key,value) VALUES('prodotti_veri_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+        for _cn, _cs in (("⚽️ Live", 1), ("🍿 Cinema & Serie", 2)):
+            c.execute("INSERT INTO categories(name,sort) VALUES(?,?) ON CONFLICT(name) DO NOTHING", (_cn, _cs))
+        # NOWPTV 1 Stream 3 mesi: 2700 = prezzo consigliato (9,00 €/mese, la scala scende a ogni piano).
+        # Per tenere il prezzo originale di Giacomo (30,00 €) basta cambiare 2700 in 3000 qui sotto.
+        _nowptv_plans = [
+            {"label": "1 Stream · 1 mese", "days": 30, "price_cents": 1000},
+            {"label": "1 Stream · 3 mesi", "days": 90, "price_cents": 3000},
+            {"label": "1 Stream · 6 mesi", "days": 180, "price_cents": 5000},
+            {"label": "1 Stream · 12 mesi", "days": 365, "price_cents": 9000},
+            {"label": "2 Stream · 1 mese", "days": 30, "price_cents": 1200},
+            {"label": "2 Stream · 3 mesi", "days": 90, "price_cents": 3200},
+            {"label": "2 Stream · 6 mesi", "days": 180, "price_cents": 5500},
+            {"label": "2 Stream · 12 mesi", "days": 365, "price_cents": 9500},
+            {"label": "3 Stream · 1 mese", "days": 30, "price_cents": 1300},
+            {"label": "3 Stream · 3 mesi", "days": 90, "price_cents": 3300},
+            {"label": "3 Stream · 6 mesi", "days": 180, "price_cents": 6000},
+            {"label": "3 Stream · 12 mesi", "days": 365, "price_cents": 10000},
+        ]
+        _prodotti_veri = [
+            ("NOWPTV", "⚽️ Live", _nowptv_plans, "nowptv.jpg",
+             "Accesso al servizio NOWPTV per la durata del piano scelto. Canali live e sport in alta qualità: scegli il piano con le visioni in contemporanea che ti servono (1, 2 o 3 stream = dispositivi in contemporanea). Dopo l'ordine ti diamo le credenziali in assistenza e ti aiutiamo con la configurazione.",
+             "Access to NOWPTV for the duration of your chosen plan. Live channels and sports in high quality: pick the plan with the simultaneous streams you need (1, 2 or 3 streams = devices at a time). After your order we send your credentials in support and help you set everything up."),
+            ("JoyTV", "⚽️ Live", [
+                {"label": "1 mese", "days": 30, "price_cents": 1000},
+                {"label": "3 mesi", "days": 90, "price_cents": 2500},
+                {"label": "6 mesi", "days": 180, "price_cents": 4000},
+                {"label": "12 mesi", "days": 365, "price_cents": 7000},
+            ], "joytv-stream.jpg",
+             "Accesso al servizio JoyTV per la durata del piano scelto. Canali live e sport in alta qualità, 2 dispositivi in contemporanea. Dopo l'ordine ti diamo le credenziali in assistenza e ti aiutiamo con la configurazione.",
+             "Access to JoyTV for the duration of your chosen plan. Live channels and sports in high quality, 2 devices at a time. After your order we send your credentials in support and help you set everything up."),
+            ("Emby", "🍿 Cinema & Serie", [
+                {"label": "1 mese", "days": 30, "price_cents": 500},
+                {"label": "3 mesi", "days": 90, "price_cents": 1400},
+                {"label": "6 mesi", "days": 180, "price_cents": 2700},
+                {"label": "12 mesi", "days": 365, "price_cents": 5000},
+            ], "emby-stream.jpg",
+             "Accesso al servizio Emby per la durata del piano scelto. Film e serie TV in alta qualità, 2 dispositivi in contemporanea. Dopo l'ordine ti diamo le credenziali in assistenza e ti aiutiamo con la configurazione.",
+             "Access to Emby for the duration of your chosen plan. Movies and TV series in high quality, 2 devices at a time. After your order we send your credentials in support and help you set everything up."),
+        ]
+        for _nm, _cat, _plans, _img, _desc, _descen in _prodotti_veri:
+            _ex = c.execute("SELECT id FROM products WHERE name=?", (_nm,)).fetchone()
+            if _ex:
+                continue
+            _minp = min(_p["price_cents"] for _p in _plans)
+            c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,description_en,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (_nm, _minp, None, _desc, _descen, _cat, -1, "", 1, int(time.time()), _plans[0]["days"], json.dumps(_plans), "[]", "fasce"))
+            _pid = c.execute("SELECT id FROM products WHERE name=?", (_nm,)).fetchone()["id"]
+            _fp = BASE / _img
+            if _fp.exists():
+                c.execute("INSERT INTO product_photos(product_id,mime,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(product_id) DO NOTHING", (_pid, "image/jpeg", _fp.read_bytes(), int(time.time())))
+                c.execute("UPDATE products SET photo_url=? WHERE id=?", (f"/api/photos/{_pid}?v=1", _pid))
         c.commit()
     _poff = c.execute("SELECT value FROM settings WHERE key='promo_off_v1'").fetchone()
     if not _poff:
@@ -893,14 +951,17 @@ def activate_subscriptions(c, order):
             try: _pdays = int(it["plan_days"] or 0)
             except Exception: _pdays = 0
             if _pdays <= 0: _pdays = dur
+            _plabel = ""
+            try: _plabel = str(it["plan_label"] or "")
+            except Exception: _plabel = ""
             if existing:
                 new_exp = int(existing["expires_at"]) + dur * 86400
-                c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], it["name"], _pdays, existing["id"]))
+                c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], it["name"], _pdays, _plabel, existing["id"]))
                 created.append((it["name"], new_exp, True))
             else:
                 exp = now + dur * 86400
-                c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at,plan_days) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                          (_target_cid, it["product_id"], it["name"], order["id"], order["seller_admin_id"], now, exp, "active", now, _pdays))
+                c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at,plan_days,plan_label) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                          (_target_cid, it["product_id"], it["name"], order["id"], order["seller_admin_id"], now, exp, "active", now, _pdays, _plabel))
                 created.append((it["name"], exp, False))
     return created
 
@@ -1026,13 +1087,13 @@ def expiry_job():
                     exp = int(sub["expires_at"]); tid = sub["telegram_id"]
                     if exp < now:
                         c.execute("UPDATE subscriptions SET status='expired', notified_expired=1 WHERE id=?", (sub["id"],))
-                        if tid: notify_telegram(tid, f"⏰ <b>Service expired</b>\n\n<b>{esc_html(sub['product_name'])}</b> expired on {fmt_date(exp)}.\nRenew in the shop to reactivate it right away." if (sub["clang"] or "it") == "en" else f"⏰ <b>Servizio scaduto</b>\n\n<b>{esc_html(sub['product_name'])}</b> è scaduto il {fmt_date(exp)}.\nRinnova dal negozio per riattivarlo subito.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub))}}]]} if PUBLIC_URL and sub["product_id"] else None)
+                        if tid: notify_telegram(tid, f"⏰ <b>Service expired</b>\n\n<b>{esc_html(sub['product_name'])}</b> expired on {fmt_date(exp)}.\nRenew in the shop to reactivate it right away." if (sub["clang"] or "it") == "en" else f"⏰ <b>Servizio scaduto</b>\n\n<b>{esc_html(sub['product_name'])}</b> è scaduto il {fmt_date(exp)}.\nRinnova dal negozio per riattivarlo subito.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub)) + (("&plan=" + urllib.parse.quote(str(sub["plan_label"]))) if ("plan_label" in sub.keys() and sub["plan_label"]) else "")}}]]} if PUBLIC_URL and sub["product_id"] else None)
                     elif exp - now <= 86400 and not sub["notified_0d"]:
                         c.execute("UPDATE subscriptions SET notified_0d=1 WHERE id=?", (sub["id"],))
-                        if tid: notify_telegram(tid, f"⏰ <b>Expires today</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires today ({fmt_date(exp)}). Renew now: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏰ <b>Scadenza oggi</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade oggi ({fmt_date(exp)}). Rinnova ora: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub))}}]]} if PUBLIC_URL and sub["product_id"] else None)
+                        if tid: notify_telegram(tid, f"⏰ <b>Expires today</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires today ({fmt_date(exp)}). Renew now: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏰ <b>Scadenza oggi</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade oggi ({fmt_date(exp)}). Rinnova ora: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub)) + (("&plan=" + urllib.parse.quote(str(sub["plan_label"]))) if ("plan_label" in sub.keys() and sub["plan_label"]) else "")}}]]} if PUBLIC_URL and sub["product_id"] else None)
                     elif exp - now <= 3 * 86400 and not sub["notified_3d"]:
                         c.execute("UPDATE subscriptions SET notified_3d=1 WHERE id=?", (sub["id"],))
-                        if tid: notify_telegram(tid, f"⏳ <b>Expiring soon</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires on {fmt_date(exp)} (in {max(1,(exp-now)//86400)} days). Renew early: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏳ <b>Scadenza vicina</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade il {fmt_date(exp)} (tra {max(1,(exp-now)//86400)} giorni). Rinnova in anticipo: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub))}}]]} if PUBLIC_URL and sub["product_id"] else None)
+                        if tid: notify_telegram(tid, f"⏳ <b>Expiring soon</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires on {fmt_date(exp)} (in {max(1,(exp-now)//86400)} days). Renew early: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏳ <b>Scadenza vicina</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade il {fmt_date(exp)} (tra {max(1,(exp-now)//86400)} giorni). Rinnova in anticipo: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub)) + (("&plan=" + urllib.parse.quote(str(sub["plan_label"]))) if ("plan_label" in sub.keys() and sub["plan_label"]) else "")}}]]} if PUBLIC_URL and sub["product_id"] else None)
                 c.commit()
             # Riepilogo giornaliero al proprietario (una volta al giorno, dal mattino)
             try:
@@ -1620,7 +1681,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ax", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ay", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2898,9 +2959,10 @@ def _profile_load(cust):
     for r in subs:
         exp = int(r["expires_at"])
         if r["status"] == "active" and 0 <= exp - now <= 5 * 86400:
-            _sg("renew", f"⏳ {r['product_name']} scade tra {max(0,(exp-now)//86400)} giorni: rinnova ora e conserva i giorni residui.", f"⏳ {r['product_name']} expires in {max(0,(exp-now)//86400)} days: renew now and keep your remaining days.", product_id=r["product_id"], plan_days=_sub_plan_days(r))
+            _dl = max(0, (exp - now) // 86400)
+            _sg("renew", f"⏳ {r['product_name']} scade tra {_dl} {'giorno' if _dl == 1 else 'giorni'}: rinnova ora e conserva i giorni residui.", f"⏳ {r['product_name']} expires in {_dl} {'day' if _dl == 1 else 'days'}: renew now and keep your remaining days.", product_id=r["product_id"], plan_days=_sub_plan_days(r), plan_label=(r["plan_label"] if "plan_label" in r.keys() else ""))
         elif r["status"] != "active" or exp < now:
-            _sg("renew", f"⏰ {r['product_name']} è scaduto: riattivalo in un tocco.", f"⏰ {r['product_name']} has expired: reactivate it in one tap.", product_id=r["product_id"], plan_days=_sub_plan_days(r))
+            _sg("renew", f"⏰ {r['product_name']} è scaduto: riattivalo in un tocco.", f"⏰ {r['product_name']} has expired: reactivate it in one tap.", product_id=r["product_id"], plan_days=_sub_plan_days(r), plan_label=(r["plan_label"] if "plan_label" in r.keys() else ""))
     if int(cust["balance_cents"]) > 0:
         _sg("balance", f"👑 Hai {eur_fmt(int(cust['balance_cents']))} di saldo: usalo nel prossimo ordine, anche in parte.", f"👑 You have {eur_fmt(int(cust['balance_cents']))} balance: use it on your next order, even partially.")
     if lvl == "Bronze" and spent > 0:
@@ -2921,7 +2983,7 @@ def _profile_load(cust):
     _result = {"customer": dict(cust), "vip_level": lvl, "vip_pct": pct, "spent_cents": spent,
             "suggestions": suggestions[:4], "recommended": recommended,
             "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400), "plan_days": _sub_plan_days(r)} for r in subs],
-            "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT product_id, name, qty, price_cents, duration_days, plan_days FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
+            "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT product_id, name, qty, price_cents, duration_days, plan_days, plan_label FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
             "referral_code": ref_code, "referrals_total": ref_stats["total"], "referrals_valid": ref_stats["valid"],
             "bonus_daily_enabled": st.get("bonus_daily_enabled") == "1", "bonus_daily_cents": int(st.get("bonus_daily_cents", 10)),
             "vip_silver_cents": int(st.get("vip_silver_cents", 15000)), "vip_gold_cents": int(st.get("vip_gold_cents", 30000))}
