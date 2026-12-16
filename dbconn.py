@@ -127,7 +127,7 @@ class _SharedTurso:
                 self.close()
         except Exception:
             pass
-    def _run_timed(self, fn, timeout=2.5):
+    def _run_timed(self, fn, timeout=1.4):
         import concurrent.futures
         # Global backpressure: at most _DB_SLOTS database operations run
         # at once. During a database stall, hung calls hold their slot
@@ -188,7 +188,7 @@ class _SharedTurso:
     def executescript(self, script):
         return self._c.executescript(script)
     def commit(self):
-        try: return self._run_timed(lambda: self._c.commit(), timeout=2.5)
+        try: return self._run_timed(lambda: self._c.commit(), timeout=2.0)
         except Exception: pass
         except BaseException as _e:
             if isinstance(_e, (KeyboardInterrupt, SystemExit)):
