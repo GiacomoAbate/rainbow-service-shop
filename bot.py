@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214az") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214ba") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -391,7 +391,7 @@ def welcome_caption(user):
     maint = ""
     try:
         _c = db(); _w = _c.execute("SELECT code FROM coupons WHERE code='BENVENUTO10' AND active=1").fetchone(); _c.close()
-        if _w: maint += ("\n\n🎟️ <b>10% off your first order</b> with code <b>BENVENUTO10</b>" if lang_of(user) == "en" else "\n\n🎟️ <b>-10% sul primo ordine</b> con il codice <b>BENVENUTO10</b>")
+        if _w: maint += ("\n\n🎟️ <b>10% off your first order (on streaming services)</b> with code <b>BENVENUTO10</b>" if lang_of(user) == "en" else "\n\n🎟️ <b>-10% sul primo ordine (sui servizi streaming)</b> con il codice <b>BENVENUTO10</b>")
         _st = settings()
         if _st.get("promo_enabled") == "1" and int(time.time()) <= int(_st.get("promo_until") or 0):
             _pct = int(_st.get("promo_pct") or 0)
@@ -531,14 +531,38 @@ def handle_callback(cq):
         if not (role == "owner" or "orders" in admin_perms(user.get("id"))):
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⛔ Non hai il permesso per gestire gli ordini", "show_alert": True}); return
         if _act in ("orddone", "ordcanc"):
-            _q = ("🎉 Completare l'ordine #" + _oid + "? Il servizio verrà attivato o rinnovato per il cliente.") if _act == "orddone" else ("❌ Annullare l'ordine #" + _oid + "? Se il cliente ha usato il saldo, gli verrà rimborsato.")
+            _cur_st = ""
+            try:
+                _cc = db(); _orow = _cc.execute("SELECT status FROM orders WHERE id=?", (int(_oid),)).fetchone(); _cc.close()
+                _cur_st = _orow["status"] if _orow else ""
+            except Exception: pass
+            if _act == "orddone" and _cur_st == "Completato":
+                api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Ordine già completato ✅", "show_alert": True}); return
+            if _act == "ordcanc" and _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
+                api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Ordine già " + _cur_st.lower(), "show_alert": True}); return
+            if _act == "orddone" and _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
+                _q = "🎉 Ri-completare l'ordine #" + _oid + " (ora " + _cur_st.lower() + ")? Il saldo usato verrà riaddebitato, lo stock ri-prenotato e il servizio riattivato."
+            elif _act == "orddone":
+                _q = "🎉 Completare l'ordine #" + _oid + "? Il servizio verrà attivato o rinnovato per il cliente."
+            else:
+                _q = "❌ Annullare l'ordine #" + _oid + "? Se il cliente ha usato il saldo, gli verrà rimborsato."
             _kbq = {"inline_keyboard": [[{"text": "✅ Sì, continua", "callback_data": _act + "ok_" + _oid}, {"text": "⬅️ No, lascia così", "callback_data": "ordkeep_" + _oid}]]}
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
             edit_msg(chat, mid, (msg0.get("text") or "") + "\n\n" + _q, _kbq, has_photo)
             return
         if _act == "ordkeep":
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Nessuna modifica"})
-            _kb0 = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
+            _cur_st = ""
+            try:
+                _cc = db(); _orow = _cc.execute("SELECT status FROM orders WHERE id=?", (int(_oid),)).fetchone(); _cc.close()
+                _cur_st = _orow["status"] if _orow else ""
+            except Exception: pass
+            if _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
+                _kb0 = {"inline_keyboard": [[{"text": "🎉 Ri-completa", "callback_data": "orddone_" + _oid}]]}
+            elif _cur_st == "Completato":
+                _kb0 = {"inline_keyboard": [[{"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
+            else:
+                _kb0 = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
             edit_msg(chat, mid, (msg0.get("text") or "").split("\n\n🎉 Completare")[0].split("\n\n❌ Annullare")[0], _kb0, has_photo)
             return
         _st = {"ordok": "Confermato", "orddoneok": "Completato", "ordcancok": "Annullato"}[_act]
@@ -550,14 +574,15 @@ def handle_callback(cq):
             _kb2 = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
             edit_msg(chat, mid, _orig + f"\n\n➡️ <b>Stato aggiornato: {_st}</b>", _kb2, has_photo)
         except Exception as e:
-            api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⚠️ " + str(e)[:120], "show_alert": True})
+            _det = getattr(e, "detail", None) or str(e)
+            api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⚠️ " + str(_det)[:180], "show_alert": True})
         return
     if data == "orders":
         _en = lang_of(user) == "en"
         _rows = []
         try:
             _c = db()
-            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.plan_days, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status='Completato' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
+            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.plan_days, oi.plan_label, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status='Completato' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
             _c.close()
             _seen = set()
             for _it in _items:
@@ -566,7 +591,12 @@ def handle_callback(cq):
                 _pd = 0
                 try: _pd = int(_it["plan_days"] or 0)
                 except Exception: _pd = 0
-                _rows.append([{"text": ("🔁 Renew: " if _en else "🔁 Rinnova: ") + (_it["name"] or "")[:28], "web_app": {"url": PUBLIC_URL + "/?add=" + str(_it["product_id"]) + "&days=" + str(_pd or _it["duration_days"] or 0)}}])
+                from urllib.parse import quote as _qplan
+                _plbl = ""
+                try: _plbl = str(_it["plan_label"] or "")
+                except Exception: _plbl = ""
+                _url = PUBLIC_URL + "/?add=" + str(_it["product_id"]) + "&days=" + str(_pd or _it["duration_days"] or 0) + (("&plan=" + _qplan(_plbl)) if _plbl else "")
+                _rows.append([{"text": ("🔁 Renew: " if _en else "🔁 Rinnova: ") + (_it["name"] or "")[:28], "web_app": {"url": _url}}])
         except Exception: pass
         _kb = {"inline_keyboard": _rows + [[{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "help"}]]} if _rows else with_back(welcome_keyboard(role, None, lang_of(user)), "welcome", lang_of(user))
         edit_msg(chat, mid, my_orders(user.get("id"), lang_of(user)), _kb, has_photo)
@@ -635,14 +665,20 @@ def handle_callback(cq):
         try:
             _cust = customer_of(user.get("id"))
             if _cust and PUBLIC_URL:
-                _c = db(); _subs = _c.execute("SELECT product_id, product_name, started_at, expires_at, plan_days FROM subscriptions WHERE customer_id=? AND status='active' AND product_id IS NOT NULL ORDER BY expires_at LIMIT 5", (_cust["id"],)).fetchall(); _c.close()
+                _c = db(); _subs = _c.execute("SELECT product_id, product_name, started_at, expires_at, plan_days, plan_label FROM subscriptions WHERE customer_id=? AND status='active' AND product_id IS NOT NULL ORDER BY expires_at LIMIT 5", (_cust["id"],)).fetchall(); _c.close()
                 def _rpd(r):
                     try:
                         _v = int(r["plan_days"] or 0)
                     except Exception:
                         _v = 0
                     return _v if _v > 0 else max(0, (int(r["expires_at"]) - int(r["started_at"])) // 86400)
-                _rows = [[{"text": ("🔁 Renew " if _en else "🔁 Rinnova ") + r["product_name"][:24], "web_app": {"url": PUBLIC_URL + "/?add=" + str(r["product_id"]) + "&days=" + str(_rpd(r))}}] for r in _subs]
+                from urllib.parse import quote as _qplan2
+                def _rurl(r):
+                    _l = ""
+                    try: _l = str(r["plan_label"] or "")
+                    except Exception: _l = ""
+                    return PUBLIC_URL + "/?add=" + str(r["product_id"]) + "&days=" + str(_rpd(r)) + (("&plan=" + _qplan2(_l)) if _l else "")
+                _rows = [[{"text": ("🔁 Renew " if _en else "🔁 Rinnova ") + r["product_name"][:24], "web_app": {"url": _rurl(r)}}] for r in _subs]
         except Exception: pass
         edit_msg(chat, mid, services_text(user), with_back({"inline_keyboard": _rows}, "welcome", lang_of(user)), has_photo)
     elif data == "referral":

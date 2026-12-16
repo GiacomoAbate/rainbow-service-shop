@@ -429,10 +429,10 @@ def init_db():
                 "notify_expiry": "1",
                 "promo_enabled": "0", "promo_name": "🎄 Promo Natale", "promo_until": "1798325999", "promo_pct": "15",
                 "promo_d90": "15", "promo_d180": "30", "promo_d365": "60", "promo_cr_every": "30", "promo_cr_bonus": "5",
-                "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Ti scriviamo noi in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine.\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
+                "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Ti scriviamo noi in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming).\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
                 "support_url": "https://t.me/RainbowServiceShopBot",
-                "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. We message you in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order.\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
+                "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. We message you in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order (on streaming services).\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
                 "payment_text_en": "Payment methods:\n• PayPal: via donation link (ask in support)\n• Bank transfer: ask for the IBAN in support\n• Amazon gift card: send the redemption code or link in support\n• Crypto: we accept almost all major coins (BTC, ETH, USDT, LTC...): support will give you the right address for coin and network\n\nAfter paying, message support with your proof of payment: we activate your service right away. Your shop balance grows with bonuses and referrals and can be used to pay for orders, even partially.",
                 "support_text_en": "Message us here on Telegram: we reply as soon as possible.",
                 "payment_text": "Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte."}
@@ -482,9 +482,9 @@ def init_db():
         c.execute("INSERT INTO settings(key,value) VALUES('welcome_ann_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
         c.execute("INSERT INTO announcements(title,text,title_en,text_en,pinned,active,created_by,created_at) VALUES(?,?,?,?,1,1,'Muse',?)",
                   ("🎉 Benvenuto in Rainbow Service Shop!",
-                   "Ciao e benvenuto! 🌈\n\nQui trovi i tuoi servizi streaming preferiti: scegli il piano che fa per te, invia l'ordine e ti scriviamo su Telegram per completare tutto in pochi minuti.\n\n🎁 Per il tuo primo ordine usa il coupon BENVENUTO10: -10% di sconto!\n\n💬 Dubbi o domande? Scrivici in assistenza, rispondiamo noi di persona.\n\nBuono shopping! 🛍️",
+                   "Ciao e benvenuto! 🌈\n\nQui trovi i tuoi servizi streaming preferiti: scegli il piano che fa per te, invia l'ordine e ti scriviamo su Telegram per completare tutto in pochi minuti.\n\n🎁 Per il tuo primo ordine usa il coupon BENVENUTO10: -10% di sconto (sui servizi streaming)!\n\n💬 Dubbi o domande? Scrivici in assistenza, rispondiamo noi di persona.\n\nBuono shopping! 🛍️",
                    "🎉 Welcome to Rainbow Service Shop!",
-                   "Hello and welcome! 🌈\n\nHere you will find your favourite streaming services: pick the plan that suits you, send your order and we will message you on Telegram to complete everything in a few minutes.\n\n🎁 For your first order use coupon BENVENUTO10: 10% off!\n\n💬 Any questions? Message our support, we reply personally.\n\nHappy shopping! 🛍️",
+                   "Hello and welcome! 🌈\n\nHere you will find your favourite streaming services: pick the plan that suits you, send your order and we will message you on Telegram to complete everything in a few minutes.\n\n🎁 For your first order use coupon BENVENUTO10: 10% off (on streaming services)!\n\n💬 Any questions? Message our support, we reply personally.\n\nHappy shopping! 🛍️",
                    int(time.time())))
         c.commit()
     _jv = c.execute("SELECT value FROM settings WHERE key='joytv_v1'").fetchone()
@@ -589,6 +589,22 @@ def init_db():
     if not wmig:
         c.execute("INSERT INTO coupons(code,kind,value,expires_at,max_uses,max_per_customer,min_order_cents,active,created_at,first_order) VALUES('BENVENUTO10','percent',10,NULL,0,1,0,1,?,1) ON CONFLICT(code) DO NOTHING", (int(time.time()),))
         c.execute("INSERT INTO settings(key,value) VALUES('welcome_coupon_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+    # ba: snapshot degli effetti abbonamento per ripristino completo all'annullo (D2)
+    c.execute("CREATE TABLE IF NOT EXISTS order_sub_effects(id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, sub_id INTEGER NOT NULL, product_id INTEGER, days_added INTEGER NOT NULL DEFAULT 0, created_sub INTEGER NOT NULL DEFAULT 0, prev_product_name TEXT, prev_plan_label TEXT, prev_plan_days INTEGER, prev_order_id INTEGER, undone INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)")
+    c.execute("CREATE INDEX IF NOT EXISTS ix_sub_effects_order ON order_sub_effects(order_id, undone)")
+    # ba: testi BENVENUTO10 allineati (sui servizi streaming) anche sui DB gia avviati
+    _ba = c.execute("SELECT value FROM settings WHERE key='welcome_streaming_v1'").fetchone()
+    if not _ba:
+        for _k, _o, _n in (("faq_text", "BENVENUTO10 dà il 10% di sconto sul primo ordine.", "BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming)."), ("faq_text_en", "BENVENUTO10 gives 10% off your first order.", "BENVENUTO10 gives 10% off your first order (on streaming services).")):
+            _r = c.execute("SELECT value FROM settings WHERE key=?", (_k,)).fetchone()
+            if _r and _o in _r["value"]:
+                c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (_k, _r["value"].replace(_o, _n)))
+        try:
+            c.execute("UPDATE announcements SET text=replace(text, 'usa il coupon BENVENUTO10: -10% di sconto!', 'usa il coupon BENVENUTO10: -10% di sconto (sui servizi streaming)!') WHERE text LIKE '%BENVENUTO10%' AND text NOT LIKE '%(sui servizi streaming)%'")
+            c.execute("UPDATE announcements SET text_en=replace(text_en, 'use coupon BENVENUTO10: 10% off!', 'use coupon BENVENUTO10: 10% off (on streaming services)!') WHERE text_en LIKE '%BENVENUTO10%' AND text_en NOT LIKE '%(on streaming services)%'")
+        except Exception:
+            pass
+        c.execute("INSERT INTO settings(key,value) VALUES('welcome_streaming_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
     lmig = c.execute("SELECT value FROM settings WHERE key='payment_link_v1'").fetchone()
     if not lmig:
         c.execute("INSERT INTO settings(key,value) VALUES('payment_text',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -948,6 +964,16 @@ def activate_subscriptions(c, order):
     # Idempotency: a saldo-paid order activates at creation; completing it later must not add the days twice.
     _already = {r["product_id"] for r in c.execute("SELECT product_id FROM subscriptions WHERE order_id=? AND status='active'", (order["id"],)).fetchall()}
     created = []
+    _eff_done = set()
+    def _record_effect(sub_id, product_id, days_added, created_sub, prev):
+        try:
+            c.execute("INSERT INTO order_sub_effects(order_id,sub_id,product_id,days_added,created_sub,prev_product_name,prev_plan_label,prev_plan_days,prev_order_id,undone,created_at) VALUES(?,?,?,?,?,?,?,?,?,0,?)",
+                      (order["id"], sub_id, product_id, int(days_added), 1 if created_sub else 0,
+                       (prev["product_name"] if prev else None), (prev["plan_label"] if prev and "plan_label" in prev.keys() else None),
+                       (int(prev["plan_days"] or 0) if prev and "plan_days" in prev.keys() else None),
+                       (prev["order_id"] if prev else None), now))
+        except Exception:
+            pass
     for it in items:
         if it["product_id"] in _already: continue
         dur = int(it["duration_days"] or 0) or int(it["pdur"] or 0)
@@ -963,12 +989,17 @@ def activate_subscriptions(c, order):
             except Exception: _plabel = ""
             if existing:
                 new_exp = int(existing["expires_at"]) + dur * 86400
+                if int(existing["order_id"] or 0) != int(order["id"]) and existing["id"] not in _eff_done:
+                    _record_effect(existing["id"], it["product_id"], dur * int(it["qty"]), False, existing)
+                    _eff_done.add(existing["id"])
                 c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], it["name"], _pdays, _plabel, existing["id"]))
                 created.append((it["name"], new_exp, True))
             else:
                 exp = now + dur * 86400
-                c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at,plan_days,plan_label) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                _cur = c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at,plan_days,plan_label) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                           (_target_cid, it["product_id"], it["name"], order["id"], order["seller_admin_id"], now, exp, "active", now, _pdays, _plabel))
+                _record_effect(_cur.lastrowid, it["product_id"], dur * int(it["qty"]), True, None)
+                _eff_done.add(_cur.lastrowid)
                 created.append((it["name"], exp, False))
     return created
 
@@ -1688,7 +1719,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214az", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ba", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2047,8 +2078,11 @@ def validate_coupon(c, code, customer_id, subtotal):
         mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (cp["id"], customer_id)).fetchone()["n"]
         if mine >= int(cp["max_per_customer"]): raise HTTPException(400, "Hai già usato questo coupon")
         if int(cp["first_order"] or 0):
-            done = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (customer_id,)).fetchone()["n"]
-            if done: raise HTTPException(400, "Coupon valido solo sul primo ordine")
+            # "Primo ordine" letterale: qualsiasi ordine precedente non
+            # annullato/rifiutato/rimborsato (pendente incluso) lo consuma.
+            # Se il primo ordine viene annullato, il coupon torna usabile.
+            done = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (customer_id,)).fetchone()["n"]
+            if done: raise HTTPException(400, "Coupon valido solo sul primo ordine: hai già un ordine in corso o completato")
     amt = subtotal * int(cp["value"]) // 100 if cp["kind"] == "percent" else min(int(cp["value"]), subtotal)
     return cp, amt
 
@@ -2136,7 +2170,9 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     # commit): ordini invalidi o spam non devono raffreddare le copie in
     # memoria che tengono veloce il negozio.
     if not body.items: raise HTTPException(400, "Carrello vuoto")
-    _, tg = current_admin(authorization, x_telegram_init_data)
+    _admin_auth, tg = current_admin(authorization, x_telegram_init_data)
+    if not tg and not _admin_auth:
+        raise HTTPException(401, "Apri il negozio da Telegram per ordinare")
     _coid = (body.client_order_id or "").strip()[:64]
     if _coid:
         try:
@@ -2193,7 +2229,9 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
             items.append((p["id"], iname, price, it.qty, dur, plabel, bqty, 0))
             continue
         if plans:
-            idx = it.plan if 0 <= it.plan < len(plans) else 0
+            if not (0 <= it.plan < len(plans)):
+                c.close(); raise HTTPException(400, f"Piano non valido per {p['name']}: il carrello è stato aggiornato, ricarica il negozio e riprova")
+            idx = it.plan
             pl = plans[idx]
             price = int(pl["price_cents"]); dur = int(pl["days"]); iname = f"{p['name']} — {pl['label']}"; plabel = pl["label"]
         else:
@@ -2226,8 +2264,6 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
                         (body.customer_name, body.phone, tid, seller["id"] if seller else None, int(time.time())))
         cid = cur.lastrowid
         cust = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
-    # duplicate guard
-    recent = c.execute("SELECT id FROM orders WHERE customer_id=? AND total_cents=? AND created_at>? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') ORDER BY id DESC", (cid, subtotal, int(time.time()) - 120)).fetchone()
     # discounts: best single between VIP and coupon
     lvl, vip_pct = vip_level(c, cust)
     disc_base = subtotal if st.get("credits_discounts", "1") == "1" else max(0, subtotal - credits_subtotal)
@@ -2238,10 +2274,6 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         c.close(); raise
     discount = max(vip_amt, cp_amt)
     total = subtotal - discount
-    if recent:
-        prev_items = c.execute("SELECT product_id, qty FROM order_items WHERE order_id=?", (recent["id"],)).fetchall()
-        if sorted((i["product_id"], i["qty"]) for i in prev_items) == sorted((it_[0], it_[3]) for it_ in items):
-            c.close(); raise HTTPException(409, "Ordine già inviato pochi istanti fa")
     paid = False; balance_used = 0
     if body.pay_with_balance:
         if not tid: c.close(); raise HTTPException(400, "Per usare il saldo apri il negozio da Telegram")
@@ -2268,6 +2300,18 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
         if tid and _g["telegram_id"] and str(_g["telegram_id"]) == str(tid): c.close(); raise HTTPException(400, "Non puoi regalare a te stesso")
         if _g["blocked"]: c.close(); raise HTTPException(403, "Non è possibile inviare un regalo a questo destinatario")
         gift_cid = _g["id"]
+    # Guardia duplicati (120s): stessa firma completa = stesso ordine.
+    # La chiave include piano e destinatario regalo, cosi un regalo
+    # legittimo identico a un ordine per se non viene bloccato; la
+    # protezione primaria resta client_order_id.
+    _sig_new = sorted((it_[0], it_[3], it_[5], it_[7]) for it_ in items)
+    _gift_key_new = (gift_cid or 0, gift_tid or "", (gift_un or "").lower())
+    for _rec in c.execute("SELECT id, gift_customer_id, gift_tid, gift_username FROM orders WHERE customer_id=? AND total_cents=? AND created_at>? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') ORDER BY id DESC", (cid, total, int(time.time()) - 120)).fetchall():
+        _gift_key_old = (int(_rec["gift_customer_id"] or 0), _rec["gift_tid"] or "", (_rec["gift_username"] or "").lower())
+        if _gift_key_old != _gift_key_new: continue
+        _prev_items = c.execute("SELECT product_id, qty, plan_label, plan_days FROM order_items WHERE order_id=?", (_rec["id"],)).fetchall()
+        if sorted((i["product_id"], i["qty"], i["plan_label"] or "", int(i["plan_days"] or 0)) for i in _prev_items) == _sig_new:
+            c.close(); raise HTTPException(409, "Ordine già inviato pochi istanti fa")
     # Prenota lo stock in modo atomico: due ordini simultanei sull'ultimo
     # posto non possono entrambi riuscire.
     _reserved = []
@@ -2386,10 +2430,111 @@ def _orders_load(admin):
     rows = c.execute("SELECT o.*, cu.telegram_id cust_tid, bu.username cust_username , (SELECT COUNT(*) FROM order_proofs pr WHERE pr.order_id=o.id) has_proof FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY o.id DESC").fetchall()
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
 
+_DEAD_STATUSES = ("Annullato", "Rifiutato", "Rimborsato")
+_PENDING_STATUSES = ("In attesa", "Da verificare", "Confermato", "In lavorazione", "Pronto", "Consegnato")
+
+def _order_transition_error(old_status, status):
+    """Macchina a stati ordine (ba): le transizioni inverse pericolose
+    sono bloccate con messaggio chiaro. L'unico rimedio da uno stato
+    terminale e ri-completare, con compensazioni complete."""
+    if status == old_status: return None
+    if old_status in _DEAD_STATUSES:
+        if status in _DEAD_STATUSES: return None
+        if status == "Completato": return None
+        return f"Ordine {old_status.lower()}: non può tornare a «{status}». Per riattivarlo usa Completa (riaddebita il saldo, ri-prenota lo stock e riattiva il servizio) oppure crea un nuovo ordine."
+    if old_status == "Completato":
+        if status in _DEAD_STATUSES: return None
+        return "Ordine completato: non può tornare indietro. Per annullarlo usa Annulla o Rimborsa (rimuove il servizio e rimborsa il saldo), poi se serve ri-completalo."
+    return None
+
+def _undo_order_sub_effects(c, oid, r):
+    """Annullo: rimuove i giorni aggiunti da questo ordine e ripristina
+    piano/nome/ordine precedente dallo snapshot (D2). Fallback legacy
+    per ordini completati prima di ba."""
+    _now = int(time.time())
+    _effs = []
+    try:
+        _effs = c.execute("SELECT * FROM order_sub_effects WHERE order_id=? AND undone=0", (oid,)).fetchall()
+    except Exception:
+        _effs = []
+    if _effs:
+        for _e in _effs:
+            _sub = c.execute("SELECT * FROM subscriptions WHERE id=?", (_e["sub_id"],)).fetchone()
+            if _sub and _sub["status"] == "active":
+                _new_exp = int(_sub["expires_at"]) - int(_e["days_added"] or 0) * 86400
+                if _new_exp <= _now:
+                    c.execute("UPDATE subscriptions SET status='expired', expires_at=? WHERE id=?", (_new_exp, _sub["id"]))
+                elif int(_sub["order_id"] or 0) == int(oid):
+                    c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?",
+                              (_new_exp, _e["prev_order_id"], _e["prev_product_name"] or _sub["product_name"],
+                               int(_e["prev_plan_days"] or 0), _e["prev_plan_label"] or "", _sub["id"]))
+                else:
+                    # Rinnovo piu recente di un altro ordine: si tolgono
+                    # solo i giorni di questo ordine, piano invariato.
+                    c.execute("UPDATE subscriptions SET expires_at=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (_new_exp, _sub["id"]))
+            c.execute("UPDATE order_sub_effects SET undone=1 WHERE id=?", (_e["id"],))
+        return
+    for _it in c.execute("SELECT oi.product_id, oi.qty, oi.duration_days, p.duration_days AS pdur FROM order_items oi LEFT JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?", (oid,)).fetchall():
+        _dur = int(_it["duration_days"] or 0) or int(_it["pdur"] or 0)
+        if _dur <= 0: continue
+        _added = _dur * int(_it["qty"]) * 86400
+        for _sub in c.execute("SELECT * FROM subscriptions WHERE order_id=? AND product_id=? AND status='active'", (oid, _it["product_id"])).fetchall():
+            _new_exp = int(_sub["expires_at"]) - _added
+            if _new_exp <= _now:
+                c.execute("UPDATE subscriptions SET status='expired', expires_at=? WHERE id=?", (_new_exp, _sub["id"]))
+            else:
+                _prev = c.execute("SELECT oi.name, oi.plan_label, oi.plan_days, oi.order_id FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=? AND oi.order_id<>? AND o.status IN ('Completato','Confermato') AND o.customer_id=? ORDER BY oi.order_id DESC LIMIT 1", (_it["product_id"], oid, _sub["customer_id"])).fetchone()
+                if _prev:
+                    c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (_new_exp, _prev["order_id"], _prev["name"], int(_prev["plan_days"] or 0), _prev["plan_label"] or "", _sub["id"]))
+                else:
+                    c.execute("UPDATE subscriptions SET expires_at=?, order_id=NULL, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (_new_exp, _sub["id"]))
+
+def _recomplete_compensations(c, oid, r, actor):
+    """Ri-completamento di un ordine annullato/rifiutato/rimborsato:
+    ri-valida coupon, ri-prenota lo stock e riaddebita il saldo
+    rimborsato. Solleva HTTPException(409) senza effetti parziali se
+    una compensazione non e possibile (lo stato resta terminale)."""
+    _used = int(r["balance_used_cents"] or 0)
+    if r["coupon_code"]:
+        _cp = c.execute("SELECT * FROM coupons WHERE code=? AND active=1", (r["coupon_code"],)).fetchone()
+        if not _cp:
+            raise HTTPException(409, "Coupon dell'ordine non più attivo: crea un nuovo ordine per applicare le condizioni attuali.")
+        if _cp["expires_at"] and int(_cp["expires_at"]) < int(time.time()):
+            raise HTTPException(409, "Coupon dell'ordine scaduto: crea un nuovo ordine per applicare le condizioni attuali.")
+        _mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND u.order_id<>? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (_cp["id"], r["customer_id"], oid)).fetchone()["n"]
+        if _mine >= int(_cp["max_per_customer"]):
+            raise HTTPException(409, "Coupon già usato su un altro ordine: crea un nuovo ordine senza coupon o con le condizioni attuali.")
+        if int(_cp["first_order"] or 0):
+            _prev = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND id<>? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') AND created_at<?", (r["customer_id"], oid, int(r["created_at"] or 0))).fetchone()["n"]
+            if _prev:
+                raise HTTPException(409, "Coupon valido solo sul primo ordine e questo non lo è più: crea un nuovo ordine.")
+    _reserved = []
+    for _it in c.execute("SELECT product_id, qty FROM order_items WHERE order_id=?", (oid,)).fetchall():
+        _rc = c.execute("UPDATE products SET stock=CASE WHEN stock>0 THEN stock-? ELSE stock END WHERE id=? AND (stock=-1 OR stock>=?) RETURNING stock", (int(_it["qty"]), _it["product_id"], int(_it["qty"]))).fetchone()
+        if _rc is None:
+            for _rp, _rq in _reserved:
+                c.execute("UPDATE products SET stock=CASE WHEN stock>=0 THEN stock+? ELSE stock END WHERE id=?", (_rq, _rp))
+            raise HTTPException(409, "Stock esaurito: impossibile ri-completare l'ordine. Aggiorna la disponibilità o crea un nuovo ordine.")
+        _reserved.append((_it["product_id"], int(_it["qty"])))
+    if _used > 0:
+        _deb = c.execute("UPDATE customers SET balance_cents=balance_cents-? WHERE id=? AND balance_cents>=? RETURNING balance_cents", (_used, r["customer_id"], _used)).fetchone()
+        if _deb is None:
+            for _rp, _rq in _reserved:
+                c.execute("UPDATE products SET stock=CASE WHEN stock>=0 THEN stock+? ELSE stock END WHERE id=?", (_rq, _rp))
+            _cust = c.execute("SELECT balance_cents FROM customers WHERE id=?", (r["customer_id"],)).fetchone()
+            _bal = int(_cust["balance_cents"]) if _cust else 0
+            raise HTTPException(409, f"Saldo insufficiente per ri-completare: il cliente ha {eur_fmt(_bal)}, servono {eur_fmt(_used)}. Accredita saldo o crea un nuovo ordine.")
+        c.execute("INSERT INTO balance_movements(customer_id,delta_cents,balance_after,type,reason,order_id,actor,created_at) VALUES(?,?,?,?,?,?,?,?)", (r["customer_id"], -_used, int(_deb["balance_cents"]), "riaddebito", f"Ri-completamento ordine #{oid}: saldo riaddebitato", oid, str(actor), int(time.time())))
+        log_admin(c, actor, "balance_redebit", f"ordine #{oid} {_used}")
+
 def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
+    _err = _order_transition_error(old_status, status)
+    if _err:
+        c.close(); raise HTTPException(409, _err)
+    _recomplete = (status == "Completato" and old_status in _DEAD_STATUSES)
     _upd = c.execute("UPDATE orders SET status=? WHERE id=? AND status=? RETURNING id", (status, oid, old_status)).fetchone()
     if _upd is None:
         # Un altro tocco (Admin + bot insieme) ha gia cambiato lo stato:
@@ -2397,6 +2542,12 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
         # lo stato attuale senza ripeterli.
         r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
         out = order_with_items(c, r); c.close(); return out
+    if _recomplete:
+        try:
+            _recomplete_compensations(c, oid, r, actor)
+        except HTTPException:
+            c.execute("UPDATE orders SET status=? WHERE id=? AND status=?", (old_status, oid, status))
+            c.commit(); c.close(); raise
     if seller_admin_id is not None:
         if not admin or admin["role"] != "owner": c.close(); raise HTTPException(403, "Solo il proprietario assegna gli ordini")
         c.execute("UPDATE orders SET seller_admin_id=? WHERE id=?", (seller_admin_id or None, oid))
@@ -2418,31 +2569,22 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
                 log_admin(c, actor, "credits_add", f"ordine #{oid} +{_cr} crediti cliente {_tcid}")
             if ("gift_customer_id" in r2.keys() and r2["gift_customer_id"]) and (not _was_active or _cr_applied):
                 notify_gift_recipient(c, r2)
-        if status in ("Annullato", "Rifiutato", "Rimborsato") and old_status not in ("Annullato", "Rifiutato", "Rimborsato"):
+        if status in _DEAD_STATUSES and old_status not in _DEAD_STATUSES:
             _cr = c.execute("SELECT COALESCE(SUM(qty+COALESCE(bonus_qty,0)),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
             _tcid = r["gift_customer_id"] if ("gift_customer_id" in r.keys() and r["gift_customer_id"]) else r["customer_id"]
             if _cr and _tcid and int(r["credits_applied"] or 0):
                 c.execute("UPDATE customers SET credits=MAX(0,COALESCE(credits,0)-?) WHERE id=?", (int(_cr), _tcid))
                 c.execute("UPDATE orders SET credits_applied=0 WHERE id=?", (oid,))
                 log_admin(c, actor, "credits_remove", f"ordine #{oid} -{_cr} crediti cliente {_tcid}")
-            # Undo the days this order added: fresh services expire, renewals go back to their previous expiry.
-            _now = int(time.time())
-            for _it in c.execute("SELECT oi.product_id, oi.qty, oi.duration_days, p.duration_days AS pdur FROM order_items oi LEFT JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?", (oid,)).fetchall():
-                _dur = int(_it["duration_days"] or 0) or int(_it["pdur"] or 0)
-                if _dur <= 0: continue
-                _added = _dur * int(_it["qty"]) * 86400
-                for _sub in c.execute("SELECT * FROM subscriptions WHERE order_id=? AND product_id=? AND status='active'", (oid, _it["product_id"])).fetchall():
-                    _new_exp = int(_sub["expires_at"]) - _added
-                    if _new_exp <= _now:
-                        c.execute("UPDATE subscriptions SET status='expired', expires_at=? WHERE id=?", (_new_exp, _sub["id"]))
-                    else:
-                        c.execute("UPDATE subscriptions SET expires_at=?, order_id=NULL, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (_new_exp, _sub["id"]))
+            _undo_order_sub_effects(c, oid, r)
             for _it in c.execute("SELECT product_id, qty FROM order_items WHERE order_id=?", (oid,)).fetchall():
                 c.execute("UPDATE products SET stock=CASE WHEN stock>=0 THEN stock+? ELSE stock END WHERE id=?", (int(_it["qty"]), _it["product_id"]))
-        if status in ("Annullato", "Rifiutato", "Rimborsato") and int(r["balance_used_cents"] or 0) > 0:
-            already = c.execute("SELECT id FROM balance_movements WHERE order_id=? AND type='rimborso'", (oid,)).fetchone()
-            if not already:
-                add_balance(c, r["customer_id"], int(r["balance_used_cents"]), "rimborso", f"Rimborso ordine #{oid}", oid, actor)
+        if status in _DEAD_STATUSES and int(r["balance_used_cents"] or 0) > 0:
+            # Rimborso netto: dopo un ri-completamento (riaddebito) un
+            # secondo annullo deve rimborsare di nuovo, una sola volta.
+            _net = c.execute("SELECT COALESCE(SUM(delta_cents),0) s FROM balance_movements WHERE order_id=? AND type IN ('rimborso','riaddebito')", (oid,)).fetchone()["s"]
+            if int(_net) < int(r["balance_used_cents"]):
+                add_balance(c, r["customer_id"], int(r["balance_used_cents"]) - int(_net), "rimborso", f"Rimborso ordine #{oid}", oid, actor)
                 log_admin(c, actor, "balance_refund", f"ordine #{oid} {r['balance_used_cents']}")
     c.commit(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close()
     _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
@@ -2609,7 +2751,9 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
         iname = f"{p['name']} ({body.qty} crediti" + (f" · {_lvl}" if _lvl else "") + ")" + (f" +{bqty} gratis 🎁" if bqty else ""); plabel = "crediti"
         total = price
     elif plans:
-        idx = body.plan if 0 <= body.plan < len(plans) else 0
+        if not (0 <= body.plan < len(plans)):
+            c.close(); raise HTTPException(400, f"Piano non valido per {p['name']}: ricarica e riprova")
+        idx = body.plan
         pl = plans[idx]; price = promo_price(st, int(pl["price_cents"])); dur = int(pl["days"]); bqty = 0; _mpd = dur
         _bd = promo_bonus_days(st, dur)
         if _bd: dur += _bd
@@ -3020,8 +3164,11 @@ def coupons_public():
     c.close(); return {"coupons": [dict(r) for r in rows]}
 
 @app.post("/api/coupons/validate")
-def coupon_validate(body: dict, x_telegram_init_data: Optional[str] = Header(None)):
+def coupon_validate(body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     cust, tg = tg_customer(x_telegram_init_data)
+    if not tg:
+        _adm, _ = current_admin(authorization, x_telegram_init_data)
+        if not _adm: raise HTTPException(401, "Apri il negozio da Telegram per ordinare")
     c = db()
     try:
         cp, amt = validate_coupon(c, body.get("code", ""), cust["id"] if cust else None, int(body.get("subtotal_cents", 0)))
