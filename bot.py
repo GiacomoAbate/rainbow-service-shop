@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Polling bot for Rainbow Service Shop. Secrets only from env."""
-import html, os, sqlite3, time
+import html, os, sqlite3, threading, time
 import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214bd") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214be") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -13,15 +13,19 @@ _http = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connec
 
 def api_call(method, payload):
     # Rispetta i limiti Telegram: su 429 aspetta il tempo indicato e riprova.
+    # Timeout breve e un secondo tentativo sugli errori di rete: un tocco
+    # deve muoversi subito, mai restare appeso a una richiesta persa.
     for _att in range(3):
         try:
-            r = _http.post(f"{API}/{method}", json=payload)
+            r = _http.post(f"{API}/{method}", json=payload, timeout=8)
             d = r.json()
             if isinstance(d, dict) and d.get("error_code") == 429:
                 _wait = ((d.get("parameters") or {}).get("retry_after") or 3)
                 time.sleep(min(int(_wait) + 1, 30)); continue
             return d
         except Exception:
+            if _att < 2:
+                time.sleep(0.4); continue
             return None
     return None
 
@@ -36,11 +40,25 @@ def send_document(chat_id, filename, content, caption=""):
 PENDING_BROADCAST = {}
 PENDING_SUPPORT = {}
 
+_rec_tables_ready = {"v": False}
+_rec_seen = {}
+
 def record_user(user, start_payload=""):
+    # Throttle: the same user tapping around does not need a database write
+    # on every tap; identity changes are still recorded (checked when the
+    # throttle window passes or the visible identity differs).
+    _tid0 = str(user.get("id"))
+    _sig = (_tid0, user.get("username") or "", (user.get("first_name") or "") + " " + (user.get("last_name") or ""), start_payload or "")
+    _prev = _rec_seen.get(_tid0)
+    if _prev and _prev[0] == _sig and time.time() - _prev[1] < 300 and not start_payload:
+        return
+    _rec_seen[_tid0] = (_sig, time.time())
     try:
         c = db()
-        c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
-        c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
+        if not _rec_tables_ready["v"]:
+            c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
+            c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
+            _rec_tables_ready["v"] = True
         tid = str(user.get("id"))
         existing = c.execute("SELECT referral_code, username, first_name FROM bot_users WHERE telegram_id=?", (tid,)).fetchone()
         if existing:
@@ -247,6 +265,13 @@ def stats_alert_text():
         return f"📊 STATISTICHE\n\n🙋 Utenti: {ut}\n🛍️ Clienti: {cu}\n📦 Ordini totali: {o['n']}\n🆕 Nuovi da gestire: {nu}\n💶 Incassi confermati: {eur(o['s'])}\n🛍️ Prodotti attivi: {p}"
     except Exception:
         return "Statistiche non disponibili."
+
+def _ocode(oid):
+    try:
+        c = db(); r = c.execute("SELECT public_code FROM orders WHERE id=?", (oid,)).fetchone(); c.close()
+        return (r[0] if r and r[0] else str(oid))
+    except Exception:
+        return str(oid)
 
 def do_broadcast(chat_id, pending, mid=None, has_photo=False):
     targets = segment_recipients(pending.get("segment", "all"))
@@ -524,7 +549,7 @@ def handle_callback(cq):
     else:
         api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
     if not chat: return
-    record_user(user)
+    threading.Thread(target=record_user, args=(user,), daemon=True).start()
     if data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
         _oid = data.split("_", 1)[1]
         _act = data.split("_")[0]
@@ -541,11 +566,11 @@ def handle_callback(cq):
             if _act == "ordcanc" and _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
                 api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Ordine già " + _cur_st.lower(), "show_alert": True}); return
             if _act == "orddone" and _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
-                _q = "🎉 Ri-completare l'ordine #" + _oid + " (ora " + _cur_st.lower() + ")? Il saldo usato verrà riaddebitato, lo stock ri-prenotato e il servizio riattivato."
+                _q = "🎉 Ri-completare l'ordine #" + _ocode(_oid) + " (ora " + _cur_st.lower() + ")? Il saldo usato verrà riaddebitato, lo stock ri-prenotato e il servizio riattivato."
             elif _act == "orddone":
-                _q = "🎉 Completare l'ordine #" + _oid + "? Il servizio verrà attivato o rinnovato per il cliente."
+                _q = "🎉 Completare l'ordine #" + _ocode(_oid) + "? Il servizio verrà attivato o rinnovato per il cliente."
             else:
-                _q = "❌ Annullare l'ordine #" + _oid + "? Se il cliente ha usato il saldo, gli verrà rimborsato."
+                _q = "❌ Annullare l'ordine #" + _ocode(_oid) + "? Se il cliente ha usato il saldo, gli verrà rimborsato."
             _kbq = {"inline_keyboard": [[{"text": "✅ Sì, continua", "callback_data": _act + "ok_" + _oid}, {"text": "⬅️ No, lascia così", "callback_data": "ordkeep_" + _oid}]]}
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
             edit_msg(chat, mid, (msg0.get("text") or "") + "\n\n" + _q, _kbq, has_photo)
@@ -569,7 +594,7 @@ def handle_callback(cq):
         try:
             import app as _app
             _app.apply_order_status(int(_oid), _st, "bot:" + str(user.get("id")))
-            api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": f"Ordine #{_oid} → {_st} ✅"})
+            api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": f"Ordine #{_ocode(_oid)} → {_st} ✅"})
             _orig = (msg0.get("text") or "")
             _kb2 = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
             edit_msg(chat, mid, _orig + f"\n\n➡️ <b>Stato aggiornato: {_st}</b>", _kb2, has_photo)
@@ -798,7 +823,7 @@ def run_bot():
                 if not chat: return
                 if not flood_ok(user.get("id")): return
                 payload = text[7:].strip() if text.startswith("/start ") else ""
-                record_user(user, payload)
+                threading.Thread(target=record_user, args=(user, payload), daemon=True).start()
                 if payload.startswith("prod_") and PUBLIC_URL:
                     _pid = payload[5:].strip()
                     if _pid.isdigit():
@@ -849,8 +874,8 @@ def run_bot():
                                 _orow = _c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
                                 _ochat = (_orow["chat_id"] or _orow["telegram_id"]) if _orow else None
                                 if _ochat:
-                                    api_call("sendPhoto", {"chat_id": _ochat, "photo": _fid, "caption": f"📎 <b>Prova di pagamento</b> — ordine #{_o['id']} da verificare in Admin → Ordini.", "parse_mode": "HTML"})
-                                send(chat, (f"✅ Payment proof received for order #{_o['id']}. We will check it soon!" if _en else f"✅ Prova di pagamento ricevuta per l'ordine #{_o['id']}. La verifichiamo presto!"))
+                                    api_call("sendPhoto", {"chat_id": _ochat, "photo": _fid, "caption": f"📎 <b>Prova di pagamento</b> — ordine #{_ocode(_o['id'])} da verificare in Admin → Ordini.", "parse_mode": "HTML"})
+                                send(chat, (f"✅ Payment proof received for order #{_ocode(_o['id'])}. We will check it soon!" if _en else f"✅ Prova di pagamento ricevuta per l'ordine #{_ocode(_o['id'])}. La verifichiamo presto!"))
                             else:
                                 send(chat, ("⚠️ Could not save the photo, please try from the shop profile." if _en else "⚠️ Non sono riuscito a salvare la foto, riprova dal profilo del negozio."))
                         else:
