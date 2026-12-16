@@ -1620,7 +1620,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214at", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214au", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -1829,10 +1829,12 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
     price = min(pl["price_cents"] for pl in plans) if plans else ((credit_total(tiers, body.credit_mode, tiers[0]["min"]) or tiers[0]["unit_cents"] * tiers[0]["min"]) if tiers else body.price_cents)
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
+    _cat = _normalize_category(c, body.category)
     cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en))
+                    (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en))
     log_admin(c, admin["username"], "product_create", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
+    _cache_bust("categories_list")
     return dict(r) | {"visible": bool(r["visible"])}
 
 @app.post("/api/products/{pid}/view")
@@ -1866,8 +1868,9 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
     _old = c.execute("SELECT stock FROM products WHERE id=?", (pid,)).fetchone()
+    _cat = _normalize_category(c, body.category)
     c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=? WHERE id=?",
-              (body.name, price, body.compare_at_cents, body.description, body.category, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, pid))
+              (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, pid))
     log_admin(c, admin["username"], "product_update", body.name)
     if _old and int(_old["stock"] or 0) == 0 and stock != 0:
         try:
@@ -1877,6 +1880,7 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
             c.execute("UPDATE restock_alerts SET notified=1 WHERE product_id=? AND notified=0", (pid,))
         except Exception: pass
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone(); c.close()
+    _cache_bust("categories_list")
     if not r: raise HTTPException(404, "Prodotto non trovato")
     return dict(r) | {"visible": bool(r["visible"])}
 
@@ -1896,7 +1900,7 @@ def import_products(body: ImportIn, authorization: Optional[str] = Header(None),
         if not line: continue
         parts = [x.strip() for x in line.split("|")]
         if len(parts) < 3: errors.append(f"Riga {ln}: servono almeno Nome | Categoria | Prezzo"); continue
-        name, cat = parts[0], parts[1] or "Generale"
+        name, cat = parts[0], _normalize_category(c, parts[1])
         try: price = int(round(float(parts[2].replace(",", ".")) * 100))
         except Exception: errors.append(f"Riga {ln}: prezzo non valido"); continue
         if not name or price <= 0: errors.append(f"Riga {ln}: nome o prezzo mancante"); continue
@@ -1910,6 +1914,7 @@ def import_products(body: ImportIn, authorization: Optional[str] = Header(None),
         created += 1
     if created: log_admin(c, admin["username"], "products_import", str(created))
     c.commit(); c.close()
+    _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
     return {"created": created, "errors": errors}
 
 @app.post("/api/products/{pid}/photo")
@@ -3172,6 +3177,48 @@ def delete_subscription(sid: int, authorization: Optional[str] = Header(None), x
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "services")
     c = db(); c.execute("DELETE FROM subscriptions WHERE id=?", (sid,)); c.commit(); c.close(); return {"ok": True}
 
+
+# --- Category name hygiene (au): one canonical spelling per category, so
+# "live", "Live" and the emoji spelling can never split into two tiles.
+import re as _re_cat
+def _cat_key(name):
+    n = _re_cat.sub(r"^[\s\W_]+", "", str(name or ""), flags=_re_cat.UNICODE)
+    n = _re_cat.sub(r"\s+", " ", n).strip().casefold()
+    return n
+def _all_category_names(c):
+    names = [r["name"] for r in c.execute("SELECT name FROM categories ORDER BY sort, name").fetchall()]
+    known = set(names)
+    for r in c.execute("SELECT DISTINCT category FROM products WHERE category IS NOT NULL AND category<>''").fetchall():
+        if r["category"] not in known:
+            names.append(r["category"]); known.add(r["category"])
+    return names
+def _normalize_category(c, raw, create_row=True):
+    """Return the canonical category name for a product being saved.
+    Matches an existing category ignoring case and a leading emoji; a truly
+    new name becomes a real categories row so Admin can rename/delete it
+    directly. An empty value falls back to the first real category, never
+    to a phantom bucket when real categories exist."""
+    cleaned = _re_cat.sub(r"\s+", " ", str(raw or "")).strip()
+    names = _all_category_names(c)
+    if cleaned:
+        key = _cat_key(cleaned)
+        for n in names:
+            if _cat_key(n) == key:
+                if create_row:
+                    try:
+                        c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,0,0)", (n,))
+                    except Exception:
+                        pass
+                return n
+        if create_row:
+            try:
+                c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,0,0)", (cleaned,))
+            except Exception:
+                pass
+        return cleaned
+    real = [n for n in names if n != "Generale"]
+    return real[0] if real else "Generale"
+
 @app.get("/api/categories")
 def categories_list():
     return _cached_swr("categories_list", 30, _categories_load)
@@ -3193,11 +3240,16 @@ def category_create(body: CategoryIn, authorization: Optional[str] = Header(None
     _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     c = db()
+    _nm = _re_cat.sub(r"\s+", " ", (body.name or "")).strip()
+    if not _nm:
+        c.close(); raise HTTPException(400, "Nome categoria vuoto")
+    if any(_cat_key(n) == _cat_key(_nm) for n in _all_category_names(c)):
+        c.close(); raise HTTPException(409, "Categoria già esistente")
     try:
-        cur = c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,?,?)", (body.name.strip(), body.sort, int(body.hidden)))
+        cur = c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,?,?)", (_nm, body.sort, int(body.hidden)))
     except sqlite3.IntegrityError:
         c.close(); raise HTTPException(409, "Categoria già esistente")
-    log_admin(c, admin["username"], "category_create", body.name)
+    log_admin(c, admin["username"], "category_create", _nm)
     c.commit(); r = c.execute("SELECT * FROM categories WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     return dict(r)
 
@@ -3206,13 +3258,23 @@ def category_patch(cid: int, body: CategoryIn, authorization: Optional[str] = He
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     c = db()
     _old = c.execute("SELECT name FROM categories WHERE id=?", (cid,)).fetchone()
-    c.execute("UPDATE categories SET name=?,sort=?,hidden=? WHERE id=?", (body.name.strip(), body.sort, int(body.hidden), cid))
-    if _old and _old["name"] != body.name.strip():
-        c.execute("UPDATE products SET category=? WHERE category=?", (body.name.strip(), _old["name"]))
-    log_admin(c, admin["username"], "category_update", body.name)
+    if not _old:
+        c.close(); raise HTTPException(404, "Categoria non trovata")
+    _nm = _re_cat.sub(r"\s+", " ", (body.name or "")).strip()
+    if not _nm:
+        c.close(); raise HTTPException(400, "Nome categoria vuoto")
+    _dup = c.execute("SELECT id FROM categories WHERE id<>? AND name=?", (cid, _nm)).fetchone()
+    if _dup:
+        c.close(); raise HTTPException(409, "Categoria già esistente: scegli un altro nome")
+    try:
+        c.execute("UPDATE categories SET name=?,sort=?,hidden=? WHERE id=?", (_nm, body.sort, int(body.hidden), cid))
+    except sqlite3.IntegrityError:
+        c.close(); raise HTTPException(409, "Categoria già esistente: scegli un altro nome")
+    if _old["name"] != _nm:
+        c.execute("UPDATE products SET category=? WHERE category=?", (_nm, _old["name"]))
+    log_admin(c, admin["username"], "category_update", _nm)
     c.commit(); r = c.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone(); c.close()
     _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
-    if not r: raise HTTPException(404, "Categoria non trovata")
     return dict(r)
 
 @app.delete("/api/categories/{cid}")
@@ -3221,11 +3283,21 @@ def category_delete(cid: int, authorization: Optional[str] = Header(None), x_tel
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
     c = db()
     _row = c.execute("SELECT name FROM categories WHERE id=?", (cid,)).fetchone()
-    if _row:
-        c.execute("UPDATE products SET category='Generale' WHERE category=?", (_row["name"],))
+    if not _row:
+        c.close(); raise HTTPException(404, "Categoria non trovata")
+    _name = _row["name"]
+    _nprod = c.execute("SELECT COUNT(*) n FROM products WHERE category=?", (_name,)).fetchone()["n"]
+    _dest = None
+    if _nprod:
+        _others = [n for n in _all_category_names(c) if n != _name and n != "Generale"]
+        if not _others:
+            c.close(); raise HTTPException(409, "È l'unica categoria con prodotti: crea prima un'altra categoria, poi elimina questa")
+        _dest = _others[0]
+        c.execute("UPDATE products SET category=? WHERE category=?", (_dest, _name))
     c.execute("DELETE FROM categories WHERE id=?", (cid,))
-    log_admin(c, admin["username"], "category_delete", str(cid))
-    c.commit(); c.close(); _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner"); return {"ok": True}
+    log_admin(c, admin["username"], "category_delete", _name + ((" -> " + _dest) if _dest else ""))
+    c.commit(); c.close(); _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
+    return {"ok": True, "moved_to": _dest, "moved": int(_nprod)}
 
 @app.post("/api/bonus/distribute")
 def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
