@@ -438,6 +438,13 @@ def init_db():
             if _fv and _old in (_fv[0] or ""):
                 c.execute("UPDATE settings SET value=? WHERE key=?", ((_fv[0]).replace(_old, _new), _k))
         c.execute("INSERT INTO settings(key,value) VALUES('vip_platinum_v1','1')")
+    _pm2 = c.execute("SELECT value FROM settings WHERE key='vip_platinum_v2'").fetchone()
+    if not _pm2:
+        for _k, _old, _new in (("faq_text", "Gold da 150€ (10%)", "Gold da 150€ (10%), Platinum da 500€ (15%)"), ("faq_text_en", "Gold from €150 (10%)", "Gold from €150 (10%), Platinum from €500 (15%)")):
+            _fv = c.execute("SELECT value FROM settings WHERE key=?", (_k,)).fetchone()
+            if _fv and _old in (_fv[0] or "") and "Platinum" not in (_fv[0] or ""):
+                c.execute("UPDATE settings SET value=? WHERE key=?", ((_fv[0]).replace(_old, _new), _k))
+        c.execute("INSERT INTO settings(key,value) VALUES('vip_platinum_v2','1')")
     vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
     if not vmig:
         c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
@@ -1781,7 +1788,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bl", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bm", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
