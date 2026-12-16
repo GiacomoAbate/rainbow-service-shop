@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214bi") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214bl") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -208,8 +208,8 @@ def segment_recipients(segment):
             keep = []
             for r in rows_all:
                 lvl, _ = vip_of(r)
-                if segment == "silver" and lvl in ("Silver", "Gold", "Reseller"): keep.append(r["telegram_id"])
-                if segment == "gold" and lvl in ("Gold", "Reseller"): keep.append(r["telegram_id"])
+                if segment == "silver" and lvl in ("Silver", "Gold", "Platinum"): keep.append(r["telegram_id"])
+                if segment == "gold" and lvl in ("Gold", "Platinum"): keep.append(r["telegram_id"])
             c.close(); return keep
         else:
             rows = []
@@ -591,9 +591,12 @@ def handle_callback(cq):
             edit_msg(chat, mid, (msg0.get("text") or "").split("\n\n🎉 Completare")[0].split("\n\n❌ Annullare")[0], _kb0, has_photo)
             return
         _st = {"ordok": "Confermato", "orddoneok": "Completato", "ordcancok": "Annullato"}[_act]
+        # Instant feedback: the message changes the moment the button is
+        # tapped; the database work follows right behind it.
+        edit_msg(chat, mid, (msg0.get("text") or "") + "\n\n⏳ <b>Aggiorno l'ordine…</b>", None, has_photo)
         try:
             import app as _app
-            _app.apply_order_status(int(_oid), _st, "bot:" + str(user.get("id")))
+            _app._db_retry(lambda: _app.apply_order_status(int(_oid), _st, "bot:" + str(user.get("id"))))
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": f"Ordine #{_ocode(_oid)} → {_st} ✅"})
             _orig = (msg0.get("text") or "")
             _kb2 = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None

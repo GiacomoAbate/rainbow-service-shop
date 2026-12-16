@@ -166,7 +166,7 @@ nav.tabs button.on .ic{background:rgba(23,18,5,.16);border-color:rgba(23,18,5,.2
 .st-mid{color:#9ecbff;border-color:rgba(120,170,255,.5);background:rgba(120,170,255,.1)}
 .avc{width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,#3a2c10,#1b1b26);border:2px solid rgba(233,180,76,.5);display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--gold);flex:none;font-size:17px}
 .vipb{display:inline-block;border-radius:99px;padding:1px 9px;font-size:11px;font-weight:800}
-.vip-Bronze{background:#2a2118;color:#d8a97a}.vip-Silver{background:#26262e;color:#d7d7e2}.vip-Gold{background:rgba(233,180,76,.18);color:#f0c35c}.vip-Reseller{background:rgba(160,120,255,.18);color:#c4a8ff}
+.vip-Bronze{background:#2a2118;color:#d8a97a}.vip-Silver{background:#26262e;color:#d7d7e2}.vip-Gold{background:rgba(233,180,76,.18);color:#f0c35c}.vip-Platinum{background:rgba(140,200,255,.2);color:#a8d8ff}
 .ticket{border:1.5px dashed rgba(233,180,76,.55)!important;background:linear-gradient(160deg,#1d190f,#14141c)!important}
 .citem{display:flex;flex-direction:row;gap:10px;align-items:center;text-align:left}.citem>div{text-align:left}.citem .stepper{flex:none}
 .citem img,.citem .phm{width:52px;height:52px;border-radius:12px;object-fit:cover;flex:none}
@@ -301,7 +301,7 @@ body.light .pbar{background:#e9e0c8}
 body.light .vip-Bronze{background:#f3e2cf;color:#8a5a2b}
 body.light .vip-Silver{background:#eceaf2;color:#55556e}
 body.light .vip-Gold{background:rgba(168,122,28,.16);color:#8a6414}
-body.light .vip-Reseller{background:rgba(120,80,200,.14);color:#6a45b8}
+body.light .vip-Platinum{background:rgba(70,140,220,.16);color:#2b6cb0}
 body.light .stchip.ok{background:rgba(23,122,63,.12)}
 body.light .stchip.wait{background:rgba(154,106,16,.12)}
 body.light .stchip.bad{background:rgba(179,38,30,.10)}
@@ -397,6 +397,6 @@ input[type=date]{max-width:100%}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214bi';sc.src='/static/shop.js?v=20261214bi';sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?'⏳ Connessione lenta, riprovo… ('+tries+')':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.';setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214bl';sc.src='/static/shop.js?v=20261214bl';sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?'⏳ Connessione lenta, riprovo… ('+tries+')':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.';setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3>⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 </body></html>

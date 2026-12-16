@@ -58,7 +58,7 @@ async def _static_cache_headers(request, call_next):
         resp.headers["Cache-Control"] = "public, max-age=86400, stale-while-revalidate=604800"
     return resp
 _resp_cache = {}
-def _db_retry(fn, tries=4):
+def _db_retry(fn, tries=7):
     """Ride out short database stall episodes inside one request: a tap
     should succeed on the first try from the customer's point of view."""
     last = None
@@ -68,7 +68,7 @@ def _db_retry(fn, tries=4):
         except TimeoutError as e:
             last = e
             if i < tries - 1:
-                time.sleep(1.2)
+                time.sleep(1.2 + i * 0.6)
     raise last
 
 def _cached(key, ttl, fn):
@@ -427,6 +427,17 @@ def init_db():
         c.execute("UPDATE admins SET permissions='[\"orders\",\"services\",\"customers\"]' WHERE role='subadmin' AND (permissions IS NULL OR permissions='')")
         c.execute("INSERT INTO settings(key,value) VALUES('helpers_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
         c.commit()
+    _pmig = c.execute("SELECT value FROM settings WHERE key='vip_platinum_v1'").fetchone()
+    if not _pmig:
+        _rp = c.execute("SELECT value FROM settings WHERE key='vip_reseller_pct'").fetchone()
+        c.execute("INSERT INTO settings(key,value) VALUES('vip_platinum_cents','50000') ON CONFLICT(key) DO UPDATE SET value='50000'")
+        c.execute("INSERT INTO settings(key,value) VALUES('vip_platinum_pct',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ((_rp[0] if _rp else "15"),))
+        c.execute("UPDATE customers SET vip_override='Platinum' WHERE vip_override='Reseller'")
+        for _k, _old, _new in (("faq_text", "Silver da 50€ di spesa (5% di sconto), Gold da 150€ (10%), Platinum da 500€ (15%). Lo sconto si applica da solo.", "Silver da 50€ di spesa (5% di sconto), Gold da 150€ (10%), Platinum da 500€ (15%). Lo sconto si applica da solo."), ("faq_text_en", "Silver from €50 spent (5% off), Gold from €150 (10%), Platinum from €500 (15%). Discounts apply automatically.", "Silver from €50 spent (5% off), Gold from €150 (10%), Platinum from €500 (15%). Discounts apply automatically.")):
+            _fv = c.execute("SELECT value FROM settings WHERE key=?", (_k,)).fetchone()
+            if _fv and _old in (_fv[0] or ""):
+                c.execute("UPDATE settings SET value=? WHERE key=?", ((_fv[0]).replace(_old, _new), _k))
+        c.execute("INSERT INTO settings(key,value) VALUES('vip_platinum_v1','1')")
     vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
     if not vmig:
         c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
@@ -442,14 +453,14 @@ def init_db():
                 "maintenance": "0", "credits_discounts": "1", "maintenance_msg": "Negozio in manutenzione, torniamo presto!",
                 "referral_enabled": "1", "referral_amount_cents": "100",
                 "bonus_daily_enabled": "0", "bonus_daily_cents": "10",
-                "vip_silver_cents": "5000", "vip_gold_cents": "15000", "vip_silver_pct": "5", "vip_gold_pct": "10", "vip_reseller_pct": "15",
+                "vip_silver_cents": "5000", "vip_gold_cents": "15000", "vip_platinum_cents": "50000", "vip_silver_pct": "5", "vip_gold_pct": "10", "vip_platinum_pct": "15", "vip_reseller_pct": "15",
                 "notify_expiry": "1",
                 "promo_enabled": "0", "promo_name": "🎄 Promo Natale", "promo_until": "1798325999", "promo_pct": "15",
                 "promo_d90": "15", "promo_d180": "30", "promo_d365": "60", "promo_cr_every": "30", "promo_cr_bonus": "5",
-                "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Ti scriviamo noi in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming).\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
+                "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Ti scriviamo noi in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming).\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%), Platinum da 500€ (15%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
                 "support_url": "https://t.me/RainbowServiceShopBot",
-                "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. We message you in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order (on streaming services).\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
+                "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. We message you in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order (on streaming services).\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%), Platinum from €500 (15%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
                 "payment_text_en": "Payment methods:\n• PayPal: via donation link (ask in support)\n• Bank transfer: ask for the IBAN in support\n• Amazon gift card: send the redemption code or link in support\n• Crypto: we accept almost all major coins (BTC, ETH, USDT, LTC...): support will give you the right address for coin and network\n\nAfter paying, message support with your proof of payment: we activate your service right away. Your shop balance grows with bonuses and referrals and can be used to pay for orders, even partially.",
                 "support_text_en": "Message us here on Telegram: we reply as soon as possible.",
                 "payment_text": "Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte."}
@@ -906,13 +917,14 @@ def promo_price(st, cents):
 def vip_level(c, cust):
     st = get_settings(c)
     if cust["vip_override"]:
-        lvl = cust["vip_override"]
+        lvl = "Platinum" if cust["vip_override"] == "Reseller" else cust["vip_override"]
     else:
         spent = customer_spent(c, cust["id"])
-        if spent >= int(st.get("vip_gold_cents", 30000)): lvl = "Gold"
+        if spent >= int(st.get("vip_platinum_cents", 50000)): lvl = "Platinum"
+        elif spent >= int(st.get("vip_gold_cents", 30000)): lvl = "Gold"
         elif spent >= int(st.get("vip_silver_cents", 15000)): lvl = "Silver"
         else: lvl = "Bronze"
-    pct = {"Bronze": 0, "Silver": int(st.get("vip_silver_pct", 5)), "Gold": int(st.get("vip_gold_pct", 10)), "Reseller": int(st.get("vip_reseller_pct", 15))}.get(lvl, 0)
+    pct = {"Bronze": 0, "Silver": int(st.get("vip_silver_pct", 5)), "Gold": int(st.get("vip_gold_pct", 10)), "Platinum": int(st.get("vip_platinum_pct", st.get("vip_reseller_pct", 15)))}.get(lvl, 0)
     return lvl, pct
 
 def add_balance(c, customer_id, delta, mtype, reason="", order_id=None, actor=""):
@@ -1547,7 +1559,7 @@ class SettingsIn(BaseModel):
     referral_enabled: Optional[str] = None; referral_amount_cents: Optional[str] = None
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
-    vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None
+    vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None; vip_platinum_cents: Optional[str] = None; vip_platinum_pct: Optional[str] = None
     notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None
 
 # ---------- Routes ----------
@@ -1769,7 +1781,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bi", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bl", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2584,6 +2596,7 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
+    _gift_notify = None
     _err = _order_transition_error(old_status, status)
     if _err:
         c.close(); raise HTTPException(409, _err)
@@ -2621,7 +2634,7 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
                 _cr_applied = True
                 log_admin(c, actor, "credits_add", f"ordine #{oid} +{_cr} crediti cliente {_tcid}")
             if ("gift_customer_id" in r2.keys() and r2["gift_customer_id"]) and (not _was_active or _cr_applied):
-                notify_gift_recipient(c, r2)
+                _gift_notify = dict(r2)
         if status in _DEAD_STATUSES and old_status not in _DEAD_STATUSES:
             _cr = c.execute("SELECT COALESCE(SUM(qty+COALESCE(bonus_qty,0)),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
             _tcid = r["gift_customer_id"] if ("gift_customer_id" in r.keys() and r["gift_customer_id"]) else r["customer_id"]
@@ -2641,7 +2654,17 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
                 log_admin(c, actor, "balance_refund", f"ordine #{oid} {r['balance_used_cents']}")
     c.commit(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close()
     _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
-    if status != old_status: notify_customer_status(r, status)
+    # Telegram notifications go out in the background: the tap must feel
+    # instant, the message follows a moment later.
+    def _notify_bg():
+        try:
+            if status != old_status: notify_customer_status(r, status)
+        except BaseException: pass
+        try:
+            if _gift_notify:
+                _c2 = db(); notify_gift_recipient(_c2, _gift_notify); _c2.close()
+        except BaseException: pass
+    threading.Thread(target=_notify_bg, daemon=True).start()
     return out
 
 class ManualOrderIn(BaseModel):
@@ -2655,7 +2678,7 @@ class ManualOrderIn(BaseModel):
     note: str = ""
     total_override_cents: Optional[int] = None
 
-SEGMENT_LABELS = {"all": "Tutti gli utenti", "customers": "Clienti (hanno comprato)", "silver": "Silver e superiori", "gold": "Gold e Reseller", "expiring": "Scadenza entro 7 giorni", "expired": "Scaduti", "inactive": "Inattivi da 30 giorni"}
+SEGMENT_LABELS = {"all": "Tutti gli utenti", "customers": "Clienti (hanno comprato)", "silver": "Silver e superiori", "gold": "Gold e Platinum", "expiring": "Scadenza entro 7 giorni", "expired": "Scaduti", "inactive": "Inattivi da 30 giorni"}
 
 _ann_last = {"v": None}
 
@@ -2738,8 +2761,8 @@ def _segments_load():
     counts["all"] = c.execute("SELECT COUNT(*) n FROM (SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'')").fetchone()["n"]
     counts["customers"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN %s WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' AND cu.blocked=0" % _paid).fetchone()["n"]
     _vip = c.execute("SELECT cu.vip_override, COALESCE(SUM(o.total_cents),0) spent FROM customers cu LEFT JOIN orders o ON o.customer_id=cu.id AND o.status IN %s WHERE cu.telegram_id IS NOT NULL AND cu.blocked=0 GROUP BY cu.id" % _paid).fetchall()
-    counts["silver"] = sum(1 for r in _vip if (r["vip_override"] in ("Silver", "Gold", "Reseller")) or (not r["vip_override"] and int(r["spent"]) >= silver_c))
-    counts["gold"] = sum(1 for r in _vip if (r["vip_override"] in ("Gold", "Reseller")) or (not r["vip_override"] and int(r["spent"]) >= gold_c))
+    counts["silver"] = sum(1 for r in _vip if (r["vip_override"] in ("Silver", "Gold", "Platinum", "Reseller")) or (not r["vip_override"] and int(r["spent"]) >= silver_c))
+    counts["gold"] = sum(1 for r in _vip if (r["vip_override"] in ("Gold", "Platinum", "Reseller")) or (not r["vip_override"] and int(r["spent"]) >= gold_c))
     counts["expiring"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at BETWEEN ? AND ?", (now, now + 7 * 86400)).fetchone()["n"]
     counts["expired"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='expired' OR s.expires_at<?", (now,)).fetchone()["n"]
     counts["inactive"] = c.execute("SELECT COUNT(*) n FROM (SELECT cu.id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN %s WHERE cu.telegram_id IS NOT NULL GROUP BY cu.id HAVING MAX(o.created_at)<?)" % _paid, (now - 30 * 86400,)).fetchone()["n"]
@@ -3195,14 +3218,16 @@ def _profile_load(cust):
     _ex.shutdown(wait=False)
     c = db(); st = get_settings(c)
     if cust["vip_override"]:
-        lvl = cust["vip_override"]
+        lvl = "Platinum" if cust["vip_override"] == "Reseller" else cust["vip_override"]
+    elif spent >= int(st.get("vip_platinum_cents", 50000)):
+        lvl = "Platinum"
     elif spent >= int(st.get("vip_gold_cents", 30000)):
         lvl = "Gold"
     elif spent >= int(st.get("vip_silver_cents", 15000)):
         lvl = "Silver"
     else:
         lvl = "Bronze"
-    pct = {"Bronze": 0, "Silver": int(st.get("vip_silver_pct", 5)), "Gold": int(st.get("vip_gold_pct", 10)), "Reseller": int(st.get("vip_reseller_pct", 15))}.get(lvl, 0)
+    pct = {"Bronze": 0, "Silver": int(st.get("vip_silver_pct", 5)), "Gold": int(st.get("vip_gold_pct", 10)), "Platinum": int(st.get("vip_platinum_pct", st.get("vip_reseller_pct", 15)))}.get(lvl, 0)
     ref_code = bu["referral_code"] if bu else None
     now = int(time.time())
     en = (cust["lang"] or "it") == "en"
@@ -3224,6 +3249,8 @@ def _profile_load(cust):
         _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent)} per diventare Silver e avere il {st.get('vip_silver_pct',5)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent)} away from Silver and its {st.get('vip_silver_pct',5)}% discount.")
     elif lvl == "Silver":
         _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent)} per diventare Gold e avere il {st.get('vip_gold_pct',10)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent)} away from Gold and its {st.get('vip_gold_pct',10)}% discount.")
+    elif lvl == "Gold":
+        _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_platinum_cents',50000)) - spent)} per diventare Platinum e avere il {st.get('vip_platinum_pct',15)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_platinum_cents',50000)) - spent)} away from Platinum and its {st.get('vip_platinum_pct',15)}% discount.")
     owned_active = {r["product_id"] for r in subs if r["status"] == "active" and int(r["expires_at"]) > now}
     bought_cats = [r["category"] for r in c.execute("SELECT DISTINCT p.category FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN products p ON p.id=oi.product_id WHERE o.customer_id=?", (cust["id"],)).fetchall()]
     recs = []
@@ -3241,7 +3268,7 @@ def _profile_load(cust):
             "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT product_id, name, qty, price_cents, duration_days, plan_days, plan_label FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
             "referral_code": ref_code, "referrals_total": ref_stats["total"], "referrals_valid": ref_stats["valid"],
             "bonus_daily_enabled": st.get("bonus_daily_enabled") == "1", "bonus_daily_cents": int(st.get("bonus_daily_cents", 10)),
-            "vip_silver_cents": int(st.get("vip_silver_cents", 15000)), "vip_gold_cents": int(st.get("vip_gold_cents", 30000))}
+            "vip_silver_cents": int(st.get("vip_silver_cents", 15000)), "vip_gold_cents": int(st.get("vip_gold_cents", 30000)), "vip_platinum_cents": int(st.get("vip_platinum_cents", 50000))}
     c.close(); return _result
 
 @app.post("/api/profile/bonus")
@@ -3339,7 +3366,7 @@ def balance_adjust(cid: int, body: BalanceAdjust, authorization: Optional[str] =
 def vip_set(cid: int, body: VipIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
-    if body.level and body.level not in ("Bronze", "Silver", "Gold", "Reseller"): raise HTTPException(400, "Livello non valido")
+    if body.level and body.level not in ("Bronze", "Silver", "Gold", "Platinum"): raise HTTPException(400, "Livello non valido")
     c = db(); c.execute("UPDATE customers SET vip_override=? WHERE id=?", (body.level or None, cid))
     log_admin(c, admin["username"], "vip_set", f"cliente {cid} -> {body.level or 'automatico'}")
     c.commit(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone(); c.close()
