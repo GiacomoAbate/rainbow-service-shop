@@ -333,6 +333,8 @@ def init_db():
     _acols = [r["name"] for r in c.execute("PRAGMA table_info(announcements)").fetchall()] if c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='announcements'").fetchone() else []
     for _ac in ("title_en", "text_en"):
         if _acols and _ac not in _acols: c.execute(f"ALTER TABLE announcements ADD COLUMN {_ac} TEXT DEFAULT ''")
+    _acols2 = [r[1] for r in c.execute("PRAGMA table_info(announcements)").fetchall()]
+    if _acols2 and "publish_at" not in _acols2: c.execute("ALTER TABLE announcements ADD COLUMN publish_at INTEGER DEFAULT 0")
     if "views" not in [r[1] for r in c.execute("PRAGMA table_info(products)").fetchall()]:
         c.execute("ALTER TABLE products ADD COLUMN views INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS restock_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
@@ -391,7 +393,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS admin_logs(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT DEFAULT '', created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS backups(id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, size_bytes INTEGER NOT NULL, payload TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS announcements(id INTEGER PRIMARY KEY, title TEXT DEFAULT '', text TEXT DEFAULT '', title_en TEXT DEFAULT '', text_en TEXT DEFAULT '', pinned INTEGER DEFAULT 0, active INTEGER DEFAULT 1, created_by TEXT DEFAULT '', created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS announcements(id INTEGER PRIMARY KEY, title TEXT DEFAULT '', text TEXT DEFAULT '', title_en TEXT DEFAULT '', text_en TEXT DEFAULT '', pinned INTEGER DEFAULT 0, active INTEGER DEFAULT 1, created_by TEXT DEFAULT '', created_at INTEGER NOT NULL, publish_at INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS scheduled_broadcasts(id INTEGER PRIMARY KEY, text TEXT DEFAULT '', photo TEXT DEFAULT '', segment TEXT DEFAULT 'all', send_at INTEGER NOT NULL, sent INTEGER DEFAULT 0, created_by TEXT DEFAULT '', created_at INTEGER NOT NULL);
     """)
     _scols2 = [r["name"] for r in c.execute("PRAGMA table_info(subscriptions)").fetchall()]
@@ -1076,6 +1078,23 @@ def notify_customer_status(order, status):
         }
     if status in msgs: notify_telegram(cust["telegram_id"], msgs[status])
 
+def fmt_to_html(text):
+    """User formatting -> safe Telegram/web HTML subset.
+    Supports typed HTML tags (b,i,u,s,code,pre,a) and markdown-lite
+    (**bold**, *italic*, __underline__, ~~strike~~, `code`, [t](https://..))."""
+    import html as _h, re as _re
+    t = _h.escape(text or "")
+    for _tag in ("b", "strong", "i", "em", "u", "s", "strike", "code", "pre"):
+        t = t.replace("&lt;%s&gt;" % _tag, "<%s>" % _tag).replace("&lt;/%s&gt;" % _tag, "</%s>" % _tag)
+    t = _re.sub(r'&lt;a href=&quot;(https://[^&]+?)&quot;&gt;', r'<a href="\1">', t).replace("&lt;/a&gt;", "</a>")
+    t = _re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", t)
+    t = _re.sub(r"__([^_]+)__", r"<u>\1</u>", t)
+    t = _re.sub(r"~~([^~]+)~~", r"<s>\1</s>", t)
+    t = _re.sub(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])", r"<i>\1</i>", t)
+    t = _re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
+    t = _re.sub(r"\[([^\]]+)\]\((https://[^)\s]+)\)", r'<a href="\2">\1</a>', t)
+    return t
+
 def broadcast_job():
     while True:
         try:
@@ -1089,8 +1108,8 @@ def broadcast_job():
                     for tid in recips:
                         try:
                             _kb = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?view=shop"}}]]} if PUBLIC_URL else None
-                            if b["photo"]: _res = _bot.api_call("sendPhoto", {"chat_id": tid, "photo": b["photo"], "caption": (b["text"] or "")[:1024], "parse_mode": "HTML", "reply_markup": _kb})
-                            else: _res = _bot.api_call("sendMessage", {"chat_id": tid, "text": b["text"] or "", "parse_mode": "HTML", "reply_markup": _kb})
+                            if b["photo"]: _res = _bot.api_call("sendPhoto", {"chat_id": tid, "photo": b["photo"], "caption": fmt_to_html(b["text"] or "")[:1024], "parse_mode": "HTML", "reply_markup": _kb})
+                            else: _res = _bot.api_call("sendMessage", {"chat_id": tid, "text": fmt_to_html(b["text"] or ""), "parse_mode": "HTML", "reply_markup": _kb})
                             if _res and _res.get("ok"): ok += 1
                         except Exception: pass
                     c.execute("UPDATE scheduled_broadcasts SET sent=1 WHERE id=?", (b["id"],)); c.commit()
@@ -1593,7 +1612,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     def _settings_load():
         c = db(); s2 = get_settings(c); c.close(); return s2
     def _ann_load():
-        c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 20").fetchall(); c.close()
+        c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? ORDER BY pinned DESC, id DESC LIMIT 20", (int(time.time()),)).fetchall(); c.close()
         return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
     _parts = {}
     _vals = {}
@@ -1720,7 +1739,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bb", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bc", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2608,7 +2627,7 @@ SEGMENT_LABELS = {"all": "Tutti gli utenti", "customers": "Clienti (hanno compra
 @app.get("/api/announcements")
 def announcements_public():
     def _load():
-        c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 20").fetchall(); c.close()
+        c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? ORDER BY pinned DESC, id DESC LIMIT 20", (int(time.time()),)).fetchall(); c.close()
         return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
     return _cached_swr("announcements", 60, _load)
 
@@ -2616,6 +2635,7 @@ class AnnouncementIn(BaseModel):
     title: str = ""
     text: str
     pinned: bool = False
+    publish_at: int = 0
 
 @app.get("/api/admin/announcements")
 def announcements_admin(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -2624,7 +2644,7 @@ def announcements_admin(authorization: Optional[str] = Header(None), x_telegram_
 
 def _ann_admin_load():
     c = db(); rows = c.execute("SELECT * FROM announcements ORDER BY pinned DESC, id DESC LIMIT 30").fetchall(); c.close()
-    return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "pinned": r["pinned"], "active": r["active"], "created_at": r["created_at"], "created_by": r["created_by"]} for r in rows]}
+    return {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "pinned": r["pinned"], "active": r["active"], "created_at": r["created_at"], "created_by": r["created_by"], "publish_at": (r["publish_at"] if "publish_at" in r.keys() else 0)} for r in rows]}
 
 @app.post("/api/admin/announcements")
 def announcements_create(body: AnnouncementIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -2634,7 +2654,9 @@ def announcements_create(body: AnnouncementIn, authorization: Optional[str] = He
     _title = (body.title or "").strip()[:120]; _text = body.text.strip()[:2000]
     _title_en = translate_it_en(_title) if _title else ""
     _text_en = translate_it_en(_text)
-    c = db(); cur = c.execute("INSERT INTO announcements(title,text,title_en,text_en,pinned,active,created_by,created_at) VALUES(?,?,?,?,?,1,?,?)", (_title, _text, _title_en or "", _text_en or "", 1 if body.pinned else 0, admin["username"], int(time.time())))
+    _pub = int(body.publish_at or 0)
+    if _pub and _pub <= int(time.time()): _pub = 0
+    c = db(); cur = c.execute("INSERT INTO announcements(title,text,title_en,text_en,pinned,active,created_by,created_at,publish_at) VALUES(?,?,?,?,?,1,?,?,?)", (_title, _text, _title_en or "", _text_en or "", 1 if body.pinned else 0, admin["username"], int(time.time()), _pub))
     log_admin(c, admin["username"], "announcement", f"#{cur.lastrowid}")
     c.commit(); c.close(); return {"ok": True, "id": cur.lastrowid}
 
@@ -2686,6 +2708,7 @@ class BroadcastIn(BaseModel):
     segment: str = "all"
     when: str = "now"
     photo: str = ""
+    send_at: int = 0
 
 @app.post("/api/broadcast")
 def admin_broadcast(body: BroadcastIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -2708,6 +2731,10 @@ def admin_broadcast(body: BroadcastIn, authorization: Optional[str] = Header(Non
         _now = datetime.now(ZoneInfo("Europe/Rome"))
         _t = (_now + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
         send_at = int(_t.timestamp())
+    elif body.when == "custom":
+        send_at = int(body.send_at or 0)
+        if send_at <= int(time.time()) + 60: raise HTTPException(400, "Scegli un giorno e un orario nel futuro")
+        if send_at > int(time.time()) + 60 * 86400: raise HTTPException(400, "Puoi programmare al massimo 60 giorni avanti")
     else:
         raise HTTPException(400, "Orario non valido")
     c = db()

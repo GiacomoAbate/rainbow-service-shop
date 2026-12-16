@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214bb") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214bc") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -694,14 +694,15 @@ def handle_callback(cq):
         edit_msg(chat, mid, referral_text(user), with_back({"inline_keyboard": _rows}, "account", lang_of(user)), has_photo)
     elif data == "annunci":
         try:
-            c = db(); _rows = c.execute("SELECT title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 ORDER BY pinned DESC, id DESC LIMIT 10").fetchall(); c.close()
+            c = db(); _rows = c.execute("SELECT title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? ORDER BY pinned DESC, id DESC LIMIT 10", (int(time.time()),)).fetchall(); c.close()
         except Exception:
             _rows = []
         _ena = lang_of(user) == "en"
         def _at(r): return (r["title_en"] if _ena and r["title_en"] else r["title"]) or ("Announcement" if _ena else "Annuncio")
         def _ax(r): return (r["text_en"] if _ena and r["text_en"] else r["text"]) or ""
         if _rows:
-            _txt = ("📢 <b>Announcements</b>\n\n" if _ena else "📢 <b>Annunci</b>\n\n") + "\n\n".join(("📌 " if r["pinned"] else "") + f"<b>{html.escape(_at(r))}</b>\n{html.escape(_ax(r))}" for r in _rows)
+            import app as _app2
+            _txt = ("📢 <b>Announcements</b>\n\n" if _ena else "📢 <b>Annunci</b>\n\n") + "\n\n".join(("📌 " if r["pinned"] else "") + f"<b>{html.escape(_at(r))}</b>\n{_app2.fmt_to_html(_ax(r))}" for r in _rows)
         else:
             _txt = "📢 <b>Announcements</b>\n\nNo announcements yet." if _ena else "📢 <b>Annunci</b>\n\nNessun annuncio al momento."
         _kb = {"inline_keyboard": [[{"text": ("🛍️ Open the shop" if _ena else "🛍️ Apri il negozio"), "web_app": {"url": SHOP_URL}}], [{"text": ("⬅️ Back" if _ena else "⬅️ Indietro"), "callback_data": "help"}]]} if PUBLIC_URL else help_keyboard(lang_of(user))
