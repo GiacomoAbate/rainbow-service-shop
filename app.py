@@ -1620,7 +1620,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214aq", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ar", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -3204,9 +3204,14 @@ def category_create(body: CategoryIn, authorization: Optional[str] = Header(None
 @app.patch("/api/categories/{cid}")
 def category_patch(cid: int, body: CategoryIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
-    c = db(); c.execute("UPDATE categories SET name=?,sort=?,hidden=? WHERE id=?", (body.name.strip(), body.sort, int(body.hidden), cid))
+    c = db()
+    _old = c.execute("SELECT name FROM categories WHERE id=?", (cid,)).fetchone()
+    c.execute("UPDATE categories SET name=?,sort=?,hidden=? WHERE id=?", (body.name.strip(), body.sort, int(body.hidden), cid))
+    if _old and _old["name"] != body.name.strip():
+        c.execute("UPDATE products SET category=? WHERE category=?", (body.name.strip(), _old["name"]))
     log_admin(c, admin["username"], "category_update", body.name)
     c.commit(); r = c.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone(); c.close()
+    _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
     if not r: raise HTTPException(404, "Categoria non trovata")
     return dict(r)
 
@@ -3214,9 +3219,13 @@ def category_patch(cid: int, body: CategoryIn, authorization: Optional[str] = He
 def category_delete(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
-    c = db(); c.execute("DELETE FROM categories WHERE id=?", (cid,))
+    c = db()
+    _row = c.execute("SELECT name FROM categories WHERE id=?", (cid,)).fetchone()
+    if _row:
+        c.execute("UPDATE products SET category='Generale' WHERE category=?", (_row["name"],))
+    c.execute("DELETE FROM categories WHERE id=?", (cid,))
     log_admin(c, admin["username"], "category_delete", str(cid))
-    c.commit(); c.close(); return {"ok": True}
+    c.commit(); c.close(); _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner"); return {"ok": True}
 
 @app.post("/api/bonus/distribute")
 def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
