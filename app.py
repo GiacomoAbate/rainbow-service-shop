@@ -1769,7 +1769,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bg", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bh", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2711,7 +2711,7 @@ def announcements_patch(aid: int, body: dict, authorization: Optional[str] = Hea
     if not c.execute("SELECT id FROM announcements WHERE id=?", (aid,)).fetchone(): c.close(); raise HTTPException(404, "Annuncio non trovato")
     if "active" in body: c.execute("UPDATE announcements SET active=? WHERE id=?", (1 if body["active"] else 0, aid))
     if "pinned" in body: c.execute("UPDATE announcements SET pinned=? WHERE id=?", (1 if body["pinned"] else 0, aid))
-    c.commit(); c.close(); return {"ok": True}
+    c.commit(); c.close(); return {"ok": True, "order_id": oid, "status": status, "public_code": _ocode(r)}
 
 @app.delete("/api/admin/announcements/{aid}")
 def announcements_delete(aid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
