@@ -547,13 +547,40 @@ def init_db():
         c.execute("UPDATE products SET photo_url='/static/crediti-emby.jpg' WHERE name='Crediti Emby'")
         c.execute("UPDATE products SET photo_url='/static/crediti-joytv.jpg' WHERE name='Crediti JOYTV'")
         c.execute("INSERT INTO settings(key,value) VALUES('photos_v3','1')")
+    def _ddl_retry(_sql):
+        # Deploy overlap: the old instance's pooled read transactions can
+        # hold table locks until it dies, which only happens once this
+        # instance is live. Never crash the boot for DDL: try briefly,
+        # then finish in background (cn/cq lesson).
+        for _t in range(4):
+            try:
+                c.execute(_sql)
+                return True
+            except Exception:
+                time.sleep(2)
+        def _later():
+            for _ in range(60):
+                time.sleep(10)
+                try:
+                    _c2 = db(); _c2.execute(_sql); _c2.commit(); _c2.close()
+                    print("DDL completata in background:", _sql[:60], flush=True)
+                    return
+                except Exception:
+                    pass
+        try:
+            import threading as _th
+            _th.Thread(target=_later, daemon=True).start()
+        except Exception:
+            pass
+        print("DDL rimandata (db occupato):", _sql[:60], flush=True)
+        return False
     _pcols = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
     if _pcols and "seed_stars" not in _pcols:
-        c.execute("ALTER TABLE products ADD COLUMN seed_stars REAL DEFAULT 0")
+        _ddl_retry("ALTER TABLE products ADD COLUMN seed_stars REAL DEFAULT 0")
     if _pcols and "seed_count" not in _pcols:
-        c.execute("ALTER TABLE products ADD COLUMN seed_count INTEGER DEFAULT 0")
+        _ddl_retry("ALTER TABLE products ADD COLUMN seed_count INTEGER DEFAULT 0")
     if _pcols and "trial_hours" not in _pcols:
-        c.execute("ALTER TABLE products ADD COLUMN trial_hours INTEGER DEFAULT 0")
+        _ddl_retry("ALTER TABLE products ADD COLUMN trial_hours INTEGER DEFAULT 0")
     if not c.execute("SELECT value FROM settings WHERE key='trial_v1'").fetchone():
         c.execute("UPDATE products SET trial_hours=24 WHERE name='Emby'")
         c.execute("UPDATE products SET trial_hours=1 WHERE name='JoyTV'")
@@ -1949,7 +1976,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cq", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cr", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2168,8 +2195,13 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
     _cat = _normalize_category(c, body.category)
-    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en,seed_stars,seed_count,trial_hours) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), int(body.trial_hours or 0)))
+    _seed = (max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), int(body.trial_hours or 0))
+    try:
+        cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en,seed_stars,seed_count,trial_hours) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, *_seed))
+    except Exception:
+        cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en))
     log_admin(c, admin["username"], "product_create", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     _cache_bust("categories_list")
@@ -2204,7 +2236,7 @@ def request_trial(body: TrialIn, x_telegram_init_data: Optional[str] = Header(No
         c = db()
         pr = c.execute("SELECT * FROM products WHERE id=? AND visible=1", (body.product_id,)).fetchone()
         if not pr: c.close(); raise HTTPException(404, "Prodotto non trovato")
-        _th = int(pr["trial_hours"] or 0)
+        _th = int(pr["trial_hours"] or 0) if "trial_hours" in pr.keys() else 0
         if _th == 0: c.close(); raise HTTPException(400, "Prova gratuita non disponibile per questo prodotto")
         _ex = c.execute("SELECT o.id FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.customer_id=? AND oi.product_id=? AND oi.plan_label LIKE 'Prova%' AND o.status NOT IN ('Annullato','Rifiutato','Rimborsato')", (cust["id"], body.product_id)).fetchone()
         if _ex: c.close(); raise HTTPException(400, "Hai già usato la prova gratuita per questo prodotto")
@@ -2258,8 +2290,13 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
     stock = -1 if tiers else body.stock
     _old = c.execute("SELECT stock FROM products WHERE id=?", (pid,)).fetchone()
     _cat = _normalize_category(c, body.category)
-    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=?,seed_stars=?,seed_count=?,trial_hours=? WHERE id=?",
-              (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), int(body.trial_hours or 0), pid))
+    _seed = (max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), int(body.trial_hours or 0))
+    try:
+        c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=?,seed_stars=?,seed_count=?,trial_hours=? WHERE id=?",
+                  (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, *_seed, pid))
+    except Exception:
+        c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=? WHERE id=?",
+                  (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, pid))
     log_admin(c, admin["username"], "product_update", body.name)
     if _old and int(_old["stock"] or 0) == 0 and stock != 0:
         try:
