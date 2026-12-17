@@ -1825,7 +1825,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214by", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bz", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -3858,8 +3858,49 @@ def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Opti
     return _cached_swr("logs_list", 30, _logs_load)
 
 def _logs_load():
-    c = db(); rows = c.execute("SELECT * FROM admin_logs ORDER BY id DESC LIMIT 100").fetchall(); c.close()
-    return {"logs": [dict(r) for r in rows]}
+    import re as _re
+    c = db(); rows = c.execute("SELECT * FROM admin_logs ORDER BY id DESC LIMIT 100").fetchall()
+    _cust = {}
+    try:
+        for _r in c.execute("SELECT cu.id, cu.name, bu.username FROM customers cu LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id").fetchall():
+            _cust[int(_r["id"])] = (_r["name"] or "", _r["username"] or "")
+    except Exception:
+        pass
+    _ord = {}
+    try:
+        for _r in c.execute("SELECT id, public_code, customer_id, customer_name, total_cents, status FROM orders").fetchall():
+            _ord[int(_r["id"])] = dict(_r)
+    except Exception:
+        pass
+    c.close()
+    def _cname(cid):
+        nm, un = _cust.get(int(cid), ("", ""))
+        if nm and un: return f"{nm} (@{un})"
+        return nm or (f"@{un}" if un else f"cliente {cid}")
+    out = []
+    for r in rows:
+        d = dict(r); det = str(d.get("detail") or "")
+        _cid = None; _oid = None
+        m = _re.search(r"cliente (\d+)", det)
+        if m:
+            _cid = int(m.group(1)); det = det.replace(f"cliente {_cid}", _cname(_cid))
+        m = _re.search(r"#(\d+)\b", det)
+        if m and d.get("action") not in ("announcement", "backup_create", "coupon_delete", "product_photo"):
+            _oid = int(m.group(1))
+            _o = _ord.get(_oid)
+            if _o and _o.get("public_code"):
+                det = det.replace(f"#{_oid}", f"#{_o['public_code']}")
+        if _oid and _oid in _ord:
+            _o = _ord[_oid]
+            d["order_id"] = _oid; d["order_code"] = _o.get("public_code") or ""
+            d["order_total"] = eur_fmt(int(_o.get("total_cents") or 0)); d["order_status"] = _o.get("status") or ""
+            if _o.get("customer_id"): _cid = int(_o["customer_id"])
+            d["order_customer"] = _o.get("customer_name") or ""
+        if _cid:
+            d["customer_id"] = _cid; d["customer_name"] = _cname(_cid)
+        d["detail"] = det
+        out.append(d)
+    return {"logs": out}
 
 @app.get("/api/export.json")
 @app.get("/api/admin/export/orders.csv")
