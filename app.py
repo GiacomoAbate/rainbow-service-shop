@@ -1254,8 +1254,14 @@ def _sub_plan_days(sub):
     if pd > 0: return pd
     return max(0, (int(sub["expires_at"]) - int(sub["started_at"])) // 86400)
 
+def _is_trial_sub(sub):
+    try: return str(sub["plan_label"] or "").startswith("Prova")
+    except Exception: return False
+
 def notify_customer_status(order, status):
     c = db(); cust = c.execute("SELECT telegram_id, lang FROM customers WHERE id=?", (order["customer_id"],)).fetchone()
+    try: _is_trial = str(order["payment_method"] or "") == "prova"
+    except Exception: _is_trial = False
     _has_credits = False
     try:
         _has_credits = bool(c.execute("SELECT COUNT(*) n FROM order_items WHERE order_id=? AND plan_label='crediti'", (order["id"],)).fetchone()["n"])
@@ -1264,17 +1270,17 @@ def notify_customer_status(order, status):
     if not cust or not cust["telegram_id"]: return
     if (cust["lang"] or "it") == "en":
         msgs = {
-            "Confermato": f"✅ <b>Order #{_ocode(order)} confirmed!</b>\nWe are preparing your service.",
-            "Completato": (f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support: we will load the credits onto your panel (if you don't have one yet, we will create it for you).\n\n⭐ If you like, leave a review from your Profile in the shop!" if _has_credits else f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support to receive your credentials.\n\n⭐ If you like, leave a review from your Profile in the shop!"),
-            "Annullato": f"❌ Order #{_ocode(order)} cancelled. Contact support for help.",
+            "Confermato": (f"🎁 <b>Free trial confirmed!</b>\nWe are preparing your credentials." if _is_trial else f"✅ <b>Order #{_ocode(order)} confirmed!</b>\nWe are preparing your service."),
+            "Completato": (f"🎁 <b>Free trial activated!</b>\nMessage us in support: we will give you your credentials right away. Enjoy your trial! 📺" if _is_trial else (f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support: we will load the credits onto your panel (if you don't have one yet, we will create it for you).\n\n⭐ If you like, leave a review from your Profile in the shop!" if _has_credits else f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support to receive your credentials.\n\n⭐ If you like, leave a review from your Profile in the shop!")),
+            "Annullato": (f"❌ Your free trial request #{_ocode(order)} was cancelled. Message support if you want to try again." if _is_trial else f"❌ Order #{_ocode(order)} cancelled. Contact support for help."),
             "Rifiutato": f"❌ Order #{_ocode(order)} rejected. Contact support for help.",
             "Rimborsato": f"↩️ Order #{_ocode(order)} refunded.",
         }
     else:
         msgs = {
-            "Confermato": f"✅ <b>Ordine #{_ocode(order)} confermato!</b>\nStiamo preparando il tuo servizio.",
-            "Completato": (f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza: ti carichiamo i crediti sul tuo pannello (se non ce l'hai ancora, te lo creiamo noi).\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!" if _has_credits else f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza per ricevere le credenziali.\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!"),
-            "Annullato": f"❌ Ordine #{_ocode(order)} annullato. Per assistenza scrivici qui.",
+            "Confermato": (f"🎁 <b>Prova gratuita confermata!</b>\nStiamo preparando le tue credenziali." if _is_trial else f"✅ <b>Ordine #{_ocode(order)} confermato!</b>\nStiamo preparando il tuo servizio."),
+            "Completato": (f"🎁 <b>Prova gratuita attivata!</b>\nScrivici in assistenza: ti diamo subito le credenziali. Buona prova! 📺" if _is_trial else (f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza: ti carichiamo i crediti sul tuo pannello (se non ce l'hai ancora, te lo creiamo noi).\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!" if _has_credits else f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza per ricevere le credenziali.\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!")),
+            "Annullato": (f"❌ La tua richiesta di prova gratuita #{_ocode(order)} è stata annullata. Scrivici in assistenza se vuoi riprovare." if _is_trial else f"❌ Ordine #{_ocode(order)} annullato. Per assistenza scrivici qui."),
             "Rifiutato": f"❌ Ordine #{_ocode(order)} rifiutato. Per assistenza scrivici qui.",
             "Rimborsato": f"↩️ Ordine #{_ocode(order)} rimborsato.",
         }
@@ -1361,7 +1367,11 @@ def expiry_job():
                     exp = int(sub["expires_at"]); tid = sub["telegram_id"]
                     if exp < now:
                         c.execute("UPDATE subscriptions SET status='expired', notified_expired=1 WHERE id=?", (sub["id"],))
-                        if tid: notify_telegram(tid, f"⏰ <b>Service expired</b>\n\n<b>{esc_html(sub['product_name'])}</b> expired on {fmt_date(exp)}.\nRenew in the shop to reactivate it right away." if (sub["clang"] or "it") == "en" else f"⏰ <b>Servizio scaduto</b>\n\n<b>{esc_html(sub['product_name'])}</b> è scaduto il {fmt_date(exp)}.\nRinnova dal negozio per riattivarlo subito.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub)) + (("&plan=" + urllib.parse.quote(str(sub["plan_label"]))) if ("plan_label" in sub.keys() and sub["plan_label"]) else "")}}]]} if PUBLIC_URL and sub["product_id"] else None)
+                        if _is_trial_sub(sub):
+                            if tid: notify_telegram(tid, f"🎁 <b>Your free trial has ended</b>\n\nYour <b>{esc_html(sub['product_name'])}</b> trial is over. Did you like it? Subscribe now: with <b>BENVENUTO10</b> you get -10% on your first purchase (streaming services).\n\n⭐ And if you like, leave a review from your Profile in the shop!" if (sub["clang"] or "it") == "en" else f"🎁 <b>La tua prova gratuita è terminata</b>\n\nLa prova di <b>{esc_html(sub['product_name'])}</b> è finita. Ti è piaciuta? Abbonati ora: con <b>BENVENUTO10</b> hai il -10% sul primo acquisto (servizi streaming).\n\n⭐ E se ti va, lascia una recensione dal Profilo nel negozio!", {"inline_keyboard": [[{"text": "🛍️ Subscribe now" if (sub["clang"] or "it") == "en" else "🛍️ Abbonati ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"])}}]]} if PUBLIC_URL and sub["product_id"] else None)
+                        elif tid: notify_telegram(tid, f"⏰ <b>Service expired</b>\n\n<b>{esc_html(sub['product_name'])}</b> expired on {fmt_date(exp)}.\nRenew in the shop to reactivate it right away." if (sub["clang"] or "it") == "en" else f"⏰ <b>Servizio scaduto</b>\n\n<b>{esc_html(sub['product_name'])}</b> è scaduto il {fmt_date(exp)}.\nRinnova dal negozio per riattivarlo subito.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub)) + (("&plan=" + urllib.parse.quote(str(sub["plan_label"]))) if ("plan_label" in sub.keys() and sub["plan_label"]) else "")}}]]} if PUBLIC_URL and sub["product_id"] else None)
+                    elif _is_trial_sub(sub):
+                        pass  # le prove non ricevono avvisi "scade oggi/tra 3 giorni": solo il messaggio di fine prova
                     elif exp - now <= 86400 and not sub["notified_0d"]:
                         c.execute("UPDATE subscriptions SET notified_0d=1 WHERE id=?", (sub["id"],))
                         if tid: notify_telegram(tid, f"⏰ <b>Expires today</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires today ({fmt_date(exp)}). Renew now: remaining days are kept." if (sub["clang"] or "it") == "en" else f"⏰ <b>Scadenza oggi</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade oggi ({fmt_date(exp)}). Rinnova ora: i giorni residui vengono conservati.", {"inline_keyboard": [[{"text": "🔁 Renew now" if (sub["clang"] or "it") == "en" else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub)) + (("&plan=" + urllib.parse.quote(str(sub["plan_label"]))) if ("plan_label" in sub.keys() and sub["plan_label"]) else "")}}]]} if PUBLIC_URL and sub["product_id"] else None)
@@ -1404,7 +1414,7 @@ def expiry_job():
                     _mstart = int(_dt(now_it.year, now_it.month, 1, tzinfo=ZoneInfo("Europe/Rome")).timestamp()) if False else now_ts2 - 31*86400
                     _rev = c.execute("SELECT COALESCE(SUM(total_cents),0) s, COUNT(*) n FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (_mstart,)).fetchone()
                     _nb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id) WHERE fc>=?", (_mstart,)).fetchone()["n"]
-                    _exp = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (now_ts2 + 30*86400,)).fetchone()["n"]
+                    _exp = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (now_ts2 + 30*86400,)).fetchone()["n"]
                     _orow2 = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
                     _ochat2 = OWNER_CHAT_ID or ((_orow2["chat_id"] or _orow2["telegram_id"]) if _orow2 else "")
                     if _ochat2:
@@ -1415,7 +1425,7 @@ def expiry_job():
                     o24 = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) tot FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (day_ago,)).fetchone()
                     pend = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
                     lav = c.execute("SELECT COUNT(*) n FROM orders WHERE status='In lavorazione'").fetchone()["n"]
-                    exp3 = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (now_ts + 3*86400,)).fetchone()["n"]
+                    exp3 = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (now_ts + 3*86400,)).fetchone()["n"]
                     newc = c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=? AND ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))", (day_ago,)).fetchone()["n"]
                     newb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id) WHERE fc>=?", (day_ago,)).fetchone()["n"]
                     try: newr = c.execute("SELECT COUNT(*) n, COALESCE(AVG(stars),0) a FROM reviews WHERE created_at>=?", (day_ago,)).fetchone()
@@ -1987,7 +1997,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cs", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ct", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -3570,7 +3580,12 @@ def _profile_load(cust):
         suggestions.append(_d)
     for r in subs:
         exp = int(r["expires_at"])
-        if r["status"] == "active" and 0 <= exp - now <= 5 * 86400:
+        if _is_trial_sub(r):
+            if r["status"] == "active" and exp > now:
+                _sg("renew", f"🎁 La tua prova gratuita di {r['product_name']} è attiva: se ti piace, abbonati ora e non perdi nulla.", f"🎁 Your free {r['product_name']} trial is active: if you like it, subscribe now and lose nothing.", product_id=r["product_id"], plan_days=0, plan_label="")
+            elif r["status"] != "active" or exp < now:
+                _sg("renew", f"🎁 La prova gratuita di {r['product_name']} è terminata: abbonati con BENVENUTO10 (-10% sul primo acquisto).", f"🎁 Your free {r['product_name']} trial has ended: subscribe with BENVENUTO10 (-10% on your first purchase).", product_id=r["product_id"], plan_days=0, plan_label="")
+        elif r["status"] == "active" and 0 <= exp - now <= 5 * 86400:
             _dl = max(0, (exp - now) // 86400)
             _sg("renew", f"⏳ {r['product_name']} scade tra {_dl} {'giorno' if _dl == 1 else 'giorni'}: rinnova ora e conserva i giorni residui.", f"⏳ {r['product_name']} expires in {_dl} {'day' if _dl == 1 else 'days'}: renew now and keep your remaining days.", product_id=r["product_id"], plan_days=_sub_plan_days(r), plan_label=(r["plan_label"] if "plan_label" in r.keys() else ""))
         elif r["status"] != "active" or exp < now:
@@ -4090,7 +4105,7 @@ def _dashboard_load_inner():
       (SELECT COUNT(*) FROM products WHERE visible=1) products_active,
       (SELECT COUNT(*) FROM products WHERE visible=1 AND stock=0) products_out,
       (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at>?) subs_active,
-      (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at BETWEEN ? AND ?) subs_expiring,
+      (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at BETWEEN ? AND ? AND COALESCE(plan_label,'') NOT LIKE 'Prova%') subs_expiring,
       (SELECT COUNT(*) FROM reviews WHERE visible=1) reviews_count,
       (SELECT COALESCE(AVG(stars),0) FROM reviews WHERE visible=1) reviews_avg,
       (SELECT COUNT(*) FROM referrals WHERE bonus_paid=1) referrals_valid,
@@ -4273,7 +4288,7 @@ def product_reviews(pid: int):
         _pr = c.execute("SELECT seed_stars, seed_count FROM products WHERE id=?", (pid,)).fetchone()
         _ss = float(_pr["seed_stars"] or 0) if _pr else 0; _sc = int(_pr["seed_count"] or 0) if _pr else 0
         _n = int(agg["n"] or 0); _tot = _sc + _n
-        return {"avg": round((_ss * _sc + float(agg["a"] or 0) * _n) / _tot, 1) if _tot else 0, "count": _tot,
+        return {"avg": round((_ss * _sc + float(agg["a"] or 0) * _n) / _tot, 1) if _tot else 0, "count": _tot, "real_count": _n,
                 "reviews": [{"stars": r["stars"], "text": r["text"] or "", "created_at": r["created_at"], "name": (r["name"] or "Cliente")} for r in rows]}
     return _db_retry(_fn)
 
@@ -4323,8 +4338,8 @@ def admin_expiring(authorization: Optional[str] = Header(None), x_telegram_init_
     def _fn():
         c = db()
         now = int(time.time())
-        rows = c.execute("SELECT s.id, s.product_name, s.expires_at, s.status, s.remind_at, cu.name AS cname, cu.telegram_id FROM subscriptions s LEFT JOIN customers cu ON cu.id=s.customer_id WHERE s.expires_at>=? AND s.expires_at<=? ORDER BY s.expires_at", (now - 3 * 86400, now + 7 * 86400)).fetchall()
-        return {"expiring": [dict(r) | {"days_left": (int(r["expires_at"]) - now) // 86400} for r in rows]}
+        rows = c.execute("SELECT s.id, s.product_name, s.expires_at, s.status, s.remind_at, s.plan_label, cu.name AS cname, cu.telegram_id FROM subscriptions s LEFT JOIN customers cu ON cu.id=s.customer_id WHERE s.expires_at>=? AND s.expires_at<=? ORDER BY s.expires_at", (now - 3 * 86400, now + 7 * 86400)).fetchall()
+        return {"expiring": [dict(r) | {"days_left": (int(r["expires_at"]) - now) // 86400, "is_trial": str(r["plan_label"] or "").startswith("Prova")} for r in rows]}
     return _db_retry(_fn)
 
 @app.post("/api/admin/expiring/{sid}/remind")
@@ -4344,7 +4359,10 @@ def admin_expiring_remind(sid: int, authorization: Optional[str] = Header(None),
     if r["telegram_id"]:
         _en = (r["lang"] or "it") == "en"
         _dl = max(0, (int(r["expires_at"]) - int(time.time())) // 86400)
-        notify_telegram(r["telegram_id"], f"⏰ <b>Your {esc_html(r['product_name'])} expires in {_dl} days</b> ({fmt_date(r['expires_at'])}).\nRenew from the shop Profile to keep your remaining days!" if _en else f"⏰ <b>Il tuo {esc_html(r['product_name'])} scade tra {_dl} giorni</b> ({fmt_date(r['expires_at'])}).\nRinnova dal Profilo nel negozio per non perdere i giorni rimasti!")
+        if _is_trial_sub(r):
+            notify_telegram(r["telegram_id"], f"🎁 <b>Your free {esc_html(r['product_name'])} trial is ending soon</b> ({fmt_date(r['expires_at'])}).\nLike it? Subscribe from the shop: with BENVENUTO10 you get -10% on your first purchase!" if _en else f"🎁 <b>La tua prova gratuita di {esc_html(r['product_name'])} sta per finire</b> ({fmt_date(r['expires_at'])}).\nTi piace? Abbonati dal negozio: con BENVENUTO10 hai il -10% sul primo acquisto!")
+        else:
+            notify_telegram(r["telegram_id"], f"⏰ <b>Your {esc_html(r['product_name'])} expires in {_dl} days</b> ({fmt_date(r['expires_at'])}).\nRenew from the shop Profile to keep your remaining days!" if _en else f"⏰ <b>Il tuo {esc_html(r['product_name'])} scade tra {_dl} giorni</b> ({fmt_date(r['expires_at'])}).\nRinnova dal Profilo nel negozio per non perdere i giorni rimasti!")
     return {"ok": True}
 
 @app.post("/api/backups")
