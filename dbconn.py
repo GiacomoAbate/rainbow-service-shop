@@ -84,7 +84,9 @@ def _start_sync_loop():
             _t.sleep(1 if _sync_dirty[0] else 4)
             try:
                 if _conn[0] is None:
-                    _conn[0] = _replica_connect()
+                    _exc = _cf.ThreadPoolExecutor(max_workers=1)
+                    try: _conn[0] = _exc.submit(_replica_connect).result(timeout=10)
+                    finally: _exc.shutdown(wait=False)
                 _sync_dirty[0] = False
                 _ex = _cf.ThreadPoolExecutor(max_workers=1)
                 try:
@@ -143,8 +145,16 @@ class _TursoConn:
         if _replica_mode[0] == "replica":
             _sync_dirty[0] = True
     def close(self):
-        try: self._conn.close()
-        except Exception: pass
+        # Bounded close: a hung driver close must never wedge a request
+        # thread (that starved the whole process on 2026-12-17).
+        import concurrent.futures as _cf
+        _ex = _cf.ThreadPoolExecutor(max_workers=1)
+        try:
+            _ex.submit(self._conn.close).result(timeout=2)
+        except BaseException:
+            pass
+        finally:
+            _ex.shutdown(wait=False)
 
 import queue as _queue
 _pool = _queue.Queue()
@@ -192,6 +202,18 @@ def _pool_release(conn):
     _pool.put(conn)
 
 _WRITE_LOCK = _threading.Lock()
+_writer_conn = [None]
+def _get_writer_conn():
+    if _writer_conn[0] is None:
+        _writer_conn[0] = _TursoConn()
+    return _writer_conn[0]
+def _drop_writer_conn():
+    c = _writer_conn[0]; _writer_conn[0] = None
+    if c is not None:
+        try: c._conn.rollback()
+        except BaseException: pass
+        try: c.close()
+        except BaseException: pass
 class _SharedTurso:
     """A pooled Turso connection: up to 4 in parallel, each with hard timeouts."""
     def __init__(self):
@@ -205,9 +227,23 @@ class _SharedTurso:
         if not _WRITE_LOCK.acquire(timeout=_to):
             raise TimeoutError("db busy")
         self._wlock = True
+        # One single writer connection for the whole replica file: no
+        # cross-connection file-lock contention, reads stay on the pool.
+        self._reader_c = self._c
+        try:
+            self._c = self._run_timed(lambda: _get_writer_conn(), timeout=5)
+        except BaseException:
+            self._c = self._reader_c
+            self._release_wlock()
+            raise TimeoutError("db busy")
     def _release_wlock(self):
         if getattr(self, "_wlock", False):
             self._wlock = False
+            if getattr(self, "_reader_c", None) is not None:
+                if getattr(self, "_poisoned", False):
+                    _drop_writer_conn()
+                self._c = self._reader_c
+                self._reader_c = None
             try: _WRITE_LOCK.release()
             except Exception: pass
     def __del__(self):
@@ -277,6 +313,17 @@ class _SharedTurso:
                 raise TimeoutError("db busy")
             self._rebuilt = True
             # Dead/stuck connection (error or hang): discard it, rebuild, retry once.
+            if getattr(self, "_wlock", False):
+                _drop_writer_conn()
+                try:
+                    self._c = self._run_timed(lambda: _get_writer_conn(), timeout=5)
+                    _r = self._run_timed(lambda: self._c.execute(sql, params))
+                    if _w: self._dirty = True
+                    return _r
+                except BaseException as _e3:
+                    if isinstance(_e3, (KeyboardInterrupt, SystemExit, sqlite3.IntegrityError)):
+                        raise
+                    raise TimeoutError("db busy")
             try: self._c.close()
             except Exception: pass
             _ovf = getattr(self._c, "_overflow", False)
@@ -321,14 +368,21 @@ class _SharedTurso:
             # Never return a connection with an open transaction to the
             # pool: roll it back and drop it so no later request inherits
             # (or silently loses) uncommitted writes.
-            try: self._c._conn.rollback()
-            except Exception: pass
-            try: self._c.close()
-            except Exception: pass
             try:
-                with _pool_lock:
-                    _pool_made[0] = max(0, _pool_made[0] - 1)
-            except Exception: pass
+                import concurrent.futures as _cf2
+                _ex2 = _cf2.ThreadPoolExecutor(max_workers=1)
+                try: _ex2.submit(self._c._conn.rollback).result(timeout=2)
+                except BaseException: pass
+                finally: _ex2.shutdown(wait=False)
+            except BaseException:
+                pass
+            try: self._c.close()
+            except BaseException: pass
+            finally:
+                try:
+                    with _pool_lock:
+                        _pool_made[0] = max(0, _pool_made[0] - 1)
+                except BaseException: pass
             return
         _pool_release(self._c)
 
