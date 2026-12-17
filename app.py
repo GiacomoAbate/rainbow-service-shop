@@ -502,6 +502,30 @@ def init_db():
         except Exception:
             pass
         c.execute("INSERT INTO settings(key,value) VALUES('reset_launch_v1','1')")
+    if not c.execute("SELECT value FROM settings WHERE key='reset_launch_v2'").fetchone():
+        # v2: un replay VIP dal dispositivo ha potuto reimpostare il livello
+        # dopo il reset v1; riazzera con esiti separati e conteggi nei log.
+        for _sql in ("DELETE FROM order_sub_effects", "DELETE FROM order_proofs",
+                     "DELETE FROM order_items", "DELETE FROM orders",
+                     "DELETE FROM subscriptions", "DELETE FROM balance_movements",
+                     "DELETE FROM coupon_uses", "DELETE FROM referrals",
+                     "DELETE FROM cart_state", "DELETE FROM restock_alerts",
+                     "DELETE FROM admin_logs",
+                     "UPDATE customers SET balance_cents=0",
+                     "UPDATE customers SET credits=0",
+                     "UPDATE customers SET vip_override=NULL",
+                     "UPDATE customers SET last_bonus_claim=0"):
+            try:
+                c.execute(_sql)
+            except Exception as _re2:
+                print("RESET v2 skip:", _sql, _re2, flush=True)
+        try:
+            _oc = c.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+            _vc = c.execute("SELECT COUNT(*) FROM customers WHERE vip_override IS NOT NULL").fetchone()[0]
+            print(f"RESET v2: ordini={_oc} override_vip={_vc}", flush=True)
+        except Exception:
+            pass
+        c.execute("INSERT INTO settings(key,value) VALUES('reset_launch_v2','1')")
     vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
     if not vmig:
         c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
@@ -1879,7 +1903,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cl", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cm", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
