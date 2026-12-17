@@ -771,6 +771,9 @@ def init_db():
     # ba: snapshot degli effetti abbonamento per ripristino completo all'annullo (D2)
     c.execute("CREATE TABLE IF NOT EXISTS order_sub_effects(id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, sub_id INTEGER NOT NULL, product_id INTEGER, days_added INTEGER NOT NULL DEFAULT 0, created_sub INTEGER NOT NULL DEFAULT 0, prev_product_name TEXT, prev_plan_label TEXT, prev_plan_days INTEGER, prev_order_id INTEGER, undone INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)")
     c.execute("CREATE INDEX IF NOT EXISTS ix_sub_effects_order ON order_sub_effects(order_id, undone)")
+    _ecols = [r["name"] for r in c.execute("PRAGMA table_info(order_sub_effects)").fetchall()]
+    if _ecols and "secs_added" not in _ecols:
+        _ddl_retry("ALTER TABLE order_sub_effects ADD COLUMN secs_added INTEGER NOT NULL DEFAULT 0")
     # ba: testi BENVENUTO10 allineati (sui servizi streaming) anche sui DB gia avviati
     _ba = c.execute("SELECT value FROM settings WHERE key='welcome_streaming_v1'").fetchone()
     if not _ba:
@@ -1150,15 +1153,19 @@ def activate_subscriptions(c, order):
     _already = {r["product_id"] for r in c.execute("SELECT product_id FROM subscriptions WHERE order_id=? AND status='active'", (order["id"],)).fetchall()}
     created = []
     _eff_done = set()
-    def _record_effect(sub_id, product_id, days_added, created_sub, prev):
+    def _record_effect(sub_id, product_id, days_added, created_sub, prev, secs_added=0):
+        _vals = (order["id"], sub_id, product_id, int(days_added), 1 if created_sub else 0,
+                 (prev["product_name"] if prev else None), (prev["plan_label"] if prev and "plan_label" in prev.keys() else None),
+                 (int(prev["plan_days"] or 0) if prev and "plan_days" in prev.keys() else None),
+                 (prev["order_id"] if prev else None), now)
         try:
-            c.execute("INSERT INTO order_sub_effects(order_id,sub_id,product_id,days_added,created_sub,prev_product_name,prev_plan_label,prev_plan_days,prev_order_id,undone,created_at) VALUES(?,?,?,?,?,?,?,?,?,0,?)",
-                      (order["id"], sub_id, product_id, int(days_added), 1 if created_sub else 0,
-                       (prev["product_name"] if prev else None), (prev["plan_label"] if prev and "plan_label" in prev.keys() else None),
-                       (int(prev["plan_days"] or 0) if prev and "plan_days" in prev.keys() else None),
-                       (prev["order_id"] if prev else None), now))
+            c.execute("INSERT INTO order_sub_effects(order_id,sub_id,product_id,days_added,secs_added,created_sub,prev_product_name,prev_plan_label,prev_plan_days,prev_order_id,undone,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,0,?)",
+                      (_vals[0], _vals[1], _vals[2], _vals[3], int(secs_added), _vals[4], _vals[5], _vals[6], _vals[7], _vals[8], _vals[9]))
         except Exception:
-            pass
+            try:
+                c.execute("INSERT INTO order_sub_effects(order_id,sub_id,product_id,days_added,created_sub,prev_product_name,prev_plan_label,prev_plan_days,prev_order_id,undone,created_at) VALUES(?,?,?,?,?,?,?,?,?,0,?)", _vals)
+            except Exception:
+                pass
     for it in items:
         if it["product_id"] in _already: continue
         dur = int(it["duration_days"] or 0) or int(it["pdur"] or 0)
@@ -1183,15 +1190,19 @@ def activate_subscriptions(c, order):
             if existing:
                 new_exp = int(existing["expires_at"]) + (_trial_secs or dur * 86400)
                 if int(existing["order_id"] or 0) != int(order["id"]) and existing["id"] not in _eff_done:
-                    _record_effect(existing["id"], it["product_id"], dur * int(it["qty"]), False, existing)
+                    _record_effect(existing["id"], it["product_id"], dur * int(it["qty"]), False, existing, secs_added=(_trial_secs or dur * 86400) * int(it["qty"]))
                     _eff_done.add(existing["id"])
-                c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], it["name"], _pdays, _plabel, existing["id"]))
+                if _trial_secs:
+                    # Prova che allunga un servizio pagato: il piano pagato resta quello vero.
+                    c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], existing["id"]))
+                else:
+                    c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], it["name"], _pdays, _plabel, existing["id"]))
                 created.append((it["name"], new_exp, True))
             else:
                 exp = now + (_trial_secs or dur * 86400)
                 _cur = c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at,plan_days,plan_label) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                           (_target_cid, it["product_id"], it["name"], order["id"], order["seller_admin_id"], now, exp, "active", now, _pdays, _plabel))
-                _record_effect(_cur.lastrowid, it["product_id"], dur * int(it["qty"]), True, None)
+                _record_effect(_cur.lastrowid, it["product_id"], dur * int(it["qty"]), True, None, secs_added=(_trial_secs or dur * 86400) * int(it["qty"]))
                 _eff_done.add(_cur.lastrowid)
                 created.append((it["name"], exp, False))
     return created
@@ -1392,7 +1403,7 @@ def expiry_job():
                     set_setting(c, "last_recap", _mk); c.commit()
                     _mstart = int(_dt(now_it.year, now_it.month, 1, tzinfo=ZoneInfo("Europe/Rome")).timestamp()) if False else now_ts2 - 31*86400
                     _rev = c.execute("SELECT COALESCE(SUM(total_cents),0) s, COUNT(*) n FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (_mstart,)).fetchone()
-                    _nb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY customer_id) WHERE fc>=?", (_mstart,)).fetchone()["n"]
+                    _nb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id) WHERE fc>=?", (_mstart,)).fetchone()["n"]
                     _exp = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (now_ts2 + 30*86400,)).fetchone()["n"]
                     _orow2 = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
                     _ochat2 = OWNER_CHAT_ID or ((_orow2["chat_id"] or _orow2["telegram_id"]) if _orow2 else "")
@@ -1406,7 +1417,7 @@ def expiry_job():
                     lav = c.execute("SELECT COUNT(*) n FROM orders WHERE status='In lavorazione'").fetchone()["n"]
                     exp3 = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (now_ts + 3*86400,)).fetchone()["n"]
                     newc = c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=? AND ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))", (day_ago,)).fetchone()["n"]
-                    newb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY customer_id) WHERE fc>=?", (day_ago,)).fetchone()["n"]
+                    newb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id) WHERE fc>=?", (day_ago,)).fetchone()["n"]
                     try: newr = c.execute("SELECT COUNT(*) n, COALESCE(AVG(stars),0) a FROM reviews WHERE created_at>=?", (day_ago,)).fetchone()
                     except Exception: newr = {"n": 0, "a": 0}
                     orow = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
@@ -1976,7 +1987,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cr", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cs", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2145,7 +2156,7 @@ def _products_load(admin):
     else:
         # Public catalog: never show nameless or 0 € rows (e.g. leftover tests).
         rows = c.execute("SELECT * FROM products WHERE visible=1 AND TRIM(name)<>'' AND price_cents>0 ORDER BY category,name").fetchall()
-    sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT oi.product_id, COUNT(DISTINCT oi.order_id) q FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY oi.product_id").fetchall()}
+    sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT oi.product_id, COUNT(DISTINCT oi.order_id) q FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id").fetchall()}
     try: alerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM restock_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
     except Exception: alerts = {}
     try: _raw = {r["product_id"]: (float(r["a"] or 0), int(r["n"] or 0)) for r in c.execute("SELECT product_id, AVG(stars) a, COUNT(*) n FROM reviews WHERE visible=1 GROUP BY product_id").fetchall()}
@@ -2408,7 +2419,7 @@ def validate_coupon(c, code, customer_id, subtotal):
             # "Primo ordine" letterale: qualsiasi ordine precedente non
             # annullato/rifiutato/rimborsato (pendente incluso) lo consuma.
             # Se il primo ordine viene annullato, il coupon torna usabile.
-            done = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (customer_id,)).fetchone()["n"]
+            done = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') AND COALESCE(payment_method,'')<>'prova'", (customer_id,)).fetchone()["n"]
             if done: raise HTTPException(400, "Coupon valido solo sul primo ordine: hai già un ordine in corso o completato")
     amt = subtotal * int(cp["value"]) // 100 if cp["kind"] == "percent" else min(int(cp["value"]), subtotal)
     return cp, amt
@@ -2792,8 +2803,15 @@ def _undo_order_sub_effects(c, oid, r):
         for _e in _effs:
             _sub = c.execute("SELECT * FROM subscriptions WHERE id=?", (_e["sub_id"],)).fetchone()
             if _sub and _sub["status"] == "active":
-                _new_exp = int(_sub["expires_at"]) - int(_e["days_added"] or 0) * 86400
-                if _new_exp <= _now and int(_e["created_sub"] or 0) and int(_sub["order_id"] or 0) == int(oid):
+                _secs = 0
+                try: _secs = int(_e["secs_added"] or 0)
+                except Exception: _secs = 0
+                if not _secs: _secs = int(_e["days_added"] or 0) * 86400
+                _new_exp = int(_sub["expires_at"]) - _secs
+                if _secs == 0 and int(_e["created_sub"] or 0) and int(_sub["order_id"] or 0) == int(oid):
+                    # Effetto legacy senza secondi registrati (prova gratuita): il servizio nato da questo ordine sparisce.
+                    c.execute("DELETE FROM subscriptions WHERE id=?", (_sub["id"],))
+                elif _new_exp <= _now and int(_e["created_sub"] or 0) and int(_sub["order_id"] or 0) == int(oid):
                     # Servizio creato da questo stesso ordine: annullando
                     # l'ordine il servizio non deve restare come "scaduto".
                     c.execute("DELETE FROM subscriptions WHERE id=?", (_sub["id"],))
@@ -2840,7 +2858,7 @@ def _recomplete_compensations(c, oid, r, actor):
         if _mine >= int(_cp["max_per_customer"]):
             raise HTTPException(409, "Coupon già usato su un altro ordine: crea un nuovo ordine senza coupon o con le condizioni attuali.")
         if int(_cp["first_order"] or 0):
-            _prev = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND id<>? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') AND created_at<?", (r["customer_id"], oid, int(r["created_at"] or 0))).fetchone()["n"]
+            _prev = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND id<>? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') AND COALESCE(payment_method,'')<>'prova' AND created_at<?", (r["customer_id"], oid, int(r["created_at"] or 0))).fetchone()["n"]
             if _prev:
                 raise HTTPException(409, "Coupon valido solo sul primo ordine e questo non lo è più: crea un nuovo ordine.")
     _reserved = []
@@ -4067,7 +4085,7 @@ def _dashboard_load_inner():
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_day,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_week,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_month,
-      (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) buyers,
+      (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') buyers,
       (SELECT COALESCE(SUM(balance_cents),0) FROM customers) balances_total,
       (SELECT COUNT(*) FROM products WHERE visible=1) products_active,
       (SELECT COUNT(*) FROM products WHERE visible=1 AND stock=0) products_out,
@@ -4080,8 +4098,8 @@ def _dashboard_load_inner():
     """, (now - day, now - 7 * day, now - 30 * day, now, now, now + 3 * day)).fetchone()
     base = now - (now % day)
     r7 = {int(r["d"]): int(r["s"] or 0) for r in c.execute("SELECT CAST((created_at-?)/86400 AS INTEGER) d, SUM(total_cents) s FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY d", (base - 6 * day, base - 6 * day)).fetchall()}
-    top = c.execute("SELECT oi.name, COUNT(DISTINCT oi.order_id) q, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY oi.name ORDER BY q DESC, s DESC LIMIT 5").fetchall()
-    top_rev = c.execute("SELECT oi.name, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY oi.name ORDER BY s DESC LIMIT 5").fetchall()
+    top = c.execute("SELECT oi.name, COUNT(DISTINCT oi.order_id) q, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.name ORDER BY q DESC, s DESC LIMIT 5").fetchall()
+    top_rev = c.execute("SELECT oi.name, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.name ORDER BY s DESC LIMIT 5").fetchall()
     expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at<? ORDER BY s.expires_at LIMIT 10", (now + 7 * day,)).fetchall()
     inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY cu.id HAVING last_o<? LIMIT 10", (now - 30 * day,)).fetchall()
     users = int(agg["users"] or 0); customers = int(agg["customers"] or 0)
