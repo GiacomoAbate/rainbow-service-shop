@@ -1997,7 +1997,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cw", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cx", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -3653,7 +3653,7 @@ def coupon_validate(body: dict, authorization: Optional[str] = Header(None), x_t
         cp, amt = validate_coupon(c, body.get("code", ""), cust["id"] if cust else None, int(body.get("subtotal_cents", 0)))
     finally:
         c.close()
-    return {"discount_cents": amt, "code": cp["code"] if cp else None}
+    return {"discount_cents": amt, "code": cp["code"] if cp else None, "kind": cp["kind"] if cp else None, "value": int(cp["value"]) if cp else 0}
 
 @app.get("/api/coupons")
 def coupons_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
