@@ -1825,7 +1825,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bv", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bx", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2722,7 +2722,19 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
             if int(_net) < int(r["balance_used_cents"]):
                 add_balance(c, r["customer_id"], int(r["balance_used_cents"]) - int(_net), "rimborso", f"Rimborso ordine #{oid}", oid, actor)
                 log_admin(c, actor, "balance_refund", f"ordine #{oid} {r['balance_used_cents']}")
-    c.commit(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close()
+    c.commit()
+    _cv = db()
+    try:
+        _chk = _cv.execute("SELECT status FROM orders WHERE id=?", (oid,)).fetchone()
+    finally:
+        _cv.close()
+    if not _chk or _chk["status"] != status:
+        # The write did not become visible (lost commit): retry the whole
+        # transition; the conditional UPDATE makes the retry safe and no
+        # notification has gone out yet.
+        c.close()
+        raise TimeoutError("commit non visibile")
+    r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); out = order_with_items(c, r); c.close()
     _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
     # Telegram notifications go out in the background: the tap must feel
     # instant, the message follows a moment later.

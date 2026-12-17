@@ -191,8 +191,11 @@ class _SharedTurso:
             # discard the stuck connection and rebuild instead of wedging.
             ex.shutdown(wait=False)
     def execute(self, sql, params=()):
+        _w = sql.lstrip()[:6].upper() in ("INSERT", "UPDATE", "DELETE", "REPLAC")
         try:
-            return self._run_timed(lambda: self._c.execute(sql, params))
+            _r = self._run_timed(lambda: self._c.execute(sql, params))
+            if _w: self._dirty = True
+            return _r
         except sqlite3.IntegrityError:
             raise
         except BaseException as _e:
@@ -211,7 +214,9 @@ class _SharedTurso:
             try:
                 self._c = self._run_timed(lambda: _TursoConn(), timeout=5)
                 self._c._overflow = _ovf
-                return self._run_timed(lambda: self._c.execute(sql, params))
+                _r = self._run_timed(lambda: self._c.execute(sql, params))
+                if _w: self._dirty = True
+                return _r
             except BaseException as _e2:
                 if isinstance(_e2, (KeyboardInterrupt, SystemExit, sqlite3.IntegrityError)):
                     raise
@@ -221,16 +226,38 @@ class _SharedTurso:
     def executescript(self, script):
         return self._c.executescript(script)
     def commit(self):
-        try: return self._run_timed(lambda: self._c.commit(), timeout=2.0)
-        except Exception: pass
+        # A commit must never fail silently: a swallowed commit error once
+        # rolled a completed order back to pending after its notifications
+        # had already gone out. Fail loudly so the caller retries the
+        # whole unit of work, and poison this connection.
+        try:
+            _r = self._run_timed(lambda: self._c.commit(), timeout=2.0)
+            self._dirty = False
+            return _r
         except BaseException as _e:
             if isinstance(_e, (KeyboardInterrupt, SystemExit)):
                 raise
+            self._dirty = True
+            self._poisoned = True
+            _note_failure()
             raise TimeoutError("db busy")
     def close(self):
         if getattr(self, "_closed", False):
             return
         self._closed = True
+        if getattr(self, "_poisoned", False) or getattr(self, "_dirty", False):
+            # Never return a connection with an open transaction to the
+            # pool: roll it back and drop it so no later request inherits
+            # (or silently loses) uncommitted writes.
+            try: self._c._conn.rollback()
+            except Exception: pass
+            try: self._c.close()
+            except Exception: pass
+            try:
+                with _pool_lock:
+                    _pool_made[0] = max(0, _pool_made[0] - 1)
+            except Exception: pass
+            return
         _pool_release(self._c)
 
 def connect(db_path):
