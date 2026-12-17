@@ -489,6 +489,17 @@ class _SharedTurso:
                         _pool_made[0] = max(0, _pool_made[0] - 1)
                 except BaseException: pass
             return
+        # End any read transaction before pooling: an idle-in-transaction
+        # pooled connection holds table locks that block DDL (ALTER) from
+        # a deploying instance (cn/cq "db busy" lesson).
+        try:
+            import concurrent.futures as _cf3
+            _ex3 = _cf3.ThreadPoolExecutor(max_workers=1)
+            try: _ex3.submit(self._c._conn.rollback).result(timeout=2)
+            except BaseException: pass
+            finally: _ex3.shutdown(wait=False)
+        except BaseException:
+            pass
         _pool_release(self._c)
 
 def connect(db_path):
