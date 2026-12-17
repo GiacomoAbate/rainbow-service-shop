@@ -94,12 +94,12 @@ def _cached(key, ttl, fn):
 _last_mutation = [0.0]
 def _bust_lists():
     _last_mutation[0] = time.time()
-    _cache_bust("orders_*", "subs_*", "customers_list", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard")
+    _cache_bust("orders_*", "subs_*", "customers_list", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard", "logs_list")
     # Some endpoints bust before their commit lands; a background refresh
     # in between could re-cache pre-commit data. Bust again shortly after
     # so the committed state always wins.
     def _again():
-        _cache_bust("orders_*", "subs_*", "customers_list", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard")
+        _cache_bust("orders_*", "subs_*", "customers_list", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard", "logs_list")
     threading.Timer(2.0, _again).start()
 
 _cache_gen = {}
@@ -1845,7 +1845,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ch", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ci", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
