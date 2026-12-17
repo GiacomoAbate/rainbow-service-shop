@@ -547,6 +547,18 @@ def init_db():
         c.execute("UPDATE products SET photo_url='/static/crediti-emby.jpg' WHERE name='Crediti Emby'")
         c.execute("UPDATE products SET photo_url='/static/crediti-joytv.jpg' WHERE name='Crediti JOYTV'")
         c.execute("INSERT INTO settings(key,value) VALUES('photos_v3','1')")
+    _pcols = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
+    if _pcols and "seed_stars" not in _pcols:
+        c.execute("ALTER TABLE products ADD COLUMN seed_stars REAL DEFAULT 0")
+    if _pcols and "seed_count" not in _pcols:
+        c.execute("ALTER TABLE products ADD COLUMN seed_count INTEGER DEFAULT 0")
+    if _pcols and "trial_hours" not in _pcols:
+        c.execute("ALTER TABLE products ADD COLUMN trial_hours INTEGER DEFAULT 0")
+    if not c.execute("SELECT value FROM settings WHERE key='trial_v1'").fetchone():
+        c.execute("UPDATE products SET trial_hours=24 WHERE name='Emby'")
+        c.execute("UPDATE products SET trial_hours=1 WHERE name='JoyTV'")
+        c.execute("UPDATE products SET trial_hours=-1 WHERE name='NOWPTV'")
+        c.execute("INSERT INTO settings(key,value) VALUES('trial_v1','1')")
     if not c.execute("SELECT value FROM settings WHERE key='photos_v4'").fetchone():
         c.execute("UPDATE products SET photo_url='/static/emby-logo2.jpg' WHERE name='Emby'")
         c.execute("INSERT INTO settings(key,value) VALUES('photos_v4','1')")
@@ -1123,7 +1135,15 @@ def activate_subscriptions(c, order):
     for it in items:
         if it["product_id"] in _already: continue
         dur = int(it["duration_days"] or 0) or int(it["pdur"] or 0)
-        if dur <= 0: continue
+        _trial_secs = 0
+        try:
+            if str(it["plan_label"] or "").startswith("Prova"):
+                _th = c.execute("SELECT trial_hours FROM products WHERE id=?", (it["product_id"],)).fetchone()
+                _hv = int(_th["trial_hours"] or 0) if _th else 0
+                _trial_secs = (24 if _hv == -1 else _hv) * 3600
+        except Exception:
+            _trial_secs = 0
+        if dur <= 0 and not _trial_secs: continue
         for _ in range(int(it["qty"])):
             existing = c.execute("SELECT * FROM subscriptions WHERE customer_id=? AND product_id=? AND status='active' AND expires_at>? ORDER BY expires_at DESC", (_target_cid, it["product_id"], now)).fetchone()
             _pdays = 0
@@ -1134,14 +1154,14 @@ def activate_subscriptions(c, order):
             try: _plabel = str(it["plan_label"] or "")
             except Exception: _plabel = ""
             if existing:
-                new_exp = int(existing["expires_at"]) + dur * 86400
+                new_exp = int(existing["expires_at"]) + (_trial_secs or dur * 86400)
                 if int(existing["order_id"] or 0) != int(order["id"]) and existing["id"] not in _eff_done:
                     _record_effect(existing["id"], it["product_id"], dur * int(it["qty"]), False, existing)
                     _eff_done.add(existing["id"])
                 c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], it["name"], _pdays, _plabel, existing["id"]))
                 created.append((it["name"], new_exp, True))
             else:
-                exp = now + dur * 86400
+                exp = now + (_trial_secs or dur * 86400)
                 _cur = c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at,plan_days,plan_label) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                           (_target_cid, it["product_id"], it["name"], order["id"], order["seller_admin_id"], now, exp, "active", now, _pdays, _plabel))
                 _record_effect(_cur.lastrowid, it["product_id"], dur * int(it["qty"]), True, None)
@@ -1586,7 +1606,7 @@ class Login(BaseModel):
 class ProductIn(BaseModel):
     name: str; price_cents: int; compare_at_cents: Optional[int] = None
     description: str = ""; description_en: str = ""; category: str = "Generale"; stock: int = 0
-    photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []; credit_tiers: list = []; credit_mode: str = "fasce"
+    photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []; credit_tiers: list = []; credit_mode: str = "fasce"; seed_stars: float = 0; seed_count: int = 0; trial_hours: int = 0
 
 def clean_tiers(tiers):
     out = []
@@ -1929,7 +1949,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cp", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cq", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2101,8 +2121,15 @@ def _products_load(admin):
     sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT oi.product_id, COUNT(DISTINCT oi.order_id) q FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY oi.product_id").fetchall()}
     try: alerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM restock_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
     except Exception: alerts = {}
-    try: ratings = {r["product_id"]: (round(float(r["a"] or 0), 1), int(r["n"] or 0)) for r in c.execute("SELECT product_id, AVG(stars) a, COUNT(*) n FROM reviews WHERE visible=1 GROUP BY product_id").fetchall()}
-    except Exception: ratings = {}
+    try: _raw = {r["product_id"]: (float(r["a"] or 0), int(r["n"] or 0)) for r in c.execute("SELECT product_id, AVG(stars) a, COUNT(*) n FROM reviews WHERE visible=1 GROUP BY product_id").fetchall()}
+    except Exception: _raw = {}
+    ratings = {}
+    for r in rows:
+        _ss = float(r["seed_stars"] or 0) if "seed_stars" in r.keys() else 0
+        _sc = int(r["seed_count"] or 0) if "seed_count" in r.keys() else 0
+        _a, _n = _raw.get(r["id"], (0, 0))
+        _tot = _sc + _n
+        ratings[r["id"]] = (round((_ss * _sc + _a * _n) / _tot, 1) if _tot else 0, _tot)
     c.close()
     out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0), "alerts": alerts.get(r["id"], 0), "rating_avg": ratings.get(r["id"], (0, 0))[0], "rating_count": ratings.get(r["id"], (0, 0))[1]} for r in rows]}
     return out
@@ -2141,8 +2168,8 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
     _cat = _normalize_category(c, body.category)
-    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en))
+    cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en,seed_stars,seed_count,trial_hours) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), int(body.trial_hours or 0)))
     log_admin(c, admin["username"], "product_create", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     _cache_bust("categories_list")
@@ -2166,6 +2193,57 @@ def notify_me(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
         c.execute("INSERT INTO restock_alerts(product_id,customer_id,telegram_id,created_at) VALUES(?,?,?,?)", (pid, cust["id"], tid, int(time.time())))
     c.commit(); c.close(); return {"ok": True, "already": bool(ex)}
 
+class TrialIn(BaseModel):
+    product_id: int
+
+@app.post("/api/trial")
+def request_trial(body: TrialIn, x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram per la prova gratuita")
+    def _fn():
+        c = db()
+        pr = c.execute("SELECT * FROM products WHERE id=? AND visible=1", (body.product_id,)).fetchone()
+        if not pr: c.close(); raise HTTPException(404, "Prodotto non trovato")
+        _th = int(pr["trial_hours"] or 0)
+        if _th == 0: c.close(); raise HTTPException(400, "Prova gratuita non disponibile per questo prodotto")
+        _ex = c.execute("SELECT o.id FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.customer_id=? AND oi.product_id=? AND oi.plan_label LIKE 'Prova%' AND o.status NOT IN ('Annullato','Rifiutato','Rimborsato')", (cust["id"], body.product_id)).fetchone()
+        if _ex: c.close(); raise HTTPException(400, "Hai già usato la prova gratuita per questo prodotto")
+        _act = c.execute("SELECT id FROM subscriptions WHERE customer_id=? AND product_id=? AND status='active' AND expires_at>?", (cust["id"], body.product_id, int(time.time()))).fetchone()
+        if _act: c.close(); raise HTTPException(400, "Hai già questo servizio attivo")
+        _lbl = "Prova gratuita" if _th == -1 else (f"Prova { _th} ora" if _th == 1 else f"Prova {_th} ore")
+        _code = _new_order_code(c)
+        cur = c.execute("INSERT INTO orders(customer_id,customer_name,total_cents,status,created_at,public_code,payment_method) VALUES(?,?,?,?,?,?,?)",
+                        (cust["id"], cust["name"] or "Cliente", 0, "In attesa", int(time.time()), _code, "prova"))
+        oid = cur.lastrowid
+        c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_days,plan_label) VALUES(?,?,?,?,?,?,?,?)",
+                  (oid, body.product_id, pr["name"], 0, 1, 0, 0, _lbl))
+        c.commit()
+        o = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+        c.close()
+        return o, pr, _lbl
+    o, pr, _lbl = _db_retry(_fn)
+    _bust_lists()
+    # Avvisa il proprietario con i tasti ordine; il cliente riceve conferma.
+    try:
+        st = _settings_cached()
+        owner_chat = OWNER_CHAT_ID
+        if not owner_chat:
+            _c2 = db(); _or = _c2.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone(); _c2.close()
+            owner_chat = ((_or["chat_id"] or _or["telegram_id"]) if _or else "")
+        _who = esc_html(cust["name"] or "Cliente")
+        _un = ("@" + esc_html(str(tg.get("username") or ""))) if tg and tg.get("username") else ""
+        _msg = f"🎁 <b>Richiesta prova gratuita #{_ocode(o)}</b>\n\n👤 {_who} {_un}\n📺 {esc_html(pr['name'])} · {_lbl}\n\nCompleta l'ordine per attivarla, poi scrivi al cliente in assistenza."
+        _kb = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": f"ord:{o['id']}:Confermato"}, {"text": "🎉 Completa", "callback_data": f"ord:{o['id']}:Completato"}, {"text": "❌ Annulla", "callback_data": f"ord:{o['id']}:Annullato"}]]}
+        if owner_chat: notify_telegram(owner_chat, _msg, _kb)
+    except Exception:
+        pass
+    try:
+        _en = tg_lang(tg) == "en"
+        notify_telegram(str(cust["telegram_id"]), f"🎁 <b>Free trial requested!</b>\n{esc_html(pr['name'])} · {_lbl}\n\nWe will message you in support to activate it." if _en else f"🎁 <b>Prova gratuita richiesta!</b>\n{esc_html(pr['name'])} · {_lbl}\n\nTi scriviamo in assistenza per attivarla.")
+    except Exception:
+        pass
+    return {"ok": True, "order_id": o["id"], "code": _ocode(o)}
+
 @app.patch("/api/products/{pid}")
 def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     _cache_bust("products_pub"); _cache_bust("products_owner")
@@ -2180,8 +2258,8 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
     stock = -1 if tiers else body.stock
     _old = c.execute("SELECT stock FROM products WHERE id=?", (pid,)).fetchone()
     _cat = _normalize_category(c, body.category)
-    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=? WHERE id=?",
-              (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, pid))
+    c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=?,seed_stars=?,seed_count=?,trial_hours=? WHERE id=?",
+              (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), int(body.trial_hours or 0), pid))
     log_admin(c, admin["username"], "product_update", body.name)
     if _old and int(_old["stock"] or 0) == 0 and stock != 0:
         try:
@@ -4137,7 +4215,10 @@ def product_reviews(pid: int):
         c = db()
         rows = c.execute("SELECT r.stars, r.text, r.created_at, cu.name FROM reviews r LEFT JOIN customers cu ON cu.id=r.customer_id WHERE r.product_id=? AND r.visible=1 ORDER BY r.created_at DESC LIMIT 20", (pid,)).fetchall()
         agg = c.execute("SELECT AVG(stars) a, COUNT(*) n FROM reviews WHERE product_id=? AND visible=1", (pid,)).fetchone()
-        return {"avg": round(float(agg["a"] or 0), 1), "count": int(agg["n"] or 0),
+        _pr = c.execute("SELECT seed_stars, seed_count FROM products WHERE id=?", (pid,)).fetchone()
+        _ss = float(_pr["seed_stars"] or 0) if _pr else 0; _sc = int(_pr["seed_count"] or 0) if _pr else 0
+        _n = int(agg["n"] or 0); _tot = _sc + _n
+        return {"avg": round((_ss * _sc + float(agg["a"] or 0) * _n) / _tot, 1) if _tot else 0, "count": _tot,
                 "reviews": [{"stars": r["stars"], "text": r["text"] or "", "created_at": r["created_at"], "name": (r["name"] or "Cliente")} for r in rows]}
     return _db_retry(_fn)
 
