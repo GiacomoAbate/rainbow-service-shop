@@ -65,12 +65,12 @@ _REPLICA_PATH = os.environ.get("TURSO_REPLICA_PATH", "/tmp/shop-replica.db")
 _REPLICA_ON = os.environ.get("TURSO_REPLICA", "1") != "0"
 _replica_mode = [None]
 _sync_started = [False]
-def _replica_connect():
+def _replica_connect(do_sync=True):
     import libsql
     conn = libsql.connect(_REPLICA_PATH, sync_url=TURSO_URL, auth_token=TURSO_TOKEN)
     try: conn.execute("PRAGMA busy_timeout=3000")
     except BaseException: pass
-    conn.sync()
+    if do_sync: conn.sync()
     return conn
 _sync_dirty = [False]
 _sync_gen = [0]
@@ -108,7 +108,9 @@ class _TursoConn:
         self._conn = None
         if _REPLICA_ON:
             try:
-                self._conn = _replica_connect()
+                # Only the very first connection syncs (populates the file);
+                # later connections must never pay a sync inside a request.
+                self._conn = _replica_connect(do_sync=_replica_mode[0] is None)
                 if _replica_mode[0] is None:
                     _replica_mode[0] = "replica"
                     print("DB MODE: replica locale Turso (letture locali, sync 4s)", flush=True)
