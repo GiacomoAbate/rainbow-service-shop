@@ -426,6 +426,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, sort INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS subscriptions(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, product_id INTEGER, product_name TEXT NOT NULL, order_id INTEGER, seller_admin_id INTEGER, started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', credentials TEXT DEFAULT '', notified_3d INTEGER NOT NULL DEFAULT 0, notified_0d INTEGER NOT NULL DEFAULT 0, notified_expired INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, plan_days INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS balance_movements(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, delta_cents INTEGER NOT NULL, balance_after INTEGER NOT NULL, type TEXT NOT NULL, reason TEXT DEFAULT '', order_id INTEGER, actor TEXT DEFAULT '', created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS idempotency_keys(key TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS coupons(id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAULT 'percent', value INTEGER NOT NULL, expires_at INTEGER, max_uses INTEGER NOT NULL DEFAULT 0, max_per_customer INTEGER NOT NULL DEFAULT 1, min_order_cents INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS coupon_uses(id INTEGER PRIMARY KEY, coupon_id INTEGER NOT NULL, customer_id INTEGER, order_id INTEGER, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
@@ -1575,7 +1576,7 @@ class CouponIn(BaseModel):
     code: str; kind: str = "percent"; value: int; expires_at: Optional[int] = None
     max_uses: int = 0; max_per_customer: int = 1; min_order_cents: int = 0; active: bool = True; first_order: bool = False
 class BalanceAdjust(BaseModel):
-    delta_cents: int; reason: str = ""
+    delta_cents: int; reason: str = ""; client_key: str = ""
 class VipIn(BaseModel):
     level: str = ""
 class CredentialsIn(BaseModel):
@@ -1825,7 +1826,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ca", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cb", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -3015,6 +3016,7 @@ def cancel_my_order(oid: int, x_telegram_init_data: Optional[str] = Header(None)
     if not tg: raise HTTPException(401, "Apri il negozio da Telegram")
     c = db(); r = c.execute("SELECT o.status, cu.telegram_id FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.id=?", (oid,)).fetchone()
     if not r or str(r["telegram_id"]) != str(tg.get("id")): c.close(); raise HTTPException(404, "Ordine non trovato")
+    if r["status"] == "Annullato": c.close(); return {"ok": True, "already": True}
     if r["status"] not in ("In attesa", "Da verificare"): c.close(); raise HTTPException(400, "Questo ordine non può più essere annullato: scrivici in assistenza")
     c.close()
     apply_order_status(oid, "Annullato", "customer:" + str(tg.get("id")))
@@ -3087,7 +3089,9 @@ def _customers_load():
     c.close(); return {"customers": out}
 
 class CreditsAdjust(BaseModel):
-    delta: int; reason: str = ""
+    delta: int; reason: str = ""; client_key: str = ""
+class BlockIn(BaseModel):
+    blocked: Optional[bool] = None
 
 @app.patch("/api/customers/{cid}/credits-adjust")
 def credits_adjust(cid: int, body: CreditsAdjust, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -3096,19 +3100,22 @@ def credits_adjust(cid: int, body: CreditsAdjust, authorization: Optional[str] =
     if admin["role"] != "owner": raise HTTPException(403, "Solo il proprietario modifica i crediti")
     c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
+    _prev = _idem_claim(c, body.client_key, "credits_adjust")
+    if _prev is not None: return _prev
     new_val = max(0, int(r["credits"] or 0) + int(body.delta))
     c.execute("UPDATE customers SET credits=? WHERE id=?", (new_val, cid))
     log_admin(c, admin["username"], "credits_adjust", f"cliente {cid} {body.delta:+d} -> {new_val} {body.reason}")
+    _idem_finish(c, body.client_key, {"credits": new_val})
     c.commit(); c.close()
     return {"credits": new_val}
 
 @app.patch("/api/customers/{cid}/block")
-def block_customer(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+def block_customer(cid: int, body: Optional[BlockIn] = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     _bust_lists()
     require_perm(require_admin(authorization, x_telegram_init_data), "customers")
     c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
-    new_val = 0 if r["blocked"] else 1
+    new_val = (1 if body.blocked else 0) if (body is not None and body.blocked is not None) else (0 if r["blocked"] else 1)
     c.execute("UPDATE customers SET blocked=? WHERE id=?", (new_val, cid)); c.commit()
     r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone(); c.close()
     return {"customer": dict(r)}
@@ -3432,14 +3439,40 @@ def coupon_delete(cid: int, authorization: Optional[str] = Header(None), x_teleg
     log_admin(c, admin["username"], "coupon_delete", str(cid))
     c.commit(); c.close(); return {"ok": True}
 
+def _idem_get(c, key):
+    if not key: return None
+    try:
+        r = c.execute("SELECT result FROM idempotency_keys WHERE key=?", (key,)).fetchone()
+    except Exception:
+        return None
+    if not r: return None
+    try: return json.loads(r["result"] or "{}")
+    except Exception: return {}
+def _idem_claim(c, key, kind):
+    # Inserisce la chiave nella stessa transazione dell'effetto: se un'altra richiesta con la stessa chiave ha gia' committato, restituisce il suo risultato.
+    if not key: return None
+    try:
+        c.execute("INSERT INTO idempotency_keys(key,kind,result,created_at) VALUES(?,?,?,?)", (key, kind, "{}", int(time.time())))
+        return None
+    except Exception:
+        c.close()
+        c2 = db(); prev = _idem_get(c2, key); c2.close()
+        if prev: return prev
+        raise HTTPException(503, "Database momentaneamente lento")
+def _idem_finish(c, key, result):
+    if not key: return
+    c.execute("UPDATE idempotency_keys SET result=? WHERE key=?", (json.dumps(result), key))
 @app.patch("/api/customers/{cid}/balance-adjust")
 def balance_adjust(cid: int, body: BalanceAdjust, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
+    _prev = _idem_claim(c, body.client_key, "balance_adjust")
+    if _prev is not None: return _prev
     bal = add_balance(c, cid, body.delta_cents, "manuale", body.reason or ("Accredito" if body.delta_cents >= 0 else "Sottrazione"), None, admin["username"])
     log_admin(c, admin["username"], "balance_adjust", f"cliente {cid} {body.delta_cents}")
+    _idem_finish(c, body.client_key, {"balance_cents": bal})
     c.commit(); tid = r["telegram_id"]; c.close()
     if tid: notify_telegram(tid, f"{'➕' if body.delta_cents >= 0 else '➖'} <b>Balance updated</b>\\n\\nChange: <b>{eur_fmt(body.delta_cents)}</b>\\nCurrent balance: <b>{eur_fmt(bal)}</b>" if (r["lang"] or "it") == "en" else f"{'➕' if body.delta_cents >= 0 else '➖'} <b>Saldo aggiornato</b>\\n\\nVariazione: <b>{eur_fmt(body.delta_cents)}</b>\\nSaldo attuale: <b>{eur_fmt(bal)}</b>")
     return {"balance_cents": bal}

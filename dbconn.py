@@ -61,10 +61,48 @@ class _Cursor:
     def __iter__(self):
         return iter(self._rows)
 
+_REPLICA_PATH = os.environ.get("TURSO_REPLICA_PATH", "/tmp/shop-replica.db")
+_REPLICA_ON = os.environ.get("TURSO_REPLICA", "1") != "0"
+_replica_mode = [None]
+_sync_started = [False]
+def _replica_connect():
+    import libsql
+    conn = libsql.connect(_REPLICA_PATH, sync_url=TURSO_URL, auth_token=TURSO_TOKEN)
+    conn.sync()
+    return conn
+def _start_sync_loop():
+    if _sync_started[0]: return
+    _sync_started[0] = True
+    def _loop():
+        import time as _t
+        while True:
+            _t.sleep(4)
+            try:
+                c = _replica_connect()
+                try: c.sync()
+                finally: c.close()
+            except BaseException:
+                pass
+    _threading.Thread(target=_loop, daemon=True).start()
+
 class _TursoConn:
     def __init__(self):
         import libsql
-        self._conn = libsql.connect(TURSO_URL, auth_token=TURSO_TOKEN)
+        self._conn = None
+        if _REPLICA_ON:
+            try:
+                self._conn = _replica_connect()
+                if _replica_mode[0] is None:
+                    _replica_mode[0] = "replica"
+                    print("DB MODE: replica locale Turso (letture locali, sync 4s)", flush=True)
+                    _start_sync_loop()
+            except BaseException:
+                self._conn = None
+        if self._conn is None:
+            self._conn = libsql.connect(TURSO_URL, auth_token=TURSO_TOKEN)
+            if _replica_mode[0] is None:
+                _replica_mode[0] = "remote"
+                print("DB MODE: remoto Turso (fallback)", flush=True)
     def execute(self, sql, params=()):
         try:
             cur = self._conn.execute(sql, tuple(params))
@@ -86,8 +124,10 @@ class _TursoConn:
                 self.execute(stmt)
         self.commit()
     def commit(self):
-        try: self._conn.commit()
-        except Exception: pass
+        self._conn.commit()
+        if _replica_mode[0] == "replica":
+            try: self._conn.sync()
+            except BaseException: pass
     def close(self):
         try: self._conn.close()
         except Exception: pass
