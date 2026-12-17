@@ -1826,7 +1826,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ce", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cf", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -3988,12 +3988,12 @@ def _backups_load():
     rows = c.execute("SELECT id,created_at,size_bytes FROM backups ORDER BY id DESC").fetchall()
     c.close(); return {"backups": [dict(r) for r in rows]}
 
-_backup_running = {"on": False}
+_backup_running = {"on": False, "last": 0}
 
 @app.post("/api/backups")
 def create_backup(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
-    if _backup_running["on"]:
+    if _backup_running["on"] or time.time() - _backup_running.get("last", 0) < 30:
         return {"ok": True, "started": False, "running": True}
     _backup_running["on"] = True
     def _job():
@@ -4005,6 +4005,7 @@ def create_backup(authorization: Optional[str] = Header(None), x_telegram_init_d
             pass
         finally:
             _backup_running["on"] = False
+            _backup_running["last"] = time.time()
     threading.Thread(target=_job, daemon=True).start()
     return {"ok": True, "started": True}
 
