@@ -1825,7 +1825,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bx", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214by", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -3703,7 +3703,8 @@ def category_patch(cid: int, body: CategoryIn, authorization: Optional[str] = He
         if 0 <= _j < len(_all):
             c.execute("UPDATE categories SET sort=? WHERE id=?", (_all[_j]["sort"], cid))
             c.execute("UPDATE categories SET sort=? WHERE id=?", (_all[_idx]["sort"], _all[_j]["id"]))
-        log_admin(c, admin["username"], "category_move", str(cid))
+        _mvname = c.execute("SELECT name FROM categories WHERE id=?", (cid,)).fetchone()
+        log_admin(c, admin["username"], "category_move", f"{(_mvname['name'] if _mvname else cid)} {'⬆️ su' if body.move=='up' else '⬇️ giù'}")
         c.commit(); r = c.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone(); c.close()
         _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
         return dict(r)
