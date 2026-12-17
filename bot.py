@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214bq") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214bt") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -920,15 +920,29 @@ def run_bot():
                     send(chat, "✅ Ordine ricevuto, grazie! Ti aggiorniamo qui sullo stato.", welcome_keyboard(admin_role(user.get("id"))))
                 else:
                     send_welcome(chat, user)
+    _poll_fails = 0
     while True:
         try:
             r = _http.get(f"{API}/getUpdates", params={"offset": offset, "timeout": 25, "allowed_updates": '["message","callback_query"]'}, timeout=35)
             data = r.json()
+            _poll_fails = 0
             for upd in data.get("result", []):
                 offset = upd["update_id"] + 1
                 _pool.submit(_dispatch, upd)
         except Exception as e:
-            print("Errore bot:", e); time.sleep(1)
+            # Timeout transitori: attesa crescente e, dopo 3 fallimenti di
+            # fila, connessioni ricreate (quelle vecchie possono restare
+            # appese e far fallire anche i tentativi successivi).
+            _poll_fails += 1
+            print("Errore bot:", e)
+            if _poll_fails >= 3:
+                try:
+                    _http.close()
+                except Exception:
+                    pass
+                globals()["_http"] = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=20, max_keepalive_connections=10))
+                _poll_fails = 0
+            time.sleep(min(2 ** _poll_fails, 15))
 
 if __name__ == "__main__":
     run_bot()

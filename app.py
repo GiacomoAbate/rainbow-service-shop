@@ -1586,11 +1586,16 @@ class SettingsIn(BaseModel):
 
 # ---------- Routes ----------
 _health_cache = [0.0, True]
+_health_fails = [0]
 @app.get("/api/health")
 def health():
     # Segnala anche la salute del database (controllo leggero, in cache 30s):
     # il monitoraggio esterno puo cosi accorgersi di un database inceppato.
-    if time.time() - _health_cache[0] > 30:
+    # Un singolo ping lento non dichiara il database giu: servono 2 fallimenti
+    # consecutivi (ping fino a 4s), e un fallimento si ricontrolla dopo 5s
+    # invece di restare in cache 30s.
+    _ttl = 30 if _health_cache[1] else 5
+    if time.time() - _health_cache[0] > _ttl:
         ok = True
         try:
             from concurrent.futures import ThreadPoolExecutor as _TPE
@@ -1598,12 +1603,17 @@ def health():
             try:
                 def _ping():
                     c = db(); c.execute("SELECT 1").fetchone(); c.close()
-                _ex.submit(_ping).result(timeout=1.5)
+                _ex.submit(_ping).result(timeout=4)
             finally:
                 _ex.shutdown(wait=False)
         except Exception:
             ok = False
-        _health_cache[0] = time.time(); _health_cache[1] = ok
+        if ok:
+            _health_fails[0] = 0; _health_cache[1] = True
+        else:
+            _health_fails[0] += 1
+            _health_cache[1] = _health_fails[0] < 2
+        _health_cache[0] = time.time()
     if not _health_cache[1]:
         return JSONResponse({"ok": False, "db": "down"}, status_code=503)
     return {"ok": True}
@@ -1803,7 +1813,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bq", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bt", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2307,7 +2317,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
             if _tot is None:
                 _ranges = ", ".join(f"{t['min']}–{t['max']}" if t["max"] else f"{t['min']}+" for t in tiers)
                 c.close(); raise HTTPException(400, f"Quantità crediti non valida per {p['name']}: fasce disponibili {_ranges}")
-            price = promo_price(st, _tot); dur = 0; bqty = promo_credit_bonus(st, it.qty)
+            price = _tot; dur = 0; bqty = promo_credit_bonus(st, it.qty)
             _lvl = credit_level(tiers, it.qty)
             iname = f"{p['name']} ({it.qty} crediti" + (f" · {_lvl}" if _lvl else "") + ")" + (f" +{bqty} gratis 🎁" if bqty else ""); plabel = "crediti"
             subtotal += price; credits_subtotal += price
@@ -2912,7 +2922,7 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
         _mode = (p["credit_mode"] or "fasce") if "credit_mode" in p.keys() else "fasce"
         _tot = credit_total(tiers, _mode, body.qty)
         if _tot is None: c.close(); raise HTTPException(400, "Quantità crediti non valida per le fasce")
-        price = promo_price(st, _tot); dur = 0; bqty = promo_credit_bonus(st, body.qty)
+        price = _tot; dur = 0; bqty = promo_credit_bonus(st, body.qty)
         _lvl = credit_level(tiers, body.qty)
         iname = f"{p['name']} ({body.qty} crediti" + (f" · {_lvl}" if _lvl else "") + ")" + (f" +{bqty} gratis 🎁" if bqty else ""); plabel = "crediti"
         total = price
