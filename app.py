@@ -49,6 +49,7 @@ async def _static_cache_headers(request, call_next):
     # versione il contenuto non cambia mai, quindi cache lunga e immutabile.
     # Cosi le aperture successive non richiedono nemmeno la rivalidazione
     # di rete (utile con 5G debole). Ogni deploy cambia la versione.
+    _last_request[0] = time.time()
     resp = await call_next(request)
     path = request.url.path
     if path == "/static/shop.js" or path == "/welcome.jpg":
@@ -92,6 +93,7 @@ def _cached(key, ttl, fn):
     val = fn(); _resp_cache[key] = (now, val); return val
 
 _last_mutation = [0.0]
+_last_request = [0.0]
 def _bust_lists():
     _last_mutation[0] = time.time()
     _cache_bust("orders_*", "subs_*", "customers_list", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard", "logs_list")
@@ -279,7 +281,7 @@ async def _guarded(request, call_next, ip):
     if path == "/api/auth/login" and not _rate_ok(f"login:{ip}", 20):
         return _JR({"detail": "Troppi tentativi di accesso: riprova tra poco"}, status_code=429)
     _osec = os.environ.get("ORIGIN_SECRET", "")
-    if _osec and path != "/api/health":
+    if _osec and path not in ("/api/health", "/api/ping"):
         import hmac as _hm
         if not _hm.compare_digest(request.headers.get("x-origin-secret", ""), _osec):
             if request.method == "GET" and (path == "/" or path.startswith("/static/") or path == "/welcome.jpg"):
@@ -483,6 +485,23 @@ def init_db():
         except Exception:
             pass
         c.execute("INSERT INTO settings(key,value) VALUES('ghost_sub_v2','1')")
+    if not c.execute("SELECT value FROM settings WHERE key='reset_launch_v1'").fetchone():
+        # Reset di lancio (richiesto da Giacomo il 2026-12-17): ordini,
+        # servizi, movimenti e statistiche di prova azzerati; restano
+        # prodotti, categorie, coupon, annunci, impostazioni e clienti
+        # (con contatori a zero, codici referral invariati).
+        for _t in ("order_sub_effects", "order_proofs", "order_items", "orders",
+                   "subscriptions", "balance_movements", "coupon_uses", "referrals",
+                   "cart_state", "restock_alerts", "admin_logs"):
+            try:
+                c.execute(f"DELETE FROM {_t}")
+            except Exception:
+                pass
+        try:
+            c.execute("UPDATE customers SET balance_cents=0, credits=0, vip_override=NULL, last_bonus_claim=0")
+        except Exception:
+            pass
+        c.execute("INSERT INTO settings(key,value) VALUES('reset_launch_v1','1')")
     vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
     if not vmig:
         c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
@@ -1406,6 +1425,15 @@ def _warm_caches():
         # briefly after any change so taps never queue behind it.
         if time.time() - _last_mutation[0] < 6:
             return
+        # Su Neon gratuito il calcolo si sospende dopo 5 minuti di quiete
+        # e le ore mensili sono limitate: senza traffico recente niente
+        # riscaldamento, le cache rispondono e si aggiornano alla richiesta.
+        try:
+            import dbconn as _dbc_idle
+            if _dbc_idle.PG_MODE and time.time() - _last_request[0] > 240:
+                return
+        except Exception:
+            pass
         threading.Thread(target=_seed_admin_cache, daemon=True).start()
         threading.Thread(target=_seed_cust_cache, daemon=True).start()
         for _fn in _jobs():
@@ -1619,6 +1647,12 @@ class SettingsIn(BaseModel):
 # ---------- Routes ----------
 _health_cache = [0.0, True]
 _health_fails = [0]
+@app.get("/api/ping")
+def ping():
+    # Solo processo sveglio, niente database: i keep-alive lo usano per
+    # tenere sveglio Render senza consumare le ore di calcolo Neon.
+    return {"ok": True}
+
 @app.get("/api/health")
 def health():
     # Segnala anche la salute del database (controllo leggero, in cache 30s):
@@ -1652,7 +1686,7 @@ def health():
 
 def _keepalive_loop():
     import httpx
-    url = PUBLIC_URL + "/api/health"
+    url = PUBLIC_URL + "/api/ping"
     while True:
         time.sleep(600)
         try: httpx.get(url, timeout=20)
@@ -1845,7 +1879,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ci", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cj", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
