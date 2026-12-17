@@ -68,21 +68,36 @@ _sync_started = [False]
 def _replica_connect():
     import libsql
     conn = libsql.connect(_REPLICA_PATH, sync_url=TURSO_URL, auth_token=TURSO_TOKEN)
+    try: conn.execute("PRAGMA busy_timeout=3000")
+    except BaseException: pass
     conn.sync()
     return conn
+_sync_dirty = [False]
+_sync_gen = [0]
 def _start_sync_loop():
     if _sync_started[0]: return
     _sync_started[0] = True
     def _loop():
-        import time as _t
+        import time as _t, concurrent.futures as _cf
+        _conn = [None]
         while True:
-            _t.sleep(4)
+            _t.sleep(1 if _sync_dirty[0] else 4)
             try:
-                c = _replica_connect()
-                try: c.sync()
-                finally: c.close()
+                if _conn[0] is None:
+                    _conn[0] = _replica_connect()
+                _sync_dirty[0] = False
+                _ex = _cf.ThreadPoolExecutor(max_workers=1)
+                try:
+                    _ex.submit(_conn[0].sync).result(timeout=8)
+                    _sync_gen[0] += 1
+                except BaseException:
+                    try: _conn[0].close()
+                    except BaseException: pass
+                    _conn[0] = None
+                finally:
+                    _ex.shutdown(wait=False)
             except BaseException:
-                pass
+                _conn[0] = None
     _threading.Thread(target=_loop, daemon=True).start()
 
 class _TursoConn:
@@ -126,8 +141,7 @@ class _TursoConn:
     def commit(self):
         self._conn.commit()
         if _replica_mode[0] == "replica":
-            try: self._conn.sync()
-            except BaseException: pass
+            _sync_dirty[0] = True
     def close(self):
         try: self._conn.close()
         except Exception: pass
@@ -177,11 +191,25 @@ def _pool_release(conn):
         return
     _pool.put(conn)
 
+_WRITE_LOCK = _threading.Lock()
 class _SharedTurso:
     """A pooled Turso connection: up to 4 in parallel, each with hard timeouts."""
     def __init__(self):
         self._c = _pool_acquire(lambda: self._run_timed(lambda: _TursoConn(), timeout=5))
         self._closed = False
+        self._wlock = False
+    def _acquire_wlock(self):
+        if self._wlock or _replica_mode[0] != "replica": return
+        _bl = _budget_left()
+        _to = 5.0 if _bl is None else max(0.2, min(5.0, _bl))
+        if not _WRITE_LOCK.acquire(timeout=_to):
+            raise TimeoutError("db busy")
+        self._wlock = True
+    def _release_wlock(self):
+        if getattr(self, "_wlock", False):
+            self._wlock = False
+            try: _WRITE_LOCK.release()
+            except Exception: pass
     def __del__(self):
         try:
             if not getattr(self, "_closed", True):
@@ -232,6 +260,7 @@ class _SharedTurso:
             ex.shutdown(wait=False)
     def execute(self, sql, params=()):
         _w = sql.lstrip()[:6].upper() in ("INSERT", "UPDATE", "DELETE", "REPLAC")
+        if _w: self._acquire_wlock()
         try:
             _r = self._run_timed(lambda: self._c.execute(sql, params))
             if _w: self._dirty = True
@@ -273,18 +302,21 @@ class _SharedTurso:
         try:
             _r = self._run_timed(lambda: self._c.commit(), timeout=2.0)
             self._dirty = False
+            self._release_wlock()
             return _r
         except BaseException as _e:
             if isinstance(_e, (KeyboardInterrupt, SystemExit)):
                 raise
             self._dirty = True
             self._poisoned = True
+            self._release_wlock()
             _note_failure()
             raise TimeoutError("db busy")
     def close(self):
         if getattr(self, "_closed", False):
             return
         self._closed = True
+        self._release_wlock()
         if getattr(self, "_poisoned", False) or getattr(self, "_dirty", False):
             # Never return a connection with an open transaction to the
             # pool: roll it back and drop it so no later request inherits
