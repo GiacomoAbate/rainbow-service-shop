@@ -529,12 +529,24 @@ def init_db():
     c.execute("CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, order_id INTEGER, stars INTEGER NOT NULL, text TEXT DEFAULT '', visible INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL)")
     _scols2 = [r["name"] for r in c.execute("PRAGMA table_info(subscriptions)").fetchall()]
     if _scols2 and "remind_at" not in _scols2:
-        c.execute("ALTER TABLE subscriptions ADD COLUMN remind_at INTEGER DEFAULT 0")
+        # During deploy overlap the old instance may briefly hold the
+        # table: retry instead of crashing the whole boot.
+        for _try in range(5):
+            try:
+                c.execute("ALTER TABLE subscriptions ADD COLUMN remind_at INTEGER DEFAULT 0")
+                break
+            except Exception:
+                if _try == 4: raise
+                time.sleep(2)
     if not c.execute("SELECT value FROM settings WHERE key='photos_v2'").fetchone():
         c.execute("UPDATE products SET photo_url='/static/emby-logo.jpg' WHERE name IN ('Emby','Crediti Emby')")
         c.execute("UPDATE products SET photo_url='/static/joytv-logo.jpg' WHERE name IN ('JoyTV','Crediti JOYTV')")
         c.execute("UPDATE products SET photo_url='/static/nowptv-logo.jpg' WHERE name='NOWPTV'")
         c.execute("INSERT INTO settings(key,value) VALUES('photos_v2','1')")
+    if not c.execute("SELECT value FROM settings WHERE key='photos_v3'").fetchone():
+        c.execute("UPDATE products SET photo_url='/static/crediti-emby.jpg' WHERE name='Crediti Emby'")
+        c.execute("UPDATE products SET photo_url='/static/crediti-joytv.jpg' WHERE name='Crediti JOYTV'")
+        c.execute("INSERT INTO settings(key,value) VALUES('photos_v3','1')")
     vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
     if not vmig:
         c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
@@ -1675,7 +1687,7 @@ class SettingsIn(BaseModel):
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
     vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None; vip_platinum_cents: Optional[str] = None; vip_platinum_pct: Optional[str] = None
-    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None
+    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None
 
 # ---------- Routes ----------
 _health_cache = [0.0, True]
@@ -1912,7 +1924,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cn", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214co", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2598,7 +2610,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     if tid:
         _en = tg_lang(tg) == "en"
         _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q)}</b>" for _, n, p, q, _d, _pl, _bq, _pd2 in items)
-        _ptxt = (st.get("payment_text_en") if _en else st.get("payment_text")) or ""
+        _ptxt = ((st.get("payment_text_en") if _en else st.get("payment_text")) or "") if str(st.get("pay_instructions_auto", "1")) == "1" else ""
         _pay = "" if paid else ("\n\n💳 <b>How to pay</b>\n" + fmt_to_html(_ptxt) if _ptxt.strip() else "\n\n💳 To pay, open <b>Payments</b> in the bot or message support: we activate your service right after payment.") if _en else ("\n\n💳 <b>Come pagare</b>\n" + fmt_to_html(_ptxt) if _ptxt.strip() else "\n\n💳 Per pagare apri <b>Pagamenti</b> nel bot o scrivici in assistenza: attiviamo il servizio subito dopo il pagamento.")
         _msg = (f"✅ <b>Order #{_oc} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{_pay}" if _en else f"✅ <b>Ordine #{_oc} ricevuto!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{_pay}")
         notify_telegram(tid, _msg, {"inline_keyboard": [[{"text": "💬 Support" if _en else "💬 Assistenza", "url": st.get("support_url") or "https://t.me/RainbowServiceShopBot"}]]})
