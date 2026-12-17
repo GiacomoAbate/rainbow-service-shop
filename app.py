@@ -526,6 +526,15 @@ def init_db():
         except Exception:
             pass
         c.execute("INSERT INTO settings(key,value) VALUES('reset_launch_v2','1')")
+    c.execute("CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, order_id INTEGER, stars INTEGER NOT NULL, text TEXT DEFAULT '', visible INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL)")
+    _scols2 = [r["name"] for r in c.execute("PRAGMA table_info(subscriptions)").fetchall()]
+    if _scols2 and "remind_at" not in _scols2:
+        c.execute("ALTER TABLE subscriptions ADD COLUMN remind_at INTEGER DEFAULT 0")
+    if not c.execute("SELECT value FROM settings WHERE key='photos_v2'").fetchone():
+        c.execute("UPDATE products SET photo_url='/static/emby-logo.jpg' WHERE name IN ('Emby','Crediti Emby')")
+        c.execute("UPDATE products SET photo_url='/static/joytv-logo.jpg' WHERE name IN ('JoyTV','Crediti JOYTV')")
+        c.execute("UPDATE products SET photo_url='/static/nowptv-logo.jpg' WHERE name='NOWPTV'")
+        c.execute("INSERT INTO settings(key,value) VALUES('photos_v2','1')")
     vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
     if not vmig:
         c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
@@ -1183,7 +1192,7 @@ def notify_customer_status(order, status):
     if (cust["lang"] or "it") == "en":
         msgs = {
             "Confermato": f"✅ <b>Order #{_ocode(order)} confirmed!</b>\nWe are preparing your service.",
-            "Completato": (f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support: we will load the credits onto your panel (if you don't have one yet, we will create it for you)." if _has_credits else f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support to receive your credentials."),
+            "Completato": (f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support: we will load the credits onto your panel (if you don't have one yet, we will create it for you).\n\n⭐ If you like, leave a review from your Profile in the shop!" if _has_credits else f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support to receive your credentials.\n\n⭐ If you like, leave a review from your Profile in the shop!"),
             "Annullato": f"❌ Order #{_ocode(order)} cancelled. Contact support for help.",
             "Rifiutato": f"❌ Order #{_ocode(order)} rejected. Contact support for help.",
             "Rimborsato": f"↩️ Order #{_ocode(order)} refunded.",
@@ -1191,7 +1200,7 @@ def notify_customer_status(order, status):
     else:
         msgs = {
             "Confermato": f"✅ <b>Ordine #{_ocode(order)} confermato!</b>\nStiamo preparando il tuo servizio.",
-            "Completato": (f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza: ti carichiamo i crediti sul tuo pannello (se non ce l'hai ancora, te lo creiamo noi)." if _has_credits else f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza per ricevere le credenziali."),
+            "Completato": (f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza: ti carichiamo i crediti sul tuo pannello (se non ce l'hai ancora, te lo creiamo noi).\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!" if _has_credits else f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza per ricevere le credenziali.\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!"),
             "Annullato": f"❌ Ordine #{_ocode(order)} annullato. Per assistenza scrivici qui.",
             "Rifiutato": f"❌ Ordine #{_ocode(order)} rifiutato. Per assistenza scrivici qui.",
             "Rimborsato": f"↩️ Ordine #{_ocode(order)} rimborsato.",
@@ -1903,7 +1912,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cm", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cn", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2075,8 +2084,10 @@ def _products_load(admin):
     sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT oi.product_id, COUNT(DISTINCT oi.order_id) q FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY oi.product_id").fetchall()}
     try: alerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM restock_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
     except Exception: alerts = {}
+    try: ratings = {r["product_id"]: (round(float(r["a"] or 0), 1), int(r["n"] or 0)) for r in c.execute("SELECT product_id, AVG(stars) a, COUNT(*) n FROM reviews WHERE visible=1 GROUP BY product_id").fetchall()}
+    except Exception: ratings = {}
     c.close()
-    out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0), "alerts": alerts.get(r["id"], 0)} for r in rows]}
+    out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0), "alerts": alerts.get(r["id"], 0), "rating_avg": ratings.get(r["id"], (0, 0))[0], "rating_count": ratings.get(r["id"], (0, 0))[1]} for r in rows]}
     return out
 
 def translate_it_en(text):
@@ -2587,7 +2598,8 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     if tid:
         _en = tg_lang(tg) == "en"
         _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q)}</b>" for _, n, p, q, _d, _pl, _bq, _pd2 in items)
-        _pay = "" if paid else ("\n\n💳 To pay, open <b>Payments</b> in the bot or message support: we activate your service right after payment." if _en else "\n\n💳 Per pagare apri <b>Pagamenti</b> nel bot o scrivici in assistenza: attiviamo il servizio subito dopo il pagamento.")
+        _ptxt = (st.get("payment_text_en") if _en else st.get("payment_text")) or ""
+        _pay = "" if paid else ("\n\n💳 <b>How to pay</b>\n" + fmt_to_html(_ptxt) if _ptxt.strip() else "\n\n💳 To pay, open <b>Payments</b> in the bot or message support: we activate your service right after payment.") if _en else ("\n\n💳 <b>Come pagare</b>\n" + fmt_to_html(_ptxt) if _ptxt.strip() else "\n\n💳 Per pagare apri <b>Pagamenti</b> nel bot o scrivici in assistenza: attiviamo il servizio subito dopo il pagamento.")
         _msg = (f"✅ <b>Order #{_oc} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{_pay}" if _en else f"✅ <b>Ordine #{_oc} ricevuto!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{_pay}")
         notify_telegram(tid, _msg, {"inline_keyboard": [[{"text": "💬 Support" if _en else "💬 Assistenza", "url": st.get("support_url") or "https://t.me/RainbowServiceShopBot"}]]})
     return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q, _d, _pl, _bq, _pd2 in items], "discount_cents": discount, "paid": paid}
@@ -4070,6 +4082,114 @@ def _backups_load():
     c.close(); return {"backups": [dict(r) for r in rows]}
 
 _backup_running = {"on": False, "last": 0}
+
+class ReviewIn(BaseModel):
+    product_id: int; order_id: int; stars: int; text: str = ""
+
+@app.post("/api/reviews")
+def create_review(body: ReviewIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    _admin_auth, tg = current_admin(authorization, x_telegram_init_data)
+    if not tg: raise HTTPException(401, "Apri il negozio da Telegram per recensire")
+    if body.stars < 1 or body.stars > 5: raise HTTPException(400, "Scegli da 1 a 5 stelle")
+    def _fn():
+        c = db()
+        cust = c.execute("SELECT * FROM customers WHERE telegram_id=?", (str(tg.get("id")),)).fetchone()
+        if not cust: raise HTTPException(404, "Cliente non trovato")
+        o = c.execute("SELECT * FROM orders WHERE id=? AND customer_id=?", (body.order_id, cust["id"])).fetchone()
+        if not o or o["status"] not in ("Completato", "Consegnato"): raise HTTPException(400, "Puoi recensire solo ordini completati")
+        it = c.execute("SELECT * FROM order_items WHERE order_id=? AND product_id=?", (body.order_id, body.product_id)).fetchone()
+        if not it: raise HTTPException(400, "Prodotto non presente in questo ordine")
+        _ex = c.execute("SELECT id FROM reviews WHERE order_id=? AND product_id=?", (body.order_id, body.product_id)).fetchone()
+        if _ex:
+            c.execute("UPDATE reviews SET stars=?, text=?, visible=1, created_at=? WHERE id=?", (body.stars, (body.text or "")[:500], int(time.time()), _ex["id"]))
+        else:
+            c.execute("INSERT INTO reviews(product_id,customer_id,order_id,stars,text,visible,created_at) VALUES(?,?,?,?,?,1,?)", (body.product_id, cust["id"], body.order_id, body.stars, (body.text or "")[:500], int(time.time())))
+        c.commit()
+        c.close()
+        return {"ok": True}
+    out = _db_retry(_fn)
+    _bust_lists()
+    return out
+
+@app.get("/api/products/{pid}/reviews")
+def product_reviews(pid: int):
+    def _fn():
+        c = db()
+        rows = c.execute("SELECT r.stars, r.text, r.created_at, cu.name FROM reviews r LEFT JOIN customers cu ON cu.id=r.customer_id WHERE r.product_id=? AND r.visible=1 ORDER BY r.created_at DESC LIMIT 20", (pid,)).fetchall()
+        agg = c.execute("SELECT AVG(stars) a, COUNT(*) n FROM reviews WHERE product_id=? AND visible=1", (pid,)).fetchone()
+        return {"avg": round(float(agg["a"] or 0), 1), "count": int(agg["n"] or 0),
+                "reviews": [{"stars": r["stars"], "text": r["text"] or "", "created_at": r["created_at"], "name": (r["name"] or "Cliente")} for r in rows]}
+    return _db_retry(_fn)
+
+@app.get("/api/admin/reviews")
+def admin_reviews(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data)
+    def _fn():
+        c = db()
+        rows = c.execute("SELECT r.*, p.name AS pname, cu.name AS cname, o.public_code FROM reviews r LEFT JOIN products p ON p.id=r.product_id LEFT JOIN customers cu ON cu.id=r.customer_id LEFT JOIN orders o ON o.id=r.order_id ORDER BY r.created_at DESC LIMIT 100").fetchall()
+        return {"reviews": [dict(r) for r in rows]}
+    return _db_retry(_fn)
+
+class ReviewMod(BaseModel):
+    visible: bool
+
+@app.patch("/api/admin/reviews/{rid}")
+def admin_review_mod(rid: int, body: ReviewMod, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data)
+    def _fn():
+        c = db()
+        c.execute("UPDATE reviews SET visible=? WHERE id=?", (1 if body.visible else 0, rid))
+        log_admin(c, admin["username"], "review_mod", f"recensione {rid} {'mostrata' if body.visible else 'nascosta'}")
+        c.commit()
+        c.close()
+        return {"ok": True}
+    out = _db_retry(_fn)
+    _bust_lists()
+    return out
+
+@app.delete("/api/admin/reviews/{rid}")
+def admin_review_del(rid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    def _fn():
+        c = db()
+        c.execute("DELETE FROM reviews WHERE id=?", (rid,))
+        log_admin(c, admin["username"], "review_del", f"recensione {rid} eliminata")
+        c.commit()
+        c.close()
+        return {"ok": True}
+    out = _db_retry(_fn)
+    _bust_lists()
+    return out
+
+@app.get("/api/admin/expiring")
+def admin_expiring(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data)
+    def _fn():
+        c = db()
+        now = int(time.time())
+        rows = c.execute("SELECT s.id, s.product_name, s.expires_at, s.status, s.remind_at, cu.name AS cname, cu.telegram_id FROM subscriptions s LEFT JOIN customers cu ON cu.id=s.customer_id WHERE s.expires_at>=? AND s.expires_at<=? ORDER BY s.expires_at", (now - 3 * 86400, now + 7 * 86400)).fetchall()
+        return {"expiring": [dict(r) | {"days_left": (int(r["expires_at"]) - now) // 86400} for r in rows]}
+    return _db_retry(_fn)
+
+@app.post("/api/admin/expiring/{sid}/remind")
+def admin_expiring_remind(sid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data)
+    def _fn():
+        c = db()
+        r = c.execute("SELECT s.*, cu.telegram_id, cu.lang FROM subscriptions s LEFT JOIN customers cu ON cu.id=s.customer_id WHERE s.id=?", (sid,)).fetchone()
+        if not r: raise HTTPException(404, "Servizio non trovato")
+        if int(r["remind_at"] or 0) > int(time.time()) - 20 * 3600: raise HTTPException(429, "Promemoria già inviato oggi")
+        c.execute("UPDATE subscriptions SET remind_at=? WHERE id=?", (int(time.time()), sid))
+        log_admin(c, admin["username"], "renew_remind", f"promemoria rinnovo servizio {sid}")
+        c.commit()
+        c.close()
+        return r
+    r = _db_retry(_fn)
+    if r["telegram_id"]:
+        _en = (r["lang"] or "it") == "en"
+        _dl = max(0, (int(r["expires_at"]) - int(time.time())) // 86400)
+        notify_telegram(r["telegram_id"], f"⏰ <b>Your {esc_html(r['product_name'])} expires in {_dl} days</b> ({fmt_date(r['expires_at'])}).\nRenew from the shop Profile to keep your remaining days!" if _en else f"⏰ <b>Il tuo {esc_html(r['product_name'])} scade tra {_dl} giorni</b> ({fmt_date(r['expires_at'])}).\nRinnova dal Profilo nel negozio per non perdere i giorni rimasti!")
+    return {"ok": True}
 
 @app.post("/api/backups")
 def create_backup(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
