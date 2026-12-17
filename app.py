@@ -547,6 +547,9 @@ def init_db():
         c.execute("UPDATE products SET photo_url='/static/crediti-emby.jpg' WHERE name='Crediti Emby'")
         c.execute("UPDATE products SET photo_url='/static/crediti-joytv.jpg' WHERE name='Crediti JOYTV'")
         c.execute("INSERT INTO settings(key,value) VALUES('photos_v3','1')")
+    if not c.execute("SELECT value FROM settings WHERE key='photos_v4'").fetchone():
+        c.execute("UPDATE products SET photo_url='/static/emby-logo2.jpg' WHERE name='Emby'")
+        c.execute("INSERT INTO settings(key,value) VALUES('photos_v4','1')")
     vmig = c.execute("SELECT value FROM settings WHERE key='vip_thresholds_v2'").fetchone()
     if not vmig:
         c.execute("INSERT INTO settings(key,value) VALUES('vip_silver_cents','5000') ON CONFLICT(key) DO UPDATE SET value='5000'")
@@ -1357,10 +1360,12 @@ def expiry_job():
                     exp3 = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (now_ts + 3*86400,)).fetchone()["n"]
                     newc = c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=? AND ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))", (day_ago,)).fetchone()["n"]
                     newb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY customer_id) WHERE fc>=?", (day_ago,)).fetchone()["n"]
+                    try: newr = c.execute("SELECT COUNT(*) n, COALESCE(AVG(stars),0) a FROM reviews WHERE created_at>=?", (day_ago,)).fetchone()
+                    except Exception: newr = {"n": 0, "a": 0}
                     orow = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
                     ochat = OWNER_CHAT_ID or ((orow["chat_id"] or orow["telegram_id"]) if orow else "")
                     if ochat:
-                        notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> · Incassi confermati: <b>{eur_fmt(o24['tot'])}</b>\n⏳ Ordini da gestire: <b>{pend}</b>{f' · 🔧 In lavorazione: <b>{lav}</b>' if lav else ''}\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n🙋 Nuovi utenti: <b>{newc}</b>\n🛍️ Nuovi clienti: <b>{newb}</b>\n\nBuona giornata! 🛍️")
+                        notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> · Incassi confermati: <b>{eur_fmt(o24['tot'])}</b>\n⏳ Ordini da gestire: <b>{pend}</b>{f' · 🔧 In lavorazione: <b>{lav}</b>' if lav else ''}\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n🙋 Nuovi utenti: <b>{newc}</b>\n🛍️ Nuovi clienti: <b>{newb}</b>{f'\n⭐ Nuove recensioni: <b>{newr['n']}</b> (media {str(round(float(newr['a']),1)).replace('.',',')})' if newr['n'] else ''}\n\nBuona giornata! 🛍️")
             except Exception:
                 pass
             c.close()
@@ -1508,7 +1513,7 @@ def _warm_caches():
 # ---------- Backup automatico ----------
 BACKUP_TABLES = ("settings", "categories", "products", "admins", "customers", "orders",
                  "order_items", "subscriptions", "balance_movements", "coupons",
-                 "coupon_uses", "referrals", "bot_users")
+                 "coupon_uses", "referrals", "bot_users", "reviews", "announcements")
 BACKUP_KEEP = 14          # backup giornalieri conservati nel database
 BACKUP_SEND_EVERY = 7 * 86400  # invio del file al proprietario su Telegram
 
@@ -1924,7 +1929,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214co", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cp", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -3460,6 +3465,7 @@ def _profile_load(cust):
             "suggestions": suggestions[:4], "recommended": recommended,
             "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400), "plan_days": _sub_plan_days(r)} for r in subs],
             "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT product_id, name, qty, price_cents, duration_days, plan_days, plan_label FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
+            "my_reviews": {f"{r['order_id']}_{r['product_id']}": r["stars"] for r in c.execute("SELECT order_id, product_id, stars FROM reviews WHERE customer_id=?", (_cid,)).fetchall()},
             "referral_code": ref_code, "referrals_total": ref_stats["total"], "referrals_valid": ref_stats["valid"],
             "bonus_daily_enabled": st.get("bonus_daily_enabled") == "1", "bonus_daily_cents": int(st.get("bonus_daily_cents", 10)),
             "vip_silver_cents": int(st.get("vip_silver_cents", 15000)), "vip_gold_cents": int(st.get("vip_gold_cents", 30000)), "vip_platinum_cents": int(st.get("vip_platinum_cents", 50000))}
@@ -3952,6 +3958,8 @@ def _dashboard_load_inner():
       (SELECT COUNT(*) FROM products WHERE visible=1 AND stock=0) products_out,
       (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at>?) subs_active,
       (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at BETWEEN ? AND ?) subs_expiring,
+      (SELECT COUNT(*) FROM reviews WHERE visible=1) reviews_count,
+      (SELECT COALESCE(AVG(stars),0) FROM reviews WHERE visible=1) reviews_avg,
       (SELECT COUNT(*) FROM referrals WHERE bonus_paid=1) referrals_valid,
       (SELECT COALESCE(SUM(delta_cents),0) FROM balance_movements WHERE type IN ('bonus','referral')) bonus_total
     """, (now - day, now - 7 * day, now - 30 * day, now, now, now + 3 * day)).fetchone()
