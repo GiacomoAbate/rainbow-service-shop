@@ -9,6 +9,27 @@ Secrets only from env: TURSO_DATABASE_URL, TURSO_AUTH_TOKEN.
 import os, sqlite3, threading
 import threading as _threading
 _DB_SEM = _threading.Semaphore(6)
+_tls = _threading.local()
+def set_deadline(ts):
+    _tls.deadline = ts
+def clear_deadline():
+    _tls.deadline = None
+def _budget_left():
+    d = getattr(_tls, "deadline", None)
+    return None if d is None else d - __import__("time").time()
+_fail_times = []
+_fail_lock = _threading.Lock()
+def _note_failure():
+    import time as _t
+    now = _t.time()
+    with _fail_lock:
+        _fail_times.append(now)
+        while _fail_times and _fail_times[0] < now - 60:
+            _fail_times.pop(0)
+        n = len(_fail_times)
+    if n >= 30:
+        print("WATCHDOG RESTART: troppi fallimenti DB in 60s", flush=True)
+        __import__("os")._exit(3)
 
 
 TURSO_URL = os.environ.get("TURSO_DATABASE_URL", "")
@@ -128,6 +149,11 @@ class _SharedTurso:
         except Exception:
             pass
     def _run_timed(self, fn, timeout=1.4):
+        _bl = _budget_left()
+        if _bl is not None:
+            if _bl <= 0.2:
+                raise TimeoutError("db busy")
+            timeout = min(timeout, _bl)
         import concurrent.futures
         # Global backpressure: at most _DB_SLOTS database operations run
         # at once. During a database stall, hung calls hold their slot
@@ -152,6 +178,7 @@ class _SharedTurso:
         try:
             return ex.submit(_wrapped).result(timeout=timeout)
         except concurrent.futures.TimeoutError:
+            _note_failure()
             # The driver call is hung: free the slot now (the worker's
             # late release becomes a no-op) so a stall episode cannot
             # permanently exhaust database capacity, and drop pooled
@@ -171,6 +198,12 @@ class _SharedTurso:
         except BaseException as _e:
             if isinstance(_e, (KeyboardInterrupt, SystemExit)):
                 raise
+            if getattr(self, "_rebuilt", False):
+                # One rebuild per request is enough: further failures fail
+                # fast so the request budget, not a rebuild tax per query,
+                # decides when to stop.
+                raise TimeoutError("db busy")
+            self._rebuilt = True
             # Dead/stuck connection (error or hang): discard it, rebuild, retry once.
             try: self._c.close()
             except Exception: pass

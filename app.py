@@ -60,18 +60,30 @@ async def _static_cache_headers(request, call_next):
 _resp_cache = {}
 def _db_retry(fn, tries=7):
     _deadline = time.time() + 14
+    try:
+        import dbconn as _dbc
+        _dbc.set_deadline(_deadline)
+    except Exception:
+        _dbc = None
     """Ride out short database stall episodes inside one request: a tap
     should succeed on the first try from the customer's point of view."""
     last = None
     for i in range(tries):
         try:
-            return fn()
+            _out = fn()
+            if _dbc is not None:
+                try: _dbc.clear_deadline()
+                except Exception: pass
+            return _out
         except TimeoutError as e:
             last = e
             if time.time() > _deadline:
                 break
             if i < tries - 1:
                 time.sleep(min(1.2 + i * 0.6, max(0.1, _deadline - time.time())))
+    if _dbc is not None:
+        try: _dbc.clear_deadline()
+        except Exception: pass
     raise last
 
 def _cached(key, ttl, fn):
@@ -1813,7 +1825,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214bt", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214bu", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2634,18 +2646,25 @@ def _order_lock(oid):
         return lk
 
 def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
-    with _order_lock(int(oid)):
+    _lk = _order_lock(int(oid))
+    if not _lk.acquire(timeout=6):
+        raise TimeoutError("order busy")
+    try:
         _t0 = time.time()
         _out = _apply_order_status_inner(oid, status, actor, seller_admin_id=seller_admin_id, admin=admin)
         _dt = time.time() - _t0
         if _dt > 3:
             print(f"SLOW STATUS: order={oid} status={status} dt={_dt:.1f}s", flush=True)
         return _out
+    finally:
+        _lk.release()
 
 def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=None):
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
+    if old_status == status and seller_admin_id is None:
+        out = order_with_items(c, r); c.close(); return out
     _gift_notify = None
     _err = _order_transition_error(old_status, status)
     if _err:
