@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214cr") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214cs") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -196,13 +196,13 @@ def segment_recipients(segment):
         if segment == "all":
             rows = c.execute("SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>''").fetchall()
         elif segment == "customers":
-            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' AND cu.blocked=0").fetchall()
+            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' AND cu.blocked=0").fetchall()
         elif segment == "expiring":
             rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at BETWEEN ? AND ?", (now, now + 7 * 86400)).fetchall()
         elif segment == "expired":
             rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='expired' OR s.expires_at<?", (now,)).fetchall()
         elif segment == "inactive":
-            rows = c.execute("SELECT cu.telegram_id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') WHERE cu.telegram_id IS NOT NULL GROUP BY cu.id HAVING MAX(o.created_at)<?", (now - 30 * 86400,)).fetchall()
+            rows = c.execute("SELECT cu.telegram_id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL GROUP BY cu.id HAVING MAX(o.created_at)<?", (now - 30 * 86400,)).fetchall()
         elif segment in ("silver", "gold"):
             rows_all = c.execute("SELECT * FROM customers WHERE telegram_id IS NOT NULL AND blocked=0").fetchall()
             keep = []
@@ -231,9 +231,9 @@ def users_text():
     try:
         c = db()
         tot = c.execute("SELECT COUNT(*) n FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))").fetchone()["n"]
-        cust = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')").fetchone()["n"]
+        cust = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'").fetchone()["n"]
         blocked = c.execute("SELECT COUNT(*) n FROM customers WHERE blocked=1").fetchone()["n"]
-        last = c.execute("SELECT c.name, c.telegram_id, b.username FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id WHERE c.id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) ORDER BY c.id DESC LIMIT 10").fetchall()
+        last = c.execute("SELECT c.name, c.telegram_id, b.username FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id WHERE c.id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') ORDER BY c.id DESC LIMIT 10").fetchall()
         c.close()
         lines = "\n".join(f"• {html.escape(r['name'] or '')}" + (f" (@{html.escape(r['username'])})" if r["username"] else "") for r in last) or "Nessun cliente ancora."
         return (f"👥 <b>Utenti e clienti</b>\n\n🙋 Utenti (aprono la mini app): <b>{tot}</b>\n🛍️ Clienti (hanno acquistato): <b>{cust}</b>\n🚫 Bloccati: <b>{blocked}</b>\n\n<b>Ultimi clienti:</b>\n{lines}")
