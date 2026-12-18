@@ -627,6 +627,8 @@ def init_db():
         _ddl_retry("ALTER TABLE products ADD COLUMN seed_stars REAL DEFAULT 0")
     if _pcols and "seed_count" not in _pcols:
         _ddl_retry("ALTER TABLE products ADD COLUMN seed_count INTEGER DEFAULT 0")
+    if _pcols and "seed_sales" not in _pcols:
+        _ddl_retry("ALTER TABLE products ADD COLUMN seed_sales INTEGER DEFAULT 0")
     if _pcols and "trial_hours" not in _pcols:
         _ddl_retry("ALTER TABLE products ADD COLUMN trial_hours INTEGER DEFAULT 0")
     _ocols3 = [r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
@@ -1740,7 +1742,7 @@ class Login(BaseModel):
 class ProductIn(BaseModel):
     name: str; price_cents: int; compare_at_cents: Optional[int] = None
     description: str = ""; description_en: str = ""; category: str = "Generale"; stock: int = 0
-    photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []; credit_tiers: list = []; credit_mode: str = "fasce"; seed_stars: float = 0; seed_count: int = 0; trial_hours: int = 0
+    photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []; credit_tiers: list = []; credit_mode: str = "fasce"; seed_stars: float = 0; seed_count: int = 0; seed_sales: int = 0; trial_hours: int = 0
 
 def clean_tiers(tiers):
     out = []
@@ -2083,7 +2085,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214df", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214dg", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2265,7 +2267,7 @@ def _products_load(admin):
         _tot = _sc + _n
         ratings[r["id"]] = (round((_ss * _sc + _a * _n) / _tot, 1) if _tot else 0, _tot)
     c.close()
-    out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0), "alerts": alerts.get(r["id"], 0), "rating_avg": ratings.get(r["id"], (0, 0))[0], "rating_count": ratings.get(r["id"], (0, 0))[1]} for r in rows]}
+    out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0) + (int(r["seed_sales"] or 0) if "seed_sales" in r.keys() else 0), "alerts": alerts.get(r["id"], 0), "rating_avg": ratings.get(r["id"], (0, 0))[0], "rating_count": ratings.get(r["id"], (0, 0))[1]} for r in rows]}
     return out
 
 def translate_it_en(text):
@@ -2302,9 +2304,9 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
     _cat = _normalize_category(c, body.category)
-    _seed = (max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), int(body.trial_hours or 0))
+    _seed = (max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), max(0, int(body.seed_sales or 0)), int(body.trial_hours or 0))
     try:
-        cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en,seed_stars,seed_count,trial_hours) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en,seed_stars,seed_count,seed_sales,trial_hours) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, *_seed))
     except Exception:
         cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -2411,9 +2413,9 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
     stock = -1 if tiers else body.stock
     _old = c.execute("SELECT stock FROM products WHERE id=?", (pid,)).fetchone()
     _cat = _normalize_category(c, body.category)
-    _seed = (max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), int(body.trial_hours or 0))
+    _seed = (max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), max(0, int(body.seed_sales or 0)), int(body.trial_hours or 0))
     try:
-        c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=?,seed_stars=?,seed_count=?,trial_hours=? WHERE id=?",
+        c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=?,seed_stars=?,seed_count=?,seed_sales=?,trial_hours=? WHERE id=?",
                   (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, *_seed, pid))
     except Exception:
         c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=? WHERE id=?",
