@@ -2083,7 +2083,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dd", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214de", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -4196,6 +4196,7 @@ def _dash_empty():
             "top_revenue": [], "top_views": [], "pending_old": 0,
             "revenue_7d": [{"day": "", "cents": 0}] * 7, "balances_total": 0,
             "products_active": 0, "products_out": 0, "subs_active": 0, "subs_expiring": 0,
+            "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "expiring": [], "inactive": []}
@@ -4241,6 +4242,8 @@ def _dashboard_load_inner():
       (SELECT COUNT(*) FROM products WHERE visible=1 AND stock=0) products_out,
       (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at>? AND COALESCE(plan_label,'') NOT LIKE 'Prova%') subs_active,
       (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at BETWEEN ? AND ? AND COALESCE(plan_label,'') NOT LIKE 'Prova%') subs_expiring,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND created_at>=? ) rev30,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND created_at>=? AND created_at<?) rev30prev,
       (SELECT COUNT(*) FROM orders WHERE COALESCE(payment_method,'')='prova') trials_req,
       (SELECT COUNT(*) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status IN ('Completato','Consegnato')) trials_done,
       (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status IN ('Completato','Consegnato') AND customer_id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova')) trials_conv,
@@ -4248,7 +4251,7 @@ def _dashboard_load_inner():
       (SELECT COALESCE(AVG(stars),0) FROM reviews WHERE visible=1) reviews_avg,
       (SELECT COUNT(*) FROM referrals WHERE bonus_paid=1) referrals_valid,
       (SELECT COALESCE(SUM(delta_cents),0) FROM balance_movements WHERE type IN ('bonus','referral')) bonus_total
-    """, (_midnight_it, now - 7 * day, now - 30 * day, now, now, now + 3 * day)).fetchone()
+    """, (_midnight_it, now - 7 * day, now - 30 * day, now, now, now + 3 * day, now - 30 * day, now - 60 * day, now - 30 * day)).fetchone()
     from datetime import datetime as _dt2, timedelta as _td2
     from zoneinfo import ZoneInfo as _ZI2
     _today_it = _dt2.now(_ZI2("Europe/Rome")).date()
@@ -4287,6 +4290,7 @@ def _dashboard_load_inner():
         "products_out": int(agg["products_out"] or 0),
         "subs_active": int(agg["subs_active"] or 0),
         "subs_expiring": int(agg["subs_expiring"] or 0),
+        "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "trials_req": int(agg["trials_req"] or 0), "trials_done": int(agg["trials_done"] or 0), "trials_conv": int(agg["trials_conv"] or 0),
         "reviews_count": int(agg["reviews_count"] or 0),
         "reviews_avg": float(agg["reviews_avg"] or 0),
