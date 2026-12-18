@@ -368,6 +368,7 @@ def init_db():
     c.execute("CREATE TABLE IF NOT EXISTS cart_state(customer_id INTEGER PRIMARY KEY, items TEXT DEFAULT '[]', updated_at INTEGER DEFAULT 0, reminded INTEGER DEFAULT 0)")
     _ocols2 = [r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
     if "reminded_at" not in _ocols2: c.execute("ALTER TABLE orders ADD COLUMN reminded_at INTEGER DEFAULT 0")
+    if "review_reminded" not in _ocols2: c.execute("ALTER TABLE orders ADD COLUMN review_reminded INTEGER DEFAULT 0")
     if "public_code" not in _ocols2:
         c.execute("ALTER TABLE orders ADD COLUMN public_code TEXT DEFAULT ''")
     try:
@@ -477,6 +478,14 @@ def init_db():
         except Exception:
             pass
         c.execute("INSERT INTO settings(key,value) VALUES('ghost_sub_v1','1')")
+    if not c.execute("SELECT value FROM settings WHERE key='views_reset_v1'").fetchone():
+        # Le visite prodotto accumulate durante le prove pre-lancio non
+        # devono sporcare le statistiche: si riparte da zero al lancio.
+        try:
+            c.execute("UPDATE products SET views=0")
+        except Exception:
+            pass
+        c.execute("INSERT INTO settings(key,value) VALUES('views_reset_v1','1')")
     if not c.execute("SELECT value FROM settings WHERE key='botusers_v1'").fetchone():
         # Registra in bot_users chi ha gia' aperto la mini app (clienti con
         # telegram_id) ma non ha mai premuto /start: il conteggio Utenti
@@ -538,6 +547,33 @@ def init_db():
         except Exception:
             pass
         c.execute("INSERT INTO settings(key,value) VALUES('reset_launch_v2','1')")
+    if not c.execute("SELECT value FROM settings WHERE key='cleanup_launch_v3'").fetchone():
+        # Pulizia finale pre-lancio (richiesta da Giacomo il 2026-12-18):
+        # elimina ordini di prova, recensione di prova, servizi e statistiche
+        # collegate. Restano prodotti, categorie, coupon, annunci,
+        # impostazioni, valutazioni iniziali e clienti azzerati.
+        for _sql in ("DELETE FROM order_sub_effects", "DELETE FROM order_proofs",
+                     "DELETE FROM order_items", "DELETE FROM orders",
+                     "DELETE FROM subscriptions", "DELETE FROM balance_movements",
+                     "DELETE FROM coupon_uses", "DELETE FROM referrals",
+                     "DELETE FROM reviews", "DELETE FROM cart_state",
+                     "DELETE FROM restock_alerts", "DELETE FROM admin_logs",
+                     "UPDATE customers SET balance_cents=0",
+                     "UPDATE customers SET credits=0",
+                     "UPDATE customers SET vip_override=NULL",
+                     "UPDATE customers SET last_bonus_claim=0",
+                     "UPDATE products SET views=0"):
+            try:
+                c.execute(_sql)
+            except Exception as _ce3:
+                print("CLEANUP v3 skip:", _sql, _ce3, flush=True)
+        try:
+            _oc = c.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+            _rc = c.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
+            print(f"CLEANUP v3: ordini={_oc} recensioni={_rc}", flush=True)
+        except Exception:
+            pass
+        c.execute("INSERT INTO settings(key,value) VALUES('cleanup_launch_v3','1')")
     c.execute("CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, order_id INTEGER, stars INTEGER NOT NULL, text TEXT DEFAULT '', visible INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL)")
     _scols2 = [r["name"] for r in c.execute("PRAGMA table_info(subscriptions)").fetchall()]
     if _scols2 and "remind_at" not in _scols2:
@@ -1404,12 +1440,20 @@ def expiry_job():
                 today = now_it.strftime("%Y-%m-%d")
                 # payment reminders + abandoned carts + monthly recap
                 now_ts2 = int(time.time())
-                for _o in c.execute("SELECT o.id, o.total_cents, cu.telegram_id, cu.lang FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status='In attesa' AND COALESCE(o.reminded_at,0)=0 AND o.created_at<? AND cu.telegram_id IS NOT NULL", (now_ts2 - 3*3600,)).fetchall():
+                for _o in c.execute("SELECT o.id, o.total_cents, cu.telegram_id, cu.lang FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status='In attesa' AND COALESCE(o.reminded_at,0)=0 AND o.created_at<? AND cu.telegram_id IS NOT NULL AND COALESCE(o.payment_method,'')<>'prova' AND o.total_cents>0 AND NOT EXISTS (SELECT 1 FROM order_proofs pr WHERE pr.order_id=o.id)", (now_ts2 - 3*3600,)).fetchall():
                     c.execute("UPDATE orders SET reminded_at=? WHERE id=?", (now_ts2, _o["id"])); c.commit()
                     if (_o["lang"] or "it") == "en":
                         notify_telegram(_o["telegram_id"], f"⏳ <b>Order #{_ocode(_o)} is waiting for payment</b>\nTotal: {eur_fmt(_o['total_cents'])}. Open the shop and attach your payment proof, or message support to pay.")
                     else:
                         notify_telegram(_o["telegram_id"], f"⏳ <b>L'ordine #{_ocode(_o)} è in attesa di pagamento</b>\nTotale: {eur_fmt(_o['total_cents'])}. Apri il negozio e allega la prova di pagamento, oppure scrivi in assistenza per pagare.")
+                # Promemoria recensione: 3 giorni dopo un acquisto completato
+                # senza recensione, un solo invito gentile dal bot.
+                for _ro in c.execute("SELECT o.id, cu.telegram_id, cu.lang, (SELECT oi.name FROM order_items oi WHERE oi.order_id=o.id LIMIT 1) pname FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status IN ('Completato','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' AND COALESCE(o.review_reminded,0)=0 AND o.created_at<? AND cu.telegram_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM reviews rv WHERE rv.order_id=o.id)", (now_ts2 - 3*86400,)).fetchall():
+                    c.execute("UPDATE orders SET review_reminded=1 WHERE id=?", (_ro["id"],)); c.commit()
+                    if (_ro["lang"] or "it") == "en":
+                        notify_telegram(_ro["telegram_id"], f"⭐ <b>How is {_ro['pname'] or 'your service'} going?</b>\nIf you have a minute, leave a review in your Profile: it helps us a lot. Thank you!")
+                    else:
+                        notify_telegram(_ro["telegram_id"], f"⭐ <b>Come va con {_ro['pname'] or 'il servizio'}?</b>\nSe hai un minuto, lascia una recensione dal Profilo: ci aiuta tantissimo. Grazie!")
                 for _cs in c.execute("SELECT cs.customer_id, cs.items, cs.updated_at, cu.telegram_id, cu.lang FROM cart_state cs JOIN customers cu ON cu.id=cs.customer_id WHERE cs.reminded=0 AND cs.updated_at<? AND cu.telegram_id IS NOT NULL", (now_ts2 - 86400,)).fetchall():
                     _items = json.loads(_cs["items"] or "[]")
                     c.execute("UPDATE cart_state SET reminded=1 WHERE customer_id=?", (_cs["customer_id"],)); c.commit()
@@ -1447,10 +1491,12 @@ def expiry_job():
                     newb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id) WHERE fc>=?", (day_ago,)).fetchone()["n"]
                     try: newr = c.execute("SELECT COUNT(*) n, COALESCE(AVG(stars),0) a FROM reviews WHERE created_at>=?", (day_ago,)).fetchone()
                     except Exception: newr = {"n": 0, "a": 0}
+                    try: newt = c.execute("SELECT COUNT(*) n FROM orders WHERE created_at>=? AND COALESCE(payment_method,'')='prova' AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (day_ago,)).fetchone()["n"]
+                    except Exception: newt = 0
                     orow = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
                     ochat = OWNER_CHAT_ID or ((orow["chat_id"] or orow["telegram_id"]) if orow else "")
                     if ochat:
-                        notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> · Incassi confermati: <b>{eur_fmt(o24['tot'])}</b>\n⏳ Ordini da gestire: <b>{pend}</b>{f' · 🔧 In lavorazione: <b>{lav}</b>' if lav else ''}\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n🙋 Nuovi utenti: <b>{newc}</b>\n🛍️ Nuovi clienti: <b>{newb}</b>{f'\n⭐ Nuove recensioni: <b>{newr['n']}</b> (media {str(round(float(newr['a']),1)).replace('.',',')})' if newr['n'] else ''}\n\nBuona giornata! 🛍️")
+                        notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> · Incassi confermati: <b>{eur_fmt(o24['tot'])}</b>\n⏳ Ordini da gestire: <b>{pend}</b>{f' · 🔧 In lavorazione: <b>{lav}</b>' if lav else ''}\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n🙋 Nuovi utenti: <b>{newc}</b>\n🛍️ Nuovi clienti: <b>{newb}</b>{f'\n⭐ Nuove recensioni: <b>{newr['n']}</b> (media {str(round(float(newr['a']),1)).replace('.',',')})' if newr['n'] else ''}{f'\n🎁 Prove gratuite richieste: <b>{newt}</b>' if newt else ''}\n\nBuona giornata! 🛍️")
             except Exception:
                 pass
             c.close()
@@ -2014,7 +2060,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214da", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214db", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2246,7 +2292,17 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
     return dict(r) | {"visible": bool(r["visible"])}
 
 @app.post("/api/products/{pid}/view")
-def product_view(pid: int):
+def product_view(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
+    try:
+        tg = validate_init_data(x_telegram_init_data or "")
+        if tg and tg.get("id"):
+            c0 = db()
+            _own = c0.execute("SELECT telegram_id FROM admins WHERE role='owner' AND active=1").fetchone()
+            c0.close()
+            if _own and str(_own["telegram_id"] or "") == str(tg["id"]):
+                return {"ok": True, "skipped": "owner"}
+    except Exception:
+        pass
     c = db(); c.execute("UPDATE products SET views=COALESCE(views,0)+1 WHERE id=?", (pid,)); c.commit(); c.close()
     return {"ok": True}
 
@@ -2863,7 +2919,7 @@ def _undo_order_sub_effects(c, oid, r):
             if _new_exp <= _now:
                 c.execute("UPDATE subscriptions SET status='expired', expires_at=? WHERE id=?", (_new_exp, _sub["id"]))
             else:
-                _prev = c.execute("SELECT oi.name, oi.plan_label, oi.plan_days, oi.order_id FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=? AND oi.order_id<>? AND o.status IN ('Completato','Confermato') AND o.customer_id=? ORDER BY oi.order_id DESC LIMIT 1", (_it["product_id"], oid, _sub["customer_id"])).fetchone()
+                _prev = c.execute("SELECT oi.name, oi.plan_label, oi.plan_days, oi.order_id FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=? AND oi.order_id<>? AND o.status IN ('Completato','Confermato') AND COALESCE(o.payment_method,'')<>'prova' AND o.customer_id=? ORDER BY oi.order_id DESC LIMIT 1", (_it["product_id"], oid, _sub["customer_id"])).fetchone()
                 if _prev:
                     c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (_new_exp, _prev["order_id"], _prev["name"], int(_prev["plan_days"] or 0), _prev["plan_label"] or "", _sub["id"]))
                 else:
