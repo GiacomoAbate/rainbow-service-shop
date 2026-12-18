@@ -477,6 +477,18 @@ def init_db():
         except Exception:
             pass
         c.execute("INSERT INTO settings(key,value) VALUES('ghost_sub_v1','1')")
+    if not c.execute("SELECT value FROM settings WHERE key='botusers_v1'").fetchone():
+        # Registra in bot_users chi ha gia' aperto la mini app (clienti con
+        # telegram_id) ma non ha mai premuto /start: il conteggio Utenti
+        # della Dashboard deve includerli.
+        try:
+            for _cu in c.execute("SELECT telegram_id, name FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
+                _tid = str(_cu["telegram_id"])
+                _code = "r" + format(int(_tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(_tid) % 1296, "x").rjust(2, "0")
+                c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO NOTHING", (_tid, None, _cu["name"], int(time.time()), _code))
+        except Exception:
+            pass
+        c.execute("INSERT INTO settings(key,value) VALUES('botusers_v1','1')")
     if not c.execute("SELECT value FROM settings WHERE key='ghost_sub_v2'").fetchone():
         # v2: la pulizia v1 e' girata prima della copia dei dati su Neon,
         # che ha riportato il servizio fantasma: ripulisce dopo la migrazione.
@@ -1002,6 +1014,11 @@ def log_identity(c, tid, name, username):
             ensure_identity_tables(c); _identity_tables_ready[0] = True
         now = int(time.time())
         bu = c.execute("SELECT username, first_name, last_seen FROM bot_users WHERE telegram_id=?", (str(tid),)).fetchone()
+        if not bu:
+            _code = "r" + format(int(tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(tid) % 1296, "x").rjust(2, "0")
+            c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO NOTHING", (str(tid), username, name, now, _code))
+            wrote = True
+            bu = c.execute("SELECT username, first_name, last_seen FROM bot_users WHERE telegram_id=?", (str(tid),)).fetchone()
         if bu:
             changed = False
             if username and bu["username"] and bu["username"] != username:
@@ -1997,7 +2014,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cx", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cy", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -4087,13 +4104,14 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
 def _dashboard_load():
     try:
         return _dashboard_load_inner()
-    except BaseException:
+    except BaseException as _e:
+        print(f"DASHBOARD LOAD FAILED: {type(_e).__name__}: {_e}", flush=True)
         return _swr_last("dashboard", _dash_empty())
 
 def _dashboard_load_inner():
     c = db(); now = int(time.time()); day = 86400
     agg = c.execute("""SELECT
-      (SELECT COUNT(*) FROM bot_users) users,
+      (SELECT COUNT(*) FROM (SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'')) users,
       (SELECT COUNT(*) FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))) customers,
       (SELECT COUNT(*) FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')) orders_pending,
       (SELECT COUNT(*) FROM orders WHERE status='Completato') orders_completed,
@@ -4116,7 +4134,7 @@ def _dashboard_load_inner():
     top = c.execute("SELECT oi.name, COUNT(DISTINCT oi.order_id) q, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.name ORDER BY q DESC, s DESC LIMIT 5").fetchall()
     top_rev = c.execute("SELECT oi.name, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.name ORDER BY s DESC LIMIT 5").fetchall()
     expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at<? ORDER BY s.expires_at LIMIT 10", (now + 7 * day,)).fetchall()
-    inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY cu.id HAVING last_o<? LIMIT 10", (now - 30 * day,)).fetchall()
+    inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY cu.id HAVING MAX(o.created_at)<? LIMIT 10", (now - 30 * day,)).fetchall()
     users = int(agg["users"] or 0); customers = int(agg["customers"] or 0)
     data = {
         "users": users, "customers": customers,
