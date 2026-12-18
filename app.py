@@ -1429,7 +1429,7 @@ def expiry_job():
                 if now_it.day == 1 and now_it.hour >= 9 and st.get("last_recap") != _mk:
                     set_setting(c, "last_recap", _mk); c.commit()
                     _mstart = int(_dt(now_it.year, now_it.month, 1, tzinfo=ZoneInfo("Europe/Rome")).timestamp()) if False else now_ts2 - 31*86400
-                    _rev = c.execute("SELECT COALESCE(SUM(total_cents),0) s, COUNT(*) n FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (_mstart,)).fetchone()
+                    _rev = c.execute("SELECT COALESCE(SUM(total_cents),0) s, COUNT(*) n FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (_mstart,)).fetchone()
                     _nb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(created_at) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id) WHERE fc>=?", (_mstart,)).fetchone()["n"]
                     _exp = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (now_ts2 + 30*86400,)).fetchone()["n"]
                     _orow2 = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
@@ -2014,7 +2014,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cy", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214cz", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -4085,6 +4085,7 @@ def _dash_empty():
             "top_revenue": [], "top_views": [], "pending_old": 0,
             "revenue_7d": [{"day": "", "cents": 0}] * 7, "balances_total": 0,
             "products_active": 0, "products_out": 0, "subs_active": 0, "subs_expiring": 0,
+            "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "expiring": [], "inactive": []}
 
 @app.get("/api/dashboard")
@@ -4114,7 +4115,7 @@ def _dashboard_load_inner():
       (SELECT COUNT(*) FROM (SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'')) users,
       (SELECT COUNT(*) FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))) customers,
       (SELECT COUNT(*) FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')) orders_pending,
-      (SELECT COUNT(*) FROM orders WHERE status='Completato') orders_completed,
+      (SELECT COUNT(*) FROM orders WHERE status='Completato' AND COALESCE(payment_method,'')<>'prova') orders_completed,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_day,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_week,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_month,
@@ -4156,6 +4157,8 @@ def _dashboard_load_inner():
         "products_out": int(agg["products_out"] or 0),
         "subs_active": int(agg["subs_active"] or 0),
         "subs_expiring": int(agg["subs_expiring"] or 0),
+        "reviews_count": int(agg["reviews_count"] or 0),
+        "reviews_avg": float(agg["reviews_avg"] or 0),
         "referrals_valid": int(agg["referrals_valid"] or 0),
         "bonus_total": int(agg["bonus_total"] or 0),
         "top_products": [dict(r) for r in top],
