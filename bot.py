@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214db") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214dc") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -130,7 +130,7 @@ def profile_text(user):
     try:
         c = db()
         subs = c.execute("SELECT product_name, expires_at FROM subscriptions WHERE customer_id=? AND status='active' ORDER BY expires_at", (cust["id"],)).fetchall()
-        n_orders = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=?", (cust["id"],)).fetchone()["n"]
+        n_orders = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (cust["id"],)).fetchone()["n"]
         c.close()
     except Exception:
         subs, n_orders = [], 0
@@ -427,7 +427,7 @@ def welcome_caption(user):
         if _role == "owner" or "orders" in admin_perms(user.get("id")):
             _c = db()
             _pend = _c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
-            _exp = _c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (int(time.time()) + 3*86400,)).fetchone()["n"]
+            _exp = _c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at>? AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (int(time.time()), int(time.time()) + 3*86400)).fetchone()["n"]
             _c.close()
             maint += f"\n\n🧑‍💼 <b>Team:</b> 📦 {_pend} ordini in attesa · ⏳ {_exp} servizi in scadenza (3gg)"
     except Exception: pass
@@ -483,7 +483,7 @@ def stats_text():
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
         o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
         ut = c.execute("SELECT COUNT(*) n FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))").fetchone()["n"]
-        cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')").fetchone()["n"]
+        cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'").fetchone()["n"]
         c.close()
         return ("📊 <b>Statistiche negozio</b>\n\n"
                 f"🛍️ Prodotti attivi: {p}\n"
@@ -901,7 +901,7 @@ def run_bot():
                             _c = db(); _now = int(time.time()); _day = _now - 86400
                             _o = _c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) tot FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (_day,)).fetchone()
                             _p = _c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
-                            _e = _c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<?", (_now + 3*86400,)).fetchone()["n"]
+                            _e = _c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at>? AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (_now, _now + 3*86400)).fetchone()["n"]
                             _u = _c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=? AND ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))", (_day,)).fetchone()["n"]
                             _c.close()
                             send(chat, f"📊 <b>Oggi nel negozio</b>\n\n📦 Ordini ultime 24h: <b>{_o['n']}</b> · Incassi confermati: <b>{eur(_o['tot'])}</b>\n⏳ Ordini da gestire: <b>{_p}</b>\n⏰ Servizi in scadenza (3 giorni): <b>{_e}</b>\n🙋 Nuovi utenti: <b>{_u}</b>", welcome_keyboard("owner"))
