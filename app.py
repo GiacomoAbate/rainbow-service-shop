@@ -629,6 +629,9 @@ def init_db():
         _ddl_retry("ALTER TABLE products ADD COLUMN seed_count INTEGER DEFAULT 0")
     if _pcols and "trial_hours" not in _pcols:
         _ddl_retry("ALTER TABLE products ADD COLUMN trial_hours INTEGER DEFAULT 0")
+    _ocols3 = [r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
+    if _ocols3 and "completed_at" not in _ocols3:
+        _ddl_retry("ALTER TABLE orders ADD COLUMN completed_at INTEGER DEFAULT 0")
     if not c.execute("SELECT value FROM settings WHERE key='trial_v1'").fetchone():
         c.execute("UPDATE products SET trial_hours=24 WHERE name='Emby'")
         c.execute("UPDATE products SET trial_hours=1 WHERE name='JoyTV'")
@@ -1325,6 +1328,7 @@ def notify_customer_status(order, status):
         msgs = {
             "Confermato": (f"🎁 <b>Free trial confirmed!</b>\nWe are preparing your credentials." if _is_trial else f"✅ <b>Order #{_ocode(order)} confirmed!</b>\nWe are preparing your service."),
             "Completato": (f"🎁 <b>Free trial activated!</b>\nMessage us in support: we will give you your credentials right away. Enjoy your trial! 📺" if _is_trial else (f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support: we will load the credits onto your panel (if you don't have one yet, we will create it for you).\n\n⭐ If you like, leave a review from your Profile in the shop!" if _has_credits else f"🎉 <b>Order #{_ocode(order)} completed!</b>\nWrite to us in support to receive your credentials.\n\n⭐ If you like, leave a review from your Profile in the shop!")),
+            "Consegnato": (f"🎁 <b>Free trial activated!</b>\nMessage us in support: we will give you your credentials right away. Enjoy your trial! 📺" if _is_trial else (f"🎉 <b>Order #{_ocode(order)} delivered!</b>\nWrite to us in support: we will load the credits onto your panel (if you don't have one yet, we will create it for you).\n\n⭐ If you like, leave a review from your Profile in the shop!" if _has_credits else f"🎉 <b>Order #{_ocode(order)} delivered!</b>\nWrite to us in support to receive your credentials.\n\n⭐ If you like, leave a review from your Profile in the shop!")),
             "Annullato": (f"❌ Your free trial request #{_ocode(order)} was cancelled. Message support if you want to try again." if _is_trial else f"❌ Order #{_ocode(order)} cancelled. Contact support for help."),
             "Rifiutato": f"❌ Order #{_ocode(order)} rejected. Contact support for help.",
             "Rimborsato": f"↩️ Order #{_ocode(order)} refunded.",
@@ -1333,6 +1337,7 @@ def notify_customer_status(order, status):
         msgs = {
             "Confermato": (f"🎁 <b>Prova gratuita confermata!</b>\nStiamo preparando le tue credenziali." if _is_trial else f"✅ <b>Ordine #{_ocode(order)} confermato!</b>\nStiamo preparando il tuo servizio."),
             "Completato": (f"🎁 <b>Prova gratuita attivata!</b>\nScrivici in assistenza: ti diamo subito le credenziali. Buona prova! 📺" if _is_trial else (f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza: ti carichiamo i crediti sul tuo pannello (se non ce l'hai ancora, te lo creiamo noi).\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!" if _has_credits else f"🎉 <b>Ordine #{_ocode(order)} completato!</b>\nScrivici in assistenza per ricevere le credenziali.\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!")),
+            "Consegnato": (f"🎁 <b>Prova gratuita attivata!</b>\nScrivici in assistenza: ti diamo subito le credenziali. Buona prova! 📺" if _is_trial else (f"🎉 <b>Ordine #{_ocode(order)} consegnato!</b>\nScrivici in assistenza: ti carichiamo i crediti sul tuo pannello (se non ce l'hai ancora, te lo creiamo noi).\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!" if _has_credits else f"🎉 <b>Ordine #{_ocode(order)} consegnato!</b>\nScrivici in assistenza per ricevere le credenziali.\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!")),
             "Annullato": (f"❌ La tua richiesta di prova gratuita #{_ocode(order)} è stata annullata. Scrivici in assistenza se vuoi riprovare." if _is_trial else f"❌ Ordine #{_ocode(order)} annullato. Per assistenza scrivici qui."),
             "Rifiutato": f"❌ Ordine #{_ocode(order)} rifiutato. Per assistenza scrivici qui.",
             "Rimborsato": f"↩️ Ordine #{_ocode(order)} rimborsato.",
@@ -1448,7 +1453,12 @@ def expiry_job():
                         notify_telegram(_o["telegram_id"], f"⏳ <b>L'ordine #{_ocode(_o)} è in attesa di pagamento</b>\nTotale: {eur_fmt(_o['total_cents'])}. Apri il negozio e allega la prova di pagamento, oppure scrivi in assistenza per pagare.")
                 # Promemoria recensione: 3 giorni dopo un acquisto completato
                 # senza recensione, un solo invito gentile dal bot.
-                for _ro in c.execute("SELECT o.id, cu.telegram_id, cu.lang, (SELECT oi.name FROM order_items oi WHERE oi.order_id=o.id LIMIT 1) pname FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status IN ('Completato','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' AND COALESCE(o.review_reminded,0)=0 AND o.created_at<? AND cu.telegram_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM reviews rv WHERE rv.order_id=o.id)", (now_ts2 - 3*86400,)).fetchall():
+                _nudge_rows = []
+                try:
+                    _nudge_rows = c.execute("SELECT o.id, cu.telegram_id, cu.lang, (SELECT oi.name FROM order_items oi WHERE oi.order_id=o.id LIMIT 1) pname FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status IN ('Completato','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' AND COALESCE(o.review_reminded,0)=0 AND COALESCE(NULLIF(o.completed_at,0), o.created_at)<? AND cu.telegram_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM reviews rv WHERE rv.order_id=o.id)", (now_ts2 - 3*86400,)).fetchall()
+                except Exception:
+                    _nudge_rows = []
+                for _ro in _nudge_rows:
                     c.execute("UPDATE orders SET review_reminded=1 WHERE id=?", (_ro["id"],)); c.commit()
                     if (_ro["lang"] or "it") == "en":
                         notify_telegram(_ro["telegram_id"], f"⭐ <b>How is {_ro['pname'] or 'your service'} going?</b>\nIf you have a minute, leave a review in your Profile: it helps us a lot. Thank you!")
@@ -2060,7 +2070,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214db", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214dc", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2328,8 +2338,12 @@ def request_trial(body: TrialIn, x_telegram_init_data: Optional[str] = Header(No
     if not cust: raise HTTPException(401, "Apri il negozio da Telegram per la prova gratuita")
     def _fn():
         c = db()
+        if cust["blocked"]: c.close(); raise HTTPException(403, "Non puoi effettuare ordini. Contatta il proprietario del negozio.")
+        _pend = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('In attesa','Da verificare')", (cust["id"],)).fetchone()["n"]
+        if _pend >= 5: c.close(); raise HTTPException(429, "Hai già 5 ordini in attesa: completa o annulla uno di quelli prima di ordinarne altri")
         pr = c.execute("SELECT * FROM products WHERE id=? AND visible=1", (body.product_id,)).fetchone()
         if not pr: c.close(); raise HTTPException(404, "Prodotto non trovato")
+        if int(pr["stock"] or 0) == 0: c.close(); raise HTTPException(400, "Prodotto esaurito al momento: la prova gratuita non è disponibile")
         _th = int(pr["trial_hours"] or 0) if "trial_hours" in pr.keys() else 0
         if _th == 0: c.close(); raise HTTPException(400, "Prova gratuita non disponibile per questo prodotto")
         _ex = c.execute("SELECT o.id FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.customer_id=? AND oi.product_id=? AND oi.plan_label LIKE 'Prova%' AND o.status NOT IN ('Annullato','Rifiutato','Rimborsato')", (cust["id"], body.product_id)).fetchone()
@@ -2865,10 +2879,11 @@ def _order_transition_error(old_status, status):
     if status == old_status: return None
     if old_status in _DEAD_STATUSES:
         if status in _DEAD_STATUSES: return None
-        if status == "Completato": return None
+        if status in ("Completato", "Consegnato"): return None
         return f"Ordine {old_status.lower()}: non può tornare a «{status}». Per riattivarlo usa Completa (riaddebita il saldo, ri-prenota lo stock e riattiva il servizio) oppure crea un nuovo ordine."
-    if old_status == "Completato":
+    if old_status in ("Completato", "Consegnato"):
         if status in _DEAD_STATUSES: return None
+        if status in ("Completato", "Consegnato"): return None
         return "Ordine completato: non può tornare indietro. Per annullarlo usa Annulla o Rimborsa (rimuove il servizio e rimborsa il saldo), poi se serve ri-completalo."
     return None
 
@@ -2996,7 +3011,7 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
     _err = _order_transition_error(old_status, status)
     if _err:
         c.close(); raise HTTPException(409, _err)
-    _recomplete = (status == "Completato" and old_status in _DEAD_STATUSES)
+    _recomplete = (status in ("Completato", "Consegnato") and old_status in _DEAD_STATUSES)
     _upd = c.execute("UPDATE orders SET status=? WHERE id=? AND status=? RETURNING id", (status, oid, old_status)).fetchone()
     if _upd is None:
         # Un altro tocco (Admin + bot insieme) ha gia cambiato lo stato:
@@ -3016,7 +3031,14 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
         if r["customer_id"]: c.execute("UPDATE customers SET seller_admin_id=? WHERE id=?", (seller_admin_id or None, r["customer_id"]))
     if status != old_status:
         log_admin(c, actor, "order_status", f"#{oid} {old_status} -> {status}")
-        if status == "Completato" and old_status != "Completato":
+        try:
+            if status in ("Completato", "Consegnato") and old_status not in ("Completato", "Consegnato"):
+                c.execute("UPDATE orders SET completed_at=? WHERE id=?", (int(time.time()), oid))
+            elif old_status in ("Completato", "Consegnato") and status not in ("Completato", "Consegnato"):
+                c.execute("UPDATE orders SET completed_at=0 WHERE id=?", (oid,))
+        except Exception:
+            pass
+        if status in ("Completato", "Consegnato") and old_status not in ("Completato", "Consegnato"):
             r2 = r
             _was_active = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE order_id=? AND status='active'", (oid,)).fetchone()["n"]
             activate_subscriptions(c, r2)
@@ -3031,7 +3053,7 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
                 log_admin(c, actor, "credits_add", f"ordine #{oid} +{_cr} crediti cliente {_tcid}")
             if ("gift_customer_id" in r2.keys() and r2["gift_customer_id"]) and (not _was_active or _cr_applied):
                 _gift_notify = dict(r2)
-        _undo_needed = (status in _DEAD_STATUSES and old_status not in _DEAD_STATUSES) or (old_status == "Completato" and status in ("In attesa", "Da verificare", "Confermato"))
+        _undo_needed = (status in _DEAD_STATUSES and old_status not in _DEAD_STATUSES) or (old_status in ("Completato", "Consegnato") and status in ("In attesa", "Da verificare", "Confermato"))
         if _undo_needed:
             _cr = c.execute("SELECT COALESCE(SUM(qty+COALESCE(bonus_qty,0)),0) q FROM order_items WHERE order_id=? AND plan_label='crediti'", (oid,)).fetchone()["q"]
             _tcid = r["gift_customer_id"] if ("gift_customer_id" in r.keys() and r["gift_customer_id"]) else r["customer_id"]
@@ -3404,7 +3426,7 @@ def _customers_load():
     for r in rows:
         d = dict(r); lvl, pct = vip_level(c, r)
         d["vip_level"] = lvl; d["vip_pct"] = pct; d["spent_cents"] = customer_spent(c, r["id"])
-        d["orders_count"] = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=?", (r["id"],)).fetchone()["n"]
+        d["orders_count"] = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (r["id"],)).fetchone()["n"]
         d["username"] = None; d["prev_identities"] = []
         if r["telegram_id"]:
             ensure_identity_tables(c)
@@ -4168,11 +4190,15 @@ def _dashboard_load():
 
 def _dashboard_load_inner():
     c = db(); now = int(time.time()); day = 86400
+    from datetime import datetime as _dtm
+    from zoneinfo import ZoneInfo as _ZIm
+    _now_it = _dtm.now(_ZIm("Europe/Rome"))
+    _midnight_it = int(_dtm(_now_it.year, _now_it.month, _now_it.day, tzinfo=_ZIm("Europe/Rome")).timestamp())
     agg = c.execute("""SELECT
       (SELECT COUNT(*) FROM (SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'')) users,
       (SELECT COUNT(*) FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))) customers,
       (SELECT COUNT(*) FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')) orders_pending,
-      (SELECT COUNT(*) FROM orders WHERE status='Completato' AND COALESCE(payment_method,'')<>'prova') orders_completed,
+      (SELECT COUNT(*) FROM orders WHERE status IN ('Completato','Consegnato') AND COALESCE(payment_method,'')<>'prova') orders_completed,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_day,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_week,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) revenue_month,
@@ -4180,7 +4206,7 @@ def _dashboard_load_inner():
       (SELECT COALESCE(SUM(balance_cents),0) FROM customers) balances_total,
       (SELECT COUNT(*) FROM products WHERE visible=1) products_active,
       (SELECT COUNT(*) FROM products WHERE visible=1 AND stock=0) products_out,
-      (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at>?) subs_active,
+      (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at>? AND COALESCE(plan_label,'') NOT LIKE 'Prova%') subs_active,
       (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at BETWEEN ? AND ? AND COALESCE(plan_label,'') NOT LIKE 'Prova%') subs_expiring,
       (SELECT COUNT(*) FROM orders WHERE COALESCE(payment_method,'')='prova') trials_req,
       (SELECT COUNT(*) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status IN ('Completato','Consegnato')) trials_done,
@@ -4189,13 +4215,24 @@ def _dashboard_load_inner():
       (SELECT COALESCE(AVG(stars),0) FROM reviews WHERE visible=1) reviews_avg,
       (SELECT COUNT(*) FROM referrals WHERE bonus_paid=1) referrals_valid,
       (SELECT COALESCE(SUM(delta_cents),0) FROM balance_movements WHERE type IN ('bonus','referral')) bonus_total
-    """, (now - day, now - 7 * day, now - 30 * day, now, now, now + 3 * day)).fetchone()
-    base = now - (now % day)
-    r7 = {int(r["d"]): int(r["s"] or 0) for r in c.execute("SELECT CAST((created_at-?)/86400 AS INTEGER) d, SUM(total_cents) s FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY d", (base - 6 * day, base - 6 * day)).fetchall()}
+    """, (_midnight_it, now - 7 * day, now - 30 * day, now, now, now + 3 * day)).fetchone()
+    from datetime import datetime as _dt2, timedelta as _td2
+    from zoneinfo import ZoneInfo as _ZI2
+    _today_it = _dt2.now(_ZI2("Europe/Rome")).date()
+    _starts = [int(_dt2(_d.year, _d.month, _d.day, tzinfo=_ZI2("Europe/Rome")).timestamp()) for _d in (_today_it - _td2(days=k) for k in range(6, -1, -1))]
+    base = _starts[-1]
+    _r7rows = c.execute("SELECT created_at, total_cents FROM orders WHERE created_at>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (_starts[0],)).fetchall()
+    r7 = {}
+    for _rr in _r7rows:
+        _ts = int(_rr["created_at"] or 0)
+        for _i in range(6, -1, -1):
+            if _ts >= _starts[_i]:
+                r7[_i] = r7.get(_i, 0) + int(_rr["total_cents"] or 0)
+                break
     top = c.execute("SELECT oi.name, COUNT(DISTINCT oi.order_id) q, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.name ORDER BY q DESC, s DESC LIMIT 5").fetchall()
     top_rev = c.execute("SELECT oi.name, SUM(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.name ORDER BY s DESC LIMIT 5").fetchall()
-    expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at<? ORDER BY s.expires_at LIMIT 10", (now + 7 * day,)).fetchall()
-    inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') GROUP BY cu.id HAVING MAX(o.created_at)<? LIMIT 10", (now - 30 * day,)).fetchall()
+    expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at>? AND s.expires_at<? AND COALESCE(s.plan_label,'') NOT LIKE 'Prova%' ORDER BY s.expires_at LIMIT 10", (now, now + 7 * day)).fetchall()
+    inactive = c.execute("SELECT cu.name, MAX(o.created_at) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(o.created_at)<? LIMIT 10", (now - 30 * day,)).fetchall()
     users = int(agg["users"] or 0); customers = int(agg["customers"] or 0)
     data = {
         "users": users, "customers": customers,
@@ -4211,7 +4248,7 @@ def _dashboard_load_inner():
         "top_revenue": [{"name": r["name"], "cents": int(r["s"] or 0), "orders": int(r["n"] or 0)} for r in top_rev],
         "top_views": [{"name": r["name"], "views": int(r["views"] or 0), "orders": int(r["orders"] or 0)} for r in c.execute("SELECT p.name, p.views, (SELECT COUNT(DISTINCT oi.order_id) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=p.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') orders FROM products p WHERE COALESCE(p.views,0)>0 ORDER BY p.views DESC LIMIT 5").fetchall()],
         "pending_old": int(c.execute("SELECT COUNT(*) n FROM orders WHERE status='In attesa' AND created_at<?", (int(time.time()) - 86400,)).fetchone()["n"] or 0),
-        "revenue_7d": [{"day": time.strftime("%d/%m", time.localtime(base - (6 - i) * day)), "cents": r7.get(i, 0)} for i in range(7)],
+        "revenue_7d": [{"day": (_today_it - _td2(days=6 - i)).strftime("%d/%m"), "cents": r7.get(i, 0)} for i in range(7)],
         "balances_total": int(agg["balances_total"] or 0),
         "products_active": int(agg["products_active"] or 0),
         "products_out": int(agg["products_out"] or 0),
