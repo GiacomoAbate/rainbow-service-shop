@@ -2014,7 +2014,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214cz", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214da", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -4085,6 +4085,7 @@ def _dash_empty():
             "top_revenue": [], "top_views": [], "pending_old": 0,
             "revenue_7d": [{"day": "", "cents": 0}] * 7, "balances_total": 0,
             "products_active": 0, "products_out": 0, "subs_active": 0, "subs_expiring": 0,
+            "trials_req": 0, "trials_done": 0, "trials_conv": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "expiring": [], "inactive": []}
 
@@ -4125,6 +4126,9 @@ def _dashboard_load_inner():
       (SELECT COUNT(*) FROM products WHERE visible=1 AND stock=0) products_out,
       (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at>?) subs_active,
       (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at BETWEEN ? AND ? AND COALESCE(plan_label,'') NOT LIKE 'Prova%') subs_expiring,
+      (SELECT COUNT(*) FROM orders WHERE COALESCE(payment_method,'')='prova') trials_req,
+      (SELECT COUNT(*) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status IN ('Completato','Consegnato')) trials_done,
+      (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status IN ('Completato','Consegnato') AND customer_id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova')) trials_conv,
       (SELECT COUNT(*) FROM reviews WHERE visible=1) reviews_count,
       (SELECT COALESCE(AVG(stars),0) FROM reviews WHERE visible=1) reviews_avg,
       (SELECT COUNT(*) FROM referrals WHERE bonus_paid=1) referrals_valid,
@@ -4149,7 +4153,7 @@ def _dashboard_load_inner():
         "conversion_pct": (min(100.0, round(100 * customers / max(1, users), 1))),
         "buyers_pct": (min(100.0, round(100 * int(agg["buyers"] or 0) / max(1, customers), 1))),
         "top_revenue": [{"name": r["name"], "cents": int(r["s"] or 0), "orders": int(r["n"] or 0)} for r in top_rev],
-        "top_views": [{"name": r["name"], "views": int(r["views"] or 0), "orders": int(r["orders"] or 0)} for r in c.execute("SELECT p.name, p.views, (SELECT COUNT(DISTINCT oi.order_id) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=p.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')) orders FROM products p WHERE COALESCE(p.views,0)>0 ORDER BY p.views DESC LIMIT 5").fetchall()],
+        "top_views": [{"name": r["name"], "views": int(r["views"] or 0), "orders": int(r["orders"] or 0)} for r in c.execute("SELECT p.name, p.views, (SELECT COUNT(DISTINCT oi.order_id) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=p.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') orders FROM products p WHERE COALESCE(p.views,0)>0 ORDER BY p.views DESC LIMIT 5").fetchall()],
         "pending_old": int(c.execute("SELECT COUNT(*) n FROM orders WHERE status='In attesa' AND created_at<?", (int(time.time()) - 86400,)).fetchone()["n"] or 0),
         "revenue_7d": [{"day": time.strftime("%d/%m", time.localtime(base - (6 - i) * day)), "cents": r7.get(i, 0)} for i in range(7)],
         "balances_total": int(agg["balances_total"] or 0),
@@ -4157,6 +4161,7 @@ def _dashboard_load_inner():
         "products_out": int(agg["products_out"] or 0),
         "subs_active": int(agg["subs_active"] or 0),
         "subs_expiring": int(agg["subs_expiring"] or 0),
+        "trials_req": int(agg["trials_req"] or 0), "trials_done": int(agg["trials_done"] or 0), "trials_conv": int(agg["trials_conv"] or 0),
         "reviews_count": int(agg["reviews_count"] or 0),
         "reviews_avg": float(agg["reviews_avg"] or 0),
         "referrals_valid": int(agg["referrals_valid"] or 0),
