@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214cy") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214cz") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -259,7 +259,7 @@ def stats_alert_text():
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
         o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
         nu = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
-        cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')").fetchone()["n"]
+        cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'").fetchone()["n"]
         ut = c.execute("SELECT COUNT(*) n FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))").fetchone()["n"]
         c.close()
         return f"📊 STATISTICHE\n\n🙋 Utenti: {ut}\n🛍️ Clienti: {cu}\n📦 Ordini totali: {o['n']}\n🆕 Nuovi da gestire: {nu}\n💶 Incassi confermati: {eur(o['s'])}\n🛍️ Prodotti attivi: {p}"
@@ -610,7 +610,7 @@ def handle_callback(cq):
         _rows = []
         try:
             _c = db()
-            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.plan_days, oi.plan_label, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status='Completato' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
+            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.plan_days, oi.plan_label, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status='Completato' AND COALESCE(o.payment_method,'')<>'prova' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
             _c.close()
             _seen = set()
             for _it in _items:
