@@ -1445,6 +1445,19 @@ def expiry_job():
                 today = now_it.strftime("%Y-%m-%d")
                 # payment reminders + abandoned carts + monthly recap
                 now_ts2 = int(time.time())
+                # Annullamento automatico: ordini in attesa senza prova di
+                # pagamento oltre il limite impostato (0 = disattivo).
+                try:
+                    _ach = int(st.get("auto_cancel_hours", "48") or 0)
+                except Exception:
+                    _ach = 48
+                if _ach > 0:
+                    for _ao in c.execute("SELECT o.id FROM orders o WHERE o.status='In attesa' AND COALESCE(o.payment_method,'')<>'prova' AND o.total_cents>0 AND o.created_at<? AND NOT EXISTS (SELECT 1 FROM order_proofs pr WHERE pr.order_id=o.id) LIMIT 20", (now_ts2 - _ach*3600,)).fetchall():
+                        try:
+                            apply_order_status(_ao["id"], "Annullato", "sistema")
+                            log_admin(c, "sistema", "auto_cancel", f"ordine #{_ao['id']} annullato in automatico dopo {_ach}h senza pagamento")
+                        except Exception:
+                            pass
                 for _o in c.execute("SELECT o.id, o.total_cents, cu.telegram_id, cu.lang FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status='In attesa' AND COALESCE(o.reminded_at,0)=0 AND o.created_at<? AND cu.telegram_id IS NOT NULL AND COALESCE(o.payment_method,'')<>'prova' AND o.total_cents>0 AND NOT EXISTS (SELECT 1 FROM order_proofs pr WHERE pr.order_id=o.id)", (now_ts2 - 3*3600,)).fetchall():
                     c.execute("UPDATE orders SET reminded_at=? WHERE id=?", (now_ts2, _o["id"])); c.commit()
                     if (_o["lang"] or "it") == "en":
@@ -1833,7 +1846,7 @@ class SettingsIn(BaseModel):
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
     vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None; vip_platinum_cents: Optional[str] = None; vip_platinum_pct: Optional[str] = None
-    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None
+    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; auto_cancel_hours: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None
 
 # ---------- Routes ----------
 _health_cache = [0.0, True]
@@ -2070,7 +2083,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dc", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214dd", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2751,8 +2764,12 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     # Prenota lo stock in modo atomico: due ordini simultanei sull'ultimo
     # posto non possono entrambi riuscire.
     _reserved = []
+    _stock_msgs = []
     for pid_, name, price, qty, dur, plabel, bqty, pdays in items:
         _rc = c.execute("UPDATE products SET stock=CASE WHEN stock>0 THEN stock-? ELSE stock END WHERE id=? AND (stock=-1 OR stock>=?) RETURNING stock", (qty, pid_, qty)).fetchone()
+        if _rc is not None:
+            _ns = int(_rc["stock"])
+            if _ns == 0 or (_ns <= 2 and _ns + qty > 2): _stock_msgs.append((name, _ns))
         if _rc is None:
             for _rp, _rq in _reserved:
                 c.execute("UPDATE products SET stock=CASE WHEN stock>=0 THEN stock+? ELSE stock END WHERE id=?", (_rq, _rp))
@@ -2821,6 +2838,7 @@ def create_order(body: OrderIn, authorization: Optional[str] = Header(None), x_t
     kb = {"inline_keyboard": _rows}
     if owner_chat: notify_telegram(owner_chat, msg, kb)
     if seller and seller["chat_id"] and str(seller["chat_id"]) != str(owner_chat): notify_telegram(seller["chat_id"], msg, kb)
+    _stock_alerts(c, _stock_msgs)
     if paid and tid:
         _en1 = tg_lang(tg) == "en"
         if gift_cid:
@@ -2986,6 +3004,21 @@ def _order_lock(oid):
         if lk is None:
             lk = threading.Lock(); _order_locks[oid] = lk
         return lk
+
+def _stock_alerts(c, alerts):
+    # Avvisa il proprietario quando un prodotto finisce o scende a 2 pezzi.
+    if not alerts: return
+    try:
+        _or = c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
+        _och = OWNER_CHAT_ID or ((_or["chat_id"] or _or["telegram_id"]) if _or else "")
+        if not _och: return
+        for _nm, _new in alerts:
+            if _new == 0:
+                notify_telegram(_och, f"🔴 <b>Prodotto esaurito</b>\n\n<b>{esc_html(_nm)}</b> ha raggiunto 0 pezzi: non è più acquistabile finché non ricarichi le scorte in Admin → Prodotti.")
+            else:
+                notify_telegram(_och, f"🟠 <b>Scorte basse</b>\n\n<b>{esc_html(_nm)}</b>: restano solo <b>{_new}</b> pezzi.")
+    except Exception:
+        pass
 
 def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
     _lk = _order_lock(int(oid))
