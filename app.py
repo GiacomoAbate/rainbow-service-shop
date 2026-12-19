@@ -2048,6 +2048,21 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
             _extra = _ex_jobs()
         except BaseException:
             _extra = {}
+    if "/api/categories" not in _extra:
+        try:
+            _catv = _swr_peek("categories_list", 30, _categories_load, None)
+            if _catv is None:
+                _seen = []
+                for _p in (_vals.get("products") or {}).get("products") or []:
+                    _cn = _p.get("category") or ""
+                    if _cn and _cn not in _seen:
+                        _seen.append(_cn)
+                if _seen:
+                    _catv = {"categories": [{"id": None, "name": _cn, "sort": _i * 10, "hidden": 0, "from_products": 1} for _i, _cn in enumerate(_seen)]}
+            if _catv is not None:
+                _extra["/api/categories"] = _catv
+        except BaseException:
+            pass
     if tg:
         def _prof_job():
             for _try in range(4):
@@ -2085,7 +2100,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dh", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214di", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2250,10 +2265,10 @@ def _products_core(admin):
 def _products_load(admin):
     c = db()
     if admin and admin["role"] == "owner":
-        rows = c.execute("SELECT * FROM products ORDER BY category,name").fetchall()
+        rows = c.execute("SELECT p.* FROM products p LEFT JOIN categories cat ON cat.name=p.category ORDER BY COALESCE(cat.sort,999), p.id").fetchall()
     else:
         # Public catalog: never show nameless or 0 € rows (e.g. leftover tests).
-        rows = c.execute("SELECT * FROM products WHERE visible=1 AND TRIM(name)<>'' AND price_cents>0 ORDER BY category,name").fetchall()
+        rows = c.execute("SELECT p.* FROM products p LEFT JOIN categories cat ON cat.name=p.category WHERE p.visible=1 AND TRIM(p.name)<>'' AND p.price_cents>0 ORDER BY COALESCE(cat.sort,999), p.id").fetchall()
     sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT oi.product_id, COUNT(DISTINCT oi.order_id) q FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id").fetchall()}
     try: alerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM restock_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
     except Exception: alerts = {}
@@ -4057,13 +4072,13 @@ def _normalize_category(c, raw, create_row=True):
             if _cat_key(n) == key:
                 if create_row:
                     try:
-                        c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,0,0)", (n,))
+                        c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,(SELECT COALESCE(MAX(sort),0)+10 FROM categories),0)", (n,))
                     except Exception:
                         pass
                 return n
         if create_row:
             try:
-                c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,0,0)", (cleaned,))
+                c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,(SELECT COALESCE(MAX(sort),0)+10 FROM categories),0)", (cleaned,))
             except Exception:
                 pass
         return cleaned
@@ -4097,7 +4112,8 @@ def category_create(body: CategoryIn, authorization: Optional[str] = Header(None
     if any(_cat_key(n) == _cat_key(_nm) for n in _all_category_names(c)):
         c.close(); raise HTTPException(409, "Categoria già esistente")
     try:
-        cur = c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,?,?)", (_nm, body.sort, int(body.hidden)))
+        _eff_sort = body.sort if body.sort else int(c.execute("SELECT COALESCE(MAX(sort),0)+10 s FROM categories").fetchone()["s"])
+        cur = c.execute("INSERT INTO categories(name,sort,hidden) VALUES(?,?,?)", (_nm, _eff_sort, int(body.hidden)))
     except sqlite3.IntegrityError:
         c.close(); raise HTTPException(409, "Categoria già esistente")
     log_admin(c, admin["username"], "category_create", _nm)
