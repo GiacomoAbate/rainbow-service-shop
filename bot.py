@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214di") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214dj") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -85,12 +85,15 @@ def record_user(user, start_payload=""):
                 c.execute("UPDATE customers SET telegram_id=?, name=? WHERE (telegram_id IS NULL OR telegram_id='') AND lower(name)=lower(?)", (tid, _full2 or ("@" + user.get("username")), "@" + user.get("username")))
         except Exception:
             pass
-        if is_new and start_payload.startswith("ref_"):
+        if start_payload.startswith("ref_"):
             ref_code = start_payload[4:]
             referrer = c.execute("SELECT telegram_id FROM bot_users WHERE referral_code=?", (ref_code,)).fetchone()
             if referrer and referrer["telegram_id"] != tid:
                 c.execute("CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)")
-                c.execute("INSERT OR IGNORE INTO referrals(referrer_telegram_id,referred_telegram_id,created_at) VALUES(?,?,?)", (referrer["telegram_id"], tid, int(time.time())))
+                _has_ref = c.execute("SELECT COUNT(*) n FROM referrals WHERE referred_telegram_id=?", (tid,)).fetchone()["n"]
+                _has_buy = c.execute("SELECT COUNT(*) n FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova'", (tid,)).fetchone()["n"]
+                if not _has_ref and not _has_buy:
+                    c.execute("INSERT OR IGNORE INTO referrals(referrer_telegram_id,referred_telegram_id,created_at) VALUES(?,?,?)", (referrer["telegram_id"], tid, int(time.time())))
         c.commit(); c.close()
     except Exception:
         pass
@@ -107,9 +110,10 @@ def vip_of(cust):
     try:
         c = db()
         st = settings()
-        spent = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (cust["id"],)).fetchone()["s"]
+        spent = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (cust["id"],)).fetchone()["s"]
         c.close()
-        if cust["vip_override"]: return cust["vip_override"], spent
+        if cust["vip_override"]: return ("Platinum" if cust["vip_override"] == "Reseller" else cust["vip_override"]), spent
+        if spent >= int(st.get("vip_platinum_cents", 50000)): return "Platinum", spent
         if spent >= int(st.get("vip_gold_cents", 15000)): return "Gold", spent
         if spent >= int(st.get("vip_silver_cents", 5000)): return "Silver", spent
         return "Bronze", spent
@@ -126,11 +130,12 @@ def profile_text(user):
     _next = ""
     if lvl == "Bronze": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_silver_cents',5000))-spent))} to Silver" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_silver_cents',5000))-spent))} per Silver"))
     elif lvl == "Silver": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_gold_cents',15000))-spent))} to Gold" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_gold_cents',15000))-spent))} per Gold"))
+    elif lvl == "Gold": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_platinum_cents',50000))-spent))} to Platinum" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_platinum_cents',50000))-spent))} per Platinum"))
     _credits_line = (f"🪙 {'Reseller credits' if en else 'Crediti Reseller'}: <b>{cust['credits'] or 0}</b>\n" if (cust["credits"] or 0) > 0 else "")
     try:
         c = db()
         subs = c.execute("SELECT product_name, expires_at FROM subscriptions WHERE customer_id=? AND status='active' ORDER BY expires_at", (cust["id"],)).fetchall()
-        n_orders = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (cust["id"],)).fetchone()["n"]
+        n_orders = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') AND COALESCE(payment_method,'')<>'prova'", (cust["id"],)).fetchone()["n"]
         c.close()
     except Exception:
         subs, n_orders = [], 0
@@ -153,8 +158,8 @@ def balance_text(user):
     st = settings()
     pt = (st.get("payment_text_en") if en and (st.get("payment_text_en") or "").strip() else st.get("payment_text")) or ""
     if en:
-        return f"👑 <b>Your balance: {eur(cust['balance_cents'])}</b>\n\n<b>Latest movements:</b>\n{lines}\n\n💡 Your balance grows with bonuses and referrals and can pay for orders, even partially.\n\n💳 <b>Payments:</b>\n{html.escape(pt)}"
-    return f"👑 <b>Il tuo saldo: {eur(cust['balance_cents'])}</b>\n\n<b>Ultimi movimenti:</b>\n{lines}\n\n💡 Il saldo si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte.\n\n💳 <b>Pagamenti:</b>\n{html.escape(pt)}"
+        return f"👑 <b>Your balance: {eur(cust['balance_cents'])}</b>\n\n<b>Latest movements:</b>\n{lines}\n\n💡 Your balance grows with bonuses and referrals and can pay for orders, even partially.\n\n💳 <b>Payments:</b>\n{_fmt_html(pt)}"
+    return f"👑 <b>Il tuo saldo: {eur(cust['balance_cents'])}</b>\n\n<b>Ultimi movimenti:</b>\n{lines}\n\n💡 Il saldo si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte.\n\n💳 <b>Pagamenti:</b>\n{_fmt_html(pt)}"
 
 def services_text(user):
     en = lang_of(user) == "en"
@@ -198,11 +203,11 @@ def segment_recipients(segment):
         elif segment == "customers":
             rows = c.execute("SELECT DISTINCT cu.telegram_id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' AND cu.blocked=0").fetchall()
         elif segment == "expiring":
-            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at BETWEEN ? AND ?", (now, now + 7 * 86400)).fetchall()
+            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at BETWEEN ? AND ? AND cu.telegram_id IS NOT NULL AND cu.telegram_id<>''", (now, now + 7 * 86400)).fetchall()
         elif segment == "expired":
-            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='expired' OR s.expires_at<?", (now,)).fetchall()
+            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE (s.status='expired' OR s.expires_at<?) AND cu.telegram_id IS NOT NULL AND cu.telegram_id<>''", (now,)).fetchall()
         elif segment == "inactive":
-            rows = c.execute("SELECT cu.telegram_id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL GROUP BY cu.id HAVING MAX(o.created_at)<?", (now - 30 * 86400,)).fetchall()
+            rows = c.execute("SELECT cu.telegram_id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' GROUP BY cu.id HAVING MAX(o.created_at)<?", (now - 30 * 86400,)).fetchall()
         elif segment in ("silver", "gold"):
             rows_all = c.execute("SELECT * FROM customers WHERE telegram_id IS NOT NULL AND blocked=0").fetchall()
             keep = []
@@ -230,7 +235,7 @@ def recipients():
 def users_text():
     try:
         c = db()
-        tot = c.execute("SELECT COUNT(*) n FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))").fetchone()["n"]
+        tot = _users_count(c)
         cust = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'").fetchone()["n"]
         blocked = c.execute("SELECT COUNT(*) n FROM customers WHERE blocked=1").fetchone()["n"]
         last = c.execute("SELECT c.name, c.telegram_id, b.username FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id WHERE c.id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') ORDER BY c.id DESC LIMIT 10").fetchall()
@@ -242,14 +247,27 @@ def users_text():
 
 def export_csv(chat_id):
     try:
+        import csv as _csv, io as _io
+        from datetime import datetime as _dtc
+        from zoneinfo import ZoneInfo as _zic
+        def _safe(v):
+            _s = str(v or "")
+            return "'" + _s if _s[:1] in ("=", "+", "-", "@", "\t", "\r") else _s
+        def _fdt(ts):
+            try: return _dtc.fromtimestamp(int(ts or 0), _zic("Europe/Rome")).strftime("%Y-%m-%d %H:%M")
+            except Exception: return time.strftime("%Y-%m-%d %H:%M", time.localtime(int(ts or 0)))
         c = db()
-        cust = c.execute("SELECT c.id, c.name, c.telegram_id, b.username, c.blocked, COUNT(CASE WHEN o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN o.id END) orders, COALESCE(SUM(CASE WHEN o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN o.total_cents ELSE 0 END),0) spent FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id LEFT JOIN orders o ON o.customer_id=c.id GROUP BY c.id ORDER BY c.id").fetchall()
-        ords = c.execute("SELECT o.id, o.customer_name, o.total_cents, o.status, o.created_at FROM orders o ORDER BY o.id").fetchall()
+        cust = c.execute("SELECT c.id, c.name, c.telegram_id, b.username, c.blocked, COUNT(CASE WHEN o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' THEN o.id END) orders, COALESCE(SUM(CASE WHEN o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' THEN o.total_cents ELSE 0 END),0) spent FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id LEFT JOIN orders o ON o.customer_id=c.id GROUP BY c.id ORDER BY c.id").fetchall()
+        ords = c.execute("SELECT o.id, o.public_code, o.customer_name, o.total_cents, o.status, o.payment_method, o.created_at FROM orders o ORDER BY o.id").fetchall()
         c.close()
-        c1 = "id;nome;telegram_id;username;bloccato;ordini;speso_eur\n" + "\n".join(f"{r['id']};{r['name']};{r['telegram_id'] or ''};{r['username'] or ''};{r['blocked']};{r['orders']};{r['spent']/100:.2f}" for r in cust)
-        c2 = "id;cliente;totale_eur;stato;data\n" + "\n".join(f"{r['id']};{r['customer_name']};{r['total_cents']/100:.2f};{r['status']};{time.strftime('%Y-%m-%d %H:%M', time.localtime(r['created_at']))}" for r in ords)
-        send_document(chat_id, "clienti.csv", c1, "📋 Lista clienti")
-        send_document(chat_id, "ordini.csv", c2, "📦 Lista ordini")
+        _b1 = _io.StringIO(); _w1 = _csv.writer(_b1, delimiter=";")
+        _w1.writerow(["id", "nome", "telegram_id", "username", "bloccato", "ordini", "speso_eur"])
+        for r in cust: _w1.writerow([r["id"], _safe(r["name"]), r["telegram_id"] or "", _safe(r["username"] or ""), r["blocked"], r["orders"], f"{r['spent']/100:.2f}"])
+        _b2 = _io.StringIO(); _w2 = _csv.writer(_b2, delimiter=";")
+        _w2.writerow(["ordine", "cliente", "totale_eur", "stato", "pagamento", "data"])
+        for r in ords: _w2.writerow([r["public_code"] or r["id"], _safe(r["customer_name"]), f"{r['total_cents']/100:.2f}", r["status"], r["payment_method"] or "", _fdt(r["created_at"])])
+        send_document(chat_id, "clienti.csv", _b1.getvalue(), "📋 Lista clienti")
+        send_document(chat_id, "ordini.csv", _b2.getvalue(), "📦 Lista ordini")
     except Exception:
         send(chat_id, "Esportazione non riuscita, riprova.")
 
@@ -257,10 +275,10 @@ def stats_alert_text():
     try:
         c = db()
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
-        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
+        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
         nu = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
         cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'").fetchone()["n"]
-        ut = c.execute("SELECT COUNT(*) n FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))").fetchone()["n"]
+        ut = _users_count(c)
         c.close()
         return f"📊 STATISTICHE\n\n🙋 Utenti: {ut}\n🛍️ Clienti: {cu}\n📦 Ordini totali: {o['n']}\n🆕 Nuovi da gestire: {nu}\n💶 Incassi confermati: {eur(o['s'])}\n🛍️ Prodotti attivi: {p}"
     except Exception:
@@ -344,15 +362,31 @@ def settings():
 def eur(cents):
     return f"{cents/100:.2f}€".replace(".", ",")
 
+def _fmt_html(txt):
+    try:
+        import app as _appf
+        return _appf.fmt_to_html(txt or "")
+    except Exception:
+        return html.escape(txt or "")
+
+def _users_count(c):
+    return c.execute("SELECT COUNT(*) n FROM (SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'')").fetchone()["n"]
+
 def mention(user):
     name = html.escape(user.get("first_name") or "amico")
     return f'<a href="tg://user?id={user.get("id")}">{name}</a>'
 
 def lang_of(user):
+    try:
+        _cu = customer_of((user or {}).get("id"))
+        if _cu is not None and "lang" in _cu.keys() and _cu["lang"] in ("it", "en"):
+            return _cu["lang"]
+    except Exception:
+        pass
     lc = ((user or {}).get("language_code") or "it").lower()
     return "en" if lc.startswith("en") else "it"
 
-STATUS_EN = {'In attesa':'Pending','Da verificare':'To verify','Confermato':'Confirmed','In lavorazione':'Processing','Completato':'Completed','Rifiutato':'Rejected','Annullato':'Cancelled','Rimborsato':'Refunded'}
+STATUS_EN = {'In attesa':'Pending','Da verificare':'To verify','Confermato':'Confirmed','In lavorazione':'Processing','Pronto':'Ready','Completato':'Completed','Consegnato':'Delivered','Rifiutato':'Rejected','Annullato':'Cancelled','Rimborsato':'Refunded'}
 
 def faq_blocks(user):
     _st = settings(); _en = lang_of(user) == "en"
@@ -420,7 +454,7 @@ def welcome_caption(user):
         _st = settings()
         if _st.get("promo_enabled") == "1" and int(time.time()) <= int(_st.get("promo_until") or 0):
             _pct = int(_st.get("promo_pct") or 0)
-            maint += (f"\n\n🎄 <b>{_st.get('promo_name','Promo')} is on!</b>" + (f" <b>-{_pct}%</b> on everything," if _pct else "") + " free bonus days on 3/6/12-month plans and free reseller credits. Open the shop!" if lang_of(user) == "en" else f"\n\n🎄 <b>{_st.get('promo_name','Promo')} attiva!</b>" + (f" <b>-{_pct}%</b> su tutto," if _pct else "") + " giorni gratis sui piani 3/6/12 mesi e crediti reseller in omaggio. Apri il negozio!")
+            maint += (f"\n\n🎄 <b>{_st.get('promo_name','Promo')} is on!</b>" + (f" <b>-{_pct}%</b> on streaming services (credits excluded)," if _pct else "") + " free bonus days on 3/6/12-month plans and free reseller credits. Open the shop!" if lang_of(user) == "en" else f"\n\n🎄 <b>{_st.get('promo_name','Promo')} attiva!</b>" + (f" <b>-{_pct}%</b> sui servizi streaming (crediti esclusi)," if _pct else "") + " giorni gratis sui piani 3/6/12 mesi e crediti reseller in omaggio. Apri il negozio!")
     except Exception: pass
     try:
         _role = admin_role(user.get("id"))
@@ -470,10 +504,10 @@ def send_welcome(chat_id, user, shop_url=None):
 def my_orders(telegram_id, lang="it"):
     try:
         c = db()
-        rows = c.execute("SELECT o.id,o.total_cents,o.status FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? ORDER BY o.id DESC LIMIT 10", (str(telegram_id),)).fetchall()
+        rows = c.execute("SELECT o.id,o.public_code,o.total_cents,o.status FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? ORDER BY o.id DESC LIMIT 10", (str(telegram_id),)).fetchall()
         c.close()
         if not rows: return ("📦 You have no orders yet. Open the catalog to place your first order." if lang == "en" else "📦 Non hai ancora ordini. Apri il catalogo per fare il primo ordine.")
-        return ("📦 <b>Your orders</b>\n\n" if lang == "en" else "📦 <b>I tuoi ordini</b>\n\n") + "\n".join(f"{'Order' if lang=='en' else 'Ordine'} #{r['id']}: {eur(r['total_cents'])} — {html.escape(STATUS_EN.get(r['status'], r['status']) if lang=='en' else r['status'])}" for r in rows)
+        return ("📦 <b>Your orders</b>\n\n" if lang == "en" else "📦 <b>I tuoi ordini</b>\n\n") + "\n".join(f"{'Order' if lang=='en' else 'Ordine'} #{r['public_code'] or r['id']}: {eur(r['total_cents'])} — {html.escape(STATUS_EN.get(r['status'], r['status']) if lang=='en' else r['status'])}" for r in rows)
     except Exception:
         return "Apri il negozio per vedere i tuoi ordini."
 
@@ -481,8 +515,8 @@ def stats_text():
     try:
         c = db()
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
-        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
-        ut = c.execute("SELECT COUNT(*) n FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))").fetchone()["n"]
+        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
+        ut = _users_count(c)
         cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'").fetchone()["n"]
         c.close()
         return ("📊 <b>Statistiche negozio</b>\n\n"
@@ -494,10 +528,10 @@ def stats_text():
         return "Statistiche non disponibili in questo momento."
 
 def payments_text(telegram_id):
-    note = html.escape(settings().get("delivery_note") or "Pagamento al ritiro o alla consegna.")
+    note = _fmt_html(settings().get("delivery_note") or "Scrivici in assistenza per le istruzioni di pagamento.")
     return ("💳 <b>Pagamenti</b>\n\n"
             f"{note}\n\n"
-"Dopo l'ordine ti scriviamo qui su Telegram per l'attivazione e le credenziali.")
+"Dopo l'ordine scrivici in assistenza per l'attivazione e le credenziali.")
 
 def with_back(kb, target="welcome", lang="it"):
     for _row in kb["inline_keyboard"]:
@@ -507,11 +541,32 @@ def with_back(kb, target="welcome", lang="it"):
     rows = list(kb["inline_keyboard"]) + [[{"text": "⬅️ Back" if lang == "en" else "⬅️ Indietro", "callback_data": target}]]
     return {"inline_keyboard": rows}
 
+def _safe_truncate_html(text, limit=1024):
+    if len(text) <= limit: return text
+    cut = text[:limit]
+    # niente tag spezzati a meta
+    _lt = cut.rfind("<"); _gt = cut.rfind(">")
+    if _lt > _gt: cut = cut[:_lt]
+    # chiudi i tag rimasti aperti
+    import re as _re
+    _stack = []
+    for _m in _re.finditer(r"<(/?)(b|i|u|s|code|pre|a)(?:\s[^>]*)?>", cut):
+        if _m.group(1):
+            if _stack and _stack[-1] == _m.group(2): _stack.pop()
+        else:
+            _stack.append(_m.group(2))
+    _close = "".join(f"</{_t}>" for _t in reversed(_stack))
+    while len(cut) + len(_close) > limit:
+        cut = cut[:-1]
+        _lt = cut.rfind("<"); _gt = cut.rfind(">")
+        if _lt > _gt: cut = cut[:_lt]
+    return cut + _close
+
 def edit_msg(chat_id, message_id, text, kb=None, has_photo=False):
     payload = {"chat_id": chat_id, "message_id": message_id, "parse_mode": "HTML"}
     if kb: payload["reply_markup"] = kb
     if has_photo:
-        payload["caption"] = text[:1024]
+        payload["caption"] = _safe_truncate_html(text)
         r = api_call("editMessageCaption", payload)
     else:
         payload["text"] = text
@@ -544,10 +599,7 @@ def handle_callback(cq):
     mid = msg0.get("message_id")
     has_photo = bool(msg0.get("photo"))
     role = admin_role(user.get("id"))
-    if data == "stats" and (role == "owner" or "stats" in admin_perms(user.get("id"))):
-        api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": stats_alert_text(), "show_alert": True})
-    else:
-        api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
+    api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
     if not chat: return
     threading.Thread(target=record_user, args=(user,), daemon=True).start()
     if data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
@@ -563,6 +615,8 @@ def handle_callback(cq):
             except Exception: pass
             if _act == "orddone" and _cur_st == "Completato":
                 api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Ordine già completato ✅", "show_alert": True}); return
+            if _act == "orddone" and _cur_st == "Consegnato":
+                api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Ordine già consegnato ✅", "show_alert": True}); return
             if _act == "ordcanc" and _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
                 api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Ordine già " + _cur_st.lower(), "show_alert": True}); return
             if _act == "orddone" and _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
@@ -584,7 +638,7 @@ def handle_callback(cq):
             except Exception: pass
             if _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
                 _kb0 = {"inline_keyboard": [[{"text": "🎉 Ri-completa", "callback_data": "orddone_" + _oid}]]}
-            elif _cur_st == "Completato":
+            elif _cur_st in ("Completato", "Consegnato"):
                 _kb0 = {"inline_keyboard": [[{"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
             else:
                 _kb0 = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
@@ -610,7 +664,7 @@ def handle_callback(cq):
         _rows = []
         try:
             _c = db()
-            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.plan_days, oi.plan_label, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status='Completato' AND COALESCE(o.payment_method,'')<>'prova' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
+            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.plan_days, oi.plan_label, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status IN ('Completato','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
             _c.close()
             _seen = set()
             for _it in _items:
@@ -752,13 +806,13 @@ def handle_callback(cq):
         if 0 <= _i < len(_blocks):
             _q, _a = _blocks[_i]
             _kb = {"inline_keyboard": [[{"text": "❓ " + ("All questions" if _en else "Tutte le domande"), "callback_data": "faq"}], [{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "welcome"}]]}
-            edit_msg(chat, mid, f"❓ <b>{html.escape(_q)}</b>\n\n{html.escape(_a)}", _kb, has_photo)
+            edit_msg(chat, mid, f"❓ <b>{html.escape(_q)}</b>\n\n{_fmt_html(_a)}", _kb, has_photo)
     elif data == "support":
         _st = settings(); _en = lang_of(user) == "en"
-        surl = _st.get("support_url") or "https://t.me/RainbowServiceShopBot"
+        surl = _st.get("support_url") or "https://t.me/embyrainbow_bot"
         kb = {"inline_keyboard": [[{"text": "💬 Message support" if _en else "💬 Scrivi all'assistenza", "url": surl}], [{"text": "⬅️ Back" if _en else "⬅️ Indietro", "callback_data": "welcome"}]]}
         _sup = (_st.get("support_text_en") if _en and (_st.get("support_text_en") or "").strip() else _st.get("support_text")) or ""
-        edit_msg(chat, mid, ("🆘 <b>Support</b>\n\n" if _en else "🆘 <b>Assistenza</b>\n\n") + html.escape(_sup) + ("\n\nFor credentials, renewals and questions, message us in chat." if _en else "\n\nPer credenziali, rinnovi e domande scrivici in chat: ti rispondiamo noi."), kb, has_photo)
+        edit_msg(chat, mid, ("🆘 <b>Support</b>\n\n" if _en else "🆘 <b>Assistenza</b>\n\n") + _fmt_html(_sup) + ("\n\nFor credentials, renewals and questions, message us in chat." if _en else "\n\nPer credenziali, rinnovi e domande scrivici in chat: ti rispondiamo noi."), kb, has_photo)
 
 def run_bot():
     if not TOKEN:
@@ -828,16 +882,38 @@ def run_bot():
                 payload = text[7:].strip() if text.startswith("/start ") else ""
                 threading.Thread(target=record_user, args=(user, payload), daemon=True).start()
                 if payload.startswith("prod_") and PUBLIC_URL:
-                    _pid = payload[5:].strip()
-                    if _pid.isdigit():
-                        send_welcome(chat, user, PUBLIC_URL + "/?add=" + _pid + "&view=shop")
+                    _parts = payload[5:].strip().split("_")
+                    if _parts and _parts[0].isdigit():
+                        _pid = _parts[0]
+                        _days = _parts[1] if len(_parts) > 1 and _parts[1].isdigit() else ""
+                        _pidx = _parts[2] if len(_parts) > 2 and _parts[2].isdigit() else ""
+                        _plbl = ""
+                        try:
+                            _cp = db(); _prow = _cp.execute("SELECT plans FROM products WHERE id=?", (int(_pid),)).fetchone(); _cp.close()
+                            import json as _jsonp
+                            _plans = _jsonp.loads(_prow["plans"] or "[]") if _prow else []
+                            if isinstance(_plans, list) and _plans:
+                                _sel = None
+                                if _pidx and int(_pidx) < len(_plans): _sel = _plans[int(_pidx)]
+                                if _sel is None and _days:
+                                    _sel = next((_x for _x in _plans if isinstance(_x, dict) and int(_x.get("days") or 0) == int(_days)), None)
+                                if isinstance(_sel, dict):
+                                    _plbl = str(_sel.get("label") or "")
+                                    if not _days: _days = str(int(_sel.get("days") or 0))
+                        except Exception:
+                            pass
+                        from urllib.parse import quote as _qp3
+                        _url = PUBLIC_URL + "/?add=" + _pid + "&view=shop"
+                        if _days: _url += "&days=" + _days
+                        if _plbl: _url += "&plan=" + _qp3(_plbl)
+                        send_welcome(chat, user, _url)
                         return
                 if chat in PENDING_SUPPORT and text and not text.startswith("/"):
                     PENDING_SUPPORT.pop(chat, None)
-                    surl = settings().get("support_url") or "https://t.me/RainbowServiceShopBot"
+                    surl = settings().get("support_url") or "https://t.me/embyrainbow_bot"
                     send(chat, "🆘 Per l'assistenza scrivici qui: " + surl)
                     return
-                if chat in PENDING_BROADCAST and admin_role(user.get("id")) == "owner":
+                if chat in PENDING_BROADCAST and (admin_role(user.get("id")) == "owner" or "broadcast" in admin_perms(user.get("id"))):
                     if text.startswith("/annulla"):
                         PENDING_BROADCAST.pop(chat, None)
                         send(chat, "❌ Broadcast annullato.", welcome_keyboard("owner")); return
@@ -860,9 +936,25 @@ def run_bot():
                     _fid = (msg.get("photo") or [{}])[-1].get("file_id")
                     _en = lang_of(user) == "en"
                     try:
+                        import re as _re2
+                        _cap = (msg.get("caption") or "").strip()
+                        _mcode = _re2.search(r"R\d{5,6}", _cap.upper())
                         _c = db()
-                        _o = _c.execute("SELECT o.id FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status IN ('In attesa','Da verificare') ORDER BY o.id DESC LIMIT 1", (str(user.get("id")),)).fetchone()
+                        _pend = _c.execute("SELECT o.id, o.public_code, o.status FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status IN ('In attesa','Da verificare') AND COALESCE(o.payment_method,'')<>'prova' ORDER BY o.id DESC", (str(user.get("id")),)).fetchall()
+                        _o = None; _updated = False
+                        if _mcode:
+                            _o = next((x for x in _pend if (x["public_code"] or "") == _mcode.group(0)), None)
+                            if _o is None:
+                                send(chat, (f"⚠️ I could not find a pending order #{_mcode.group(0)}: check the code in the shop Profile and resend the photo." if _en else f"⚠️ Non trovo un ordine in attesa #{_mcode.group(0)}: controlla il codice nel Profilo del negozio e rimanda la foto."))
+                                _c.close(); return
+                        elif len(_pend) == 1:
+                            _o = _pend[0]
+                        elif len(_pend) > 1:
+                            _codes = ", ".join("#" + (x["public_code"] or str(x["id"])) for x in _pend[:5])
+                            send(chat, (f"📎 You have more than one pending order ({_codes}): resend the photo with the order code in the caption, e.g. R12345." if _en else f"📎 Hai più ordini in attesa ({_codes}): rimanda la foto scrivendo il codice ordine nella didascalia, es. R12345."))
+                            _c.close(); return
                         if _o and _fid:
+                            _updated = _o["status"] == "Da verificare"
                             _f = api_call("getFile", {"file_id": _fid})
                             _fp = ((_f or {}).get("result") or {}).get("file_path")
                             _raw = None
@@ -876,13 +968,19 @@ def run_bot():
                                 _c.commit()
                                 _orow = _c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
                                 _ochat = (_orow["chat_id"] or _orow["telegram_id"]) if _orow else None
+                                _amt = _c.execute("SELECT total_cents - COALESCE(balance_used_cents,0) due FROM orders WHERE id=?", (_o["id"],)).fetchone()
                                 if _ochat:
-                                    api_call("sendPhoto", {"chat_id": _ochat, "photo": _fid, "caption": f"📎 <b>Prova di pagamento</b> — ordine #{_ocode(_o['id'])} da verificare in Admin → Ordini.", "parse_mode": "HTML"})
-                                send(chat, (f"✅ Payment proof received for order #{_ocode(_o['id'])}. We will check it soon!" if _en else f"✅ Prova di pagamento ricevuta per l'ordine #{_ocode(_o['id'])}. La verifichiamo presto!"))
+                                    _kbp = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + str(_o["id"])}, {"text": "🎉 Completa", "callback_data": "orddone_" + str(_o["id"])}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + str(_o["id"])}]]}
+                                    api_call("sendPhoto", {"chat_id": _ochat, "photo": _fid, "caption": f"📎 <b>Prova di pagamento</b> — ordine #{_ocode(_o['id'])} · da incassare {eur(_amt['due'] if _amt else 0)}", "parse_mode": "HTML", "reply_markup": _kbp})
+                                send(chat, ((f"✅ Updated payment proof for order #{_ocode(_o['id'])}. We will check it soon!" if _updated else f"✅ Payment proof received for order #{_ocode(_o['id'])}. We will check it soon!") if _en else (f"✅ Prova di pagamento aggiornata per l'ordine #{_ocode(_o['id'])}. La verifichiamo presto!" if _updated else f"✅ Prova di pagamento ricevuta per l'ordine #{_ocode(_o['id'])}. La verifichiamo presto!")))
                             else:
                                 send(chat, ("⚠️ Could not save the photo, please try from the shop profile." if _en else "⚠️ Non sono riuscito a salvare la foto, riprova dal profilo del negozio."))
                         else:
-                            send(chat, ("📎 To send a payment proof, first place an order in the shop." if _en else "📎 Per inviare la prova di pagamento, prima fai un ordine nel negozio."))
+                            _closed = _c.execute("SELECT COUNT(*) n FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND COALESCE(o.payment_method,'')<>'prova'", (str(user.get("id")),)).fetchone()["n"]
+                            if _closed:
+                                send(chat, ("📎 You have no pending orders right now: this photo was not attached to any order. If you just ordered, check the order status in the shop Profile." if _en else "📎 Al momento non hai ordini in attesa: questa foto non è stata agganciata a nessun ordine. Se hai appena ordinato, controlla lo stato nel Profilo del negozio."))
+                            else:
+                                send(chat, ("📎 To send a payment proof, first place an order in the shop." if _en else "📎 Per inviare la prova di pagamento, prima fai un ordine nel negozio."))
                         _c.close()
                     except Exception:
                         send(chat, ("⚠️ Something went wrong, please try again." if _en else "⚠️ Qualcosa è andato storto, riprova."))
@@ -898,13 +996,20 @@ def run_bot():
                 elif text.startswith("/oggi"):
                     if admin_role(user.get("id")) == "owner":
                         try:
-                            _c = db(); _now = int(time.time()); _day = _now - 86400
-                            _o = _c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) tot FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (_day,)).fetchone()
+                            _c = db(); _now = int(time.time())
+                            from datetime import datetime as _dtn
+                            from zoneinfo import ZoneInfo as _zin
+                            _mid = int(_dtn.now(_zin("Europe/Rome")).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+                            _o = _c.execute("SELECT COUNT(*) n FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (_mid,)).fetchone()
+                            _inc = _c.execute("SELECT COALESCE(SUM(total_cents),0) tot FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (_mid,)).fetchone()
                             _p = _c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
                             _e = _c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at>? AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (_now, _now + 3*86400)).fetchone()["n"]
-                            _u = _c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=? AND ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))", (_day,)).fetchone()["n"]
+                            try:
+                                _u = _c.execute("SELECT COUNT(*) n FROM (SELECT telegram_id, MIN(ts) m FROM (SELECT telegram_id, created_at ts FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'' UNION ALL SELECT telegram_id, COALESCE(created_at, last_seen) ts FROM bot_users) GROUP BY telegram_id HAVING m>=?)", (_mid,)).fetchone()["n"]
+                            except Exception:
+                                _u = _c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=? AND telegram_id IS NOT NULL AND telegram_id<>''", (_mid,)).fetchone()["n"]
                             _c.close()
-                            send(chat, f"📊 <b>Oggi nel negozio</b>\n\n📦 Ordini ultime 24h: <b>{_o['n']}</b> · Incassi confermati: <b>{eur(_o['tot'])}</b>\n⏳ Ordini da gestire: <b>{_p}</b>\n⏰ Servizi in scadenza (3 giorni): <b>{_e}</b>\n🙋 Nuovi utenti: <b>{_u}</b>", welcome_keyboard("owner"))
+                            send(chat, f"📊 <b>Oggi nel negozio</b>\n\n📦 Ordini di oggi: <b>{_o['n']}</b> · Incassi di oggi: <b>{eur(_inc['tot'])}</b>\n⏳ Ordini da gestire: <b>{_p}</b>\n⏰ Servizi in scadenza (3 giorni): <b>{_e}</b>\n🙋 Nuovi utenti: <b>{_u}</b>", welcome_keyboard("owner"))
                         except Exception:
                             send(chat, "⚠️ Riepilogo non disponibile in questo momento.", welcome_keyboard("owner"))
                     else:
