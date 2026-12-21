@@ -283,6 +283,10 @@ body.light .searchwrap input{background:#ffffff;color:#1d1a13}
 .catrow>span:first-child{min-width:0;overflow-wrap:anywhere}.catrow>span:last-child{flex:none}.cattile{overflow-wrap:anywhere}.cattile .ic{flex:none}
 .catrow button.sm{padding:6px 12px;font-size:13px;width:auto;flex:0 0 auto}
 body.light .stchip.ok{color:#177a3f}
+body.light .st-ok{color:#177a3f;border-color:rgba(23,122,63,.45);background:rgba(23,122,63,.10)}
+body.light .st-mid{color:#1756a9;border-color:rgba(23,86,169,.45);background:rgba(23,86,169,.08)}
+body.light .st-wait{color:#9a6a10;border-color:rgba(154,106,16,.45);background:rgba(154,106,16,.10)}
+body.light .st-bad{color:#b3261e;border-color:rgba(179,38,30,.45);background:rgba(179,38,30,.08)}
 body.light .stchip.wait{color:#9a6a10}
 body.light .stchip.bad{color:#b3261e}
 body.light{background:#faf7f0!important}
@@ -380,7 +384,7 @@ body.light .ptile .pts{color:#0a7d3c}
  <div id="cartTotals"></div>
  <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" id="giftCheck" onchange="giftToggle()" style="width:auto"> <span id="giftCheckLbl">🎁 È un regalo</span></label>
  <div id="giftFields" style="display:none"><label id="giftToLbl">Destinatario (@username o ID Telegram)</label><input id="cGiftTo" placeholder="@username"><label id="giftMsgLbl">Messaggio regalo (facoltativo)</label><textarea id="cGiftMsg" maxlength="300"></textarea></div>
- <label id="lblPay">Pagamento</label><select id="cPay"><option value="manuale" id="payManualOpt">Paga tramite assistenza (ti scriviamo noi)</option><option value="saldo" id="paySaldoOpt">Usa il saldo disponibile (anche in parte)</option></select>
+ <label id="lblPay">Pagamento</label><select id="cPay" onchange="renderCartTotals()"><option value="manuale" id="payManualOpt">Paga tramite assistenza (scrivici in chat)</option><option value="saldo" id="paySaldoOpt">Usa il saldo disponibile (anche in parte)</option></select>
  <div class="mut" id="payInfo"></div>
  <button id="orderBtn" style="width:100%">Invia ordine</button>
  </div><button class="sec" id="backCatalogBtn" onclick="show('catalog')" style="width:100%;margin-top:6px" data-i18n="backcatalog">Torna al catalogo</button>
@@ -420,6 +424,6 @@ body.light .ptile .pts{color:#0a7d3c}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214di';sc.src='/static/shop.js?v=20261214di';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214dj';sc.src='/static/shop.js?v=20261214dj';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 </body></html>
