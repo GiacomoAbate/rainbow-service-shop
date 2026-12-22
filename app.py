@@ -50,7 +50,8 @@ async def _static_cache_headers(request, call_next):
     # versione il contenuto non cambia mai, quindi cache lunga e immutabile.
     # Cosi le aperture successive non richiedono nemmeno la rivalidazione
     # di rete (utile con 5G debole). Ogni deploy cambia la versione.
-    _last_request[0] = time.time()
+    if request.url.path not in ("/api/ping", "/api/health"):
+        _note_activity()
     resp = await call_next(request)
     path = request.url.path
     if path == "/static/shop.js" or path == "/welcome.jpg":
@@ -95,6 +96,40 @@ def _cached(key, ttl, fn):
 
 _last_mutation = [0.0]
 _last_request = [0.0]
+_broadcast_wake = threading.Event()
+def _note_activity():
+    _last_request[0] = time.time()
+def _idle_seconds():
+    _last = max(_last_request[0], _last_mutation[0])
+    return time.time() - _last if _last else 1e9
+def _seconds_to_next_boundary(period=1800, offset=0, now=None):
+    """Secondi al prossimo confine di periodo (offset in secondi): i job
+    idle si svegliano insieme nella stessa finestra, cosi Neon si
+    riaddormenta una volta sola invece di restare sveglio a rate."""
+    _now = time.time() if now is None else now
+    _r = (_now - offset) % period
+    return max(5.0, period - _r)
+def _expiry_sleep_seconds(next_expiry=None, next_digest=None):
+    """Cadenza expiry_job: 60s con traffico recente (prontezza ordini e
+    scadenze), da idle risveglio coalescente ogni ~30 min ma mai oltre
+    la prossima scadenza servizio/prova ne oltre le 09:00 del digest."""
+    if _idle_seconds() < 300:
+        return 60
+    _sleep = _seconds_to_next_boundary(1800, 0)
+    _now = time.time()
+    for _t in (next_expiry, next_digest):
+        if _t and _t > _now:
+            _sleep = min(_sleep, max(30.0, _t - _now + 2))
+    return _sleep
+def _prev_month_range(now_it):
+    """[inizio, fine) del mese precedente esatto (fuso Europe/Rome):
+    il 1 gennaio conta dicembre, non novembre+dicembre."""
+    from datetime import datetime as _dtm
+    from zoneinfo import ZoneInfo as _zim
+    _end = int(_dtm(now_it.year, now_it.month, 1, tzinfo=_zim("Europe/Rome")).timestamp())
+    _py, _pm = (now_it.year - 1, 12) if now_it.month == 1 else (now_it.year, now_it.month - 1)
+    _start = int(_dtm(_py, _pm, 1, tzinfo=_zim("Europe/Rome")).timestamp())
+    return _start, _end
 def _bust_lists():
     _last_mutation[0] = time.time()
     _cache_bust("orders_*", "subs_*", "customers_list", "customers_list_helper", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard", "logs_list")
@@ -1422,7 +1457,10 @@ def _revoke_referral(c, order, actor):
     viene ripreso (mai sotto zero) e il referral torna pagabile al prossimo
     acquisto vero, per l'importo effettivamente ripreso."""
     try:
-        _moves = c.execute("SELECT customer_id, COALESCE(SUM(delta_cents),0) s FROM balance_movements WHERE order_id=? AND type='referral' GROUP BY customer_id", (order["id"],)).fetchall()
+        # Netto per cliente: accrediti referral MENO storni gia fatti su
+        # questo ordine. Sommare solo gli accrediti sottrarrebbe il bonus
+        # una volta in piu a ogni ciclo annulla/ri-completa/annulla.
+        _moves = c.execute("SELECT customer_id, COALESCE(SUM(delta_cents),0) s FROM balance_movements WHERE order_id=? AND type IN ('referral','referral_storno') GROUP BY customer_id", (order["id"],)).fetchall()
         if not _moves: return
         cust = c.execute("SELECT * FROM customers WHERE id=?", (order["customer_id"],)).fetchone()
         if not cust or not cust["telegram_id"]: return
@@ -1516,11 +1554,11 @@ def notify_customer_status(order, status, old_status=None, auto_cancel=False):
         if status == "Da verificare":
             msg = f"📎 <b>Order #{_oc}: payment proof received</b>\nWe are checking it: we will update you here shortly."
         elif status == "In lavorazione":
-            msg = f"🔧 <b>Order #{_oc} is being prepared</b>\nWe are working on your service: we will message you here as soon as it is ready."
+            msg = f"🎁 <b>Free trial in preparation</b>\nYour trial has <b>not started yet</b> and no time is running: it will start when we activate your credentials, so you will not lose any of it. Message us in support!" if _is_trial else f"🔧 <b>Order #{_oc} is being prepared</b>\nWe are working on your service: we will message you here as soon as it is ready."
         elif status == "Pronto":
-            msg = f"📦 <b>Order #{_oc} is ready!</b>\nMessage us in support to receive your credentials."
+            msg = f"🎁 <b>Free trial almost ready</b>\nYour trial has <b>not started yet</b>: it will start when we activate your credentials. Message us in support to get them!" if _is_trial else f"📦 <b>Order #{_oc} is ready!</b>\nMessage us in support to receive your credentials."
         elif status == "Confermato":
-            msg = f"🎁 <b>Free trial confirmed!</b>\nWe are preparing your credentials." if _is_trial else f"✅ <b>Order #{_oc} confirmed!</b>\nWe are preparing your service."
+            msg = f"🎁 <b>Free trial request received!</b>\nWe have taken it in charge: your trial has <b>not started yet</b> and no time is running. It will start when we activate your credentials, so you will not lose any of it. Message us in support!" if _is_trial else f"✅ <b>Order #{_oc} confirmed!</b>\nWe are preparing your service."
         elif status in ("Completato", "Consegnato"):
             if _is_trial:
                 msg = f"🎁 <b>Free trial activated!</b>{_trial_when_en} Enjoy your trial! 📺"
@@ -1548,11 +1586,11 @@ def notify_customer_status(order, status, old_status=None, auto_cancel=False):
         if status == "Da verificare":
             msg = f"📎 <b>Ordine #{_oc}: prova di pagamento ricevuta</b>\nLa stiamo verificando: ti aggiorniamo qui a breve."
         elif status == "In lavorazione":
-            msg = f"🔧 <b>Ordine #{_oc} in lavorazione</b>\nStiamo preparando il tuo servizio: ti scriviamo qui appena è pronto."
+            msg = f"🎁 <b>Prova gratuita in preparazione</b>\nLa tua prova <b>non è ancora partita</b> e il tempo non sta scorrendo: partirà quando ti attiviamo le credenziali, così non ne perdi nemmeno un minuto. Scrivici in assistenza!" if _is_trial else f"🔧 <b>Ordine #{_oc} in lavorazione</b>\nStiamo preparando il tuo servizio: ti scriviamo qui appena è pronto."
         elif status == "Pronto":
-            msg = f"📦 <b>Ordine #{_oc} pronto!</b>\nScrivici in assistenza per ricevere le credenziali."
+            msg = f"🎁 <b>Prova gratuita quasi pronta</b>\nLa tua prova <b>non è ancora partita</b>: partirà quando ti attiviamo le credenziali. Scrivici in assistenza per riceverle!" if _is_trial else f"📦 <b>Ordine #{_oc} pronto!</b>\nScrivici in assistenza per ricevere le credenziali."
         elif status == "Confermato":
-            msg = f"🎁 <b>Prova gratuita confermata!</b>\nStiamo preparando le tue credenziali." if _is_trial else f"✅ <b>Ordine #{_oc} confermato!</b>\nStiamo preparando il tuo servizio."
+            msg = f"🎁 <b>Richiesta di prova gratuita presa in carico!</b>\nLa tua prova <b>non è ancora partita</b> e il tempo non sta scorrendo: partirà quando ti attiviamo le credenziali, così non ne perdi nemmeno un minuto. Scrivici in assistenza!" if _is_trial else f"✅ <b>Ordine #{_oc} confermato!</b>\nStiamo preparando il tuo servizio."
         elif status in ("Completato", "Consegnato"):
             if _is_trial:
                 msg = f"🎁 <b>Prova gratuita attivata!</b>{_trial_when_it} Buona prova! 📺"
@@ -1629,6 +1667,7 @@ def _ocode(row):
 
 def broadcast_job():
     while True:
+        _next_send = None
         try:
             c = db(); now = int(time.time())
             # Recupera invii interrotti da un restart: il progresso per
@@ -1644,19 +1683,23 @@ def broadcast_job():
                 if _claim is None: continue
                 try:
                     import bot as _bot
-                    recips = _bot.segment_recipients(b["segment"] or "all")
+                    # strict: un inciampo del database solleva e il broadcast
+                    # torna in coda (sent=0) invece di risultare "inviato a 0".
+                    recips = _bot.segment_recipients(b["segment"] or "all", strict=True)
                     _done = set()
                     try:
                         _done = {str(r["telegram_id"]) for r in c.execute("SELECT telegram_id FROM broadcast_sent WHERE broadcast_id=?", (b["id"],)).fetchall()}
                     except Exception:
                         _done = set()
-                    ok = len(_done)
+                    ok = len(_done); _tried = 0; _net_fail = 0
                     for tid in recips:
                         if str(tid) in _done: continue
                         try:
                             _kb = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?view=shop"}}]]} if PUBLIC_URL else None
                             if b["photo"]: _res = _bot.api_call("sendPhoto", {"chat_id": tid, "photo": b["photo"], "caption": fmt_to_html(b["text"] or "")[:1024], "parse_mode": "HTML", "reply_markup": _kb})
                             else: _res = _bot.api_call("sendMessage", {"chat_id": tid, "text": fmt_to_html(b["text"] or ""), "parse_mode": "HTML", "reply_markup": _kb})
+                            _tried += 1
+                            if _res is None: _net_fail += 1
                             if _res and _res.get("ok"):
                                 ok += 1
                                 try:
@@ -1664,6 +1707,9 @@ def broadcast_job():
                                 except Exception:
                                     pass
                         except Exception: pass
+                    if _tried and ok == len(_done) and _net_fail == _tried:
+                        # Rete giu per tutti: non e un invio, riprova piu tardi.
+                        raise RuntimeError("broadcast: rete non raggiungibile")
                     c.execute("UPDATE scheduled_broadcasts SET sent=1 WHERE id=?", (b["id"],)); c.commit()
                     oc = _owner_chat_id(c)
                     if oc: notify_telegram(oc, f"📣 <b>Broadcast programmato inviato</b>\nSegmento: {esc_html(SEGMENT_LABELS.get(b['segment'] or 'all', b['segment'] or 'all'))}\nConsegnato a {ok} utenti.")
@@ -1672,9 +1718,23 @@ def broadcast_job():
                         c.execute("UPDATE scheduled_broadcasts SET sent=0 WHERE id=? AND sent=2", (b["id"],)); c.commit()
                     except Exception:
                         pass
+            try:
+                _nx = c.execute("SELECT MIN(send_at) m FROM scheduled_broadcasts WHERE sent=0").fetchone()
+                _next_send = int(_nx["m"]) if _nx and _nx["m"] else None
+            except Exception:
+                _next_send = None
             c.close()
         except Exception: pass
-        time.sleep(60)
+        # Neon: con traffico controllo ogni 60s; da idle dormo fino al
+        # prossimo invio programmato (preciso) o al confine dei 30 min.
+        # La creazione di un broadcast sveglia subito il job.
+        if _idle_seconds() < 300:
+            _sleep = 60
+        elif _next_send:
+            _sleep = min(_seconds_to_next_boundary(1800, 20), max(20.0, _next_send - time.time()))
+        else:
+            _sleep = _seconds_to_next_boundary(1800, 20)
+        _broadcast_wake.wait(timeout=_sleep); _broadcast_wake.clear()
 
 def _is_buyer(c, customer_id):
     try:
@@ -1683,11 +1743,12 @@ def _is_buyer(c, customer_id):
         return False
 
 def expiry_job():
-    _cycle = 0
+    _cycle = 0; _last_translate = 0.0
     while True:
-        _cycle += 1
+        _cycle += 1; _next_expiry = None; _next_digest = None
         try:
-            if _cycle % 30 == 1:
+            if time.time() - _last_translate >= 1800:
+                _last_translate = time.time()
                 try:
                     _tc = db()
                     _miss = _tc.execute("SELECT id, description FROM products WHERE (description_en IS NULL OR description_en='') AND description<>'' LIMIT 1").fetchone()
@@ -1796,9 +1857,7 @@ def expiry_job():
                         c.execute("UPDATE cart_state SET reminded=1 WHERE customer_id=?", (_cs["customer_id"],)); c.commit()
                 _mk = now_it.strftime("%Y-%m")
                 if now_it.day == 1 and now_it.hour >= 9 and st.get("last_recap") != _mk:
-                    _mend = int(_dt(now_it.year, now_it.month, 1, tzinfo=ZoneInfo("Europe/Rome")).timestamp())
-                    _pm = now_it - _td(days=32)
-                    _mstart = int(_dt(_pm.year, _pm.month, 1, tzinfo=ZoneInfo("Europe/Rome")).timestamp())
+                    _mstart, _mend = _prev_month_range(now_it)
                     _rev = c.execute("SELECT COALESCE(SUM(total_cents),0) s, COUNT(*) n FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND COALESCE(NULLIF(completed_at,0), created_at)<? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (_mstart, _mend)).fetchone()
                     _nb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(COALESCE(NULLIF(completed_at,0), created_at)) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id) WHERE fc>=? AND fc<?", (_mstart, _mend)).fetchone()["n"]
                     _exp = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (now_ts2 + 30*86400,)).fetchone()["n"]
@@ -1822,15 +1881,36 @@ def expiry_job():
                         set_setting(c, "last_digest", today); c.commit()
             except Exception:
                 pass
+            try:
+                _ne = c.execute("SELECT MIN(expires_at) m FROM subscriptions WHERE status='active' AND expires_at>?", (int(time.time()),)).fetchone()
+                _next_expiry = int(_ne["m"]) if _ne and _ne["m"] else None
+            except Exception:
+                _next_expiry = None
+            try:
+                from zoneinfo import ZoneInfo as _zi2
+                from datetime import datetime as _dt2, timedelta as _td2
+                _now2 = _dt2.now(_zi2("Europe/Rome"))
+                _nine = _now2.replace(hour=9, minute=0, second=0, microsecond=0)
+                if _nine <= _now2: _nine += _td2(days=1)
+                _next_digest = int(_nine.timestamp())
+            except Exception:
+                _next_digest = None
             c.close()
         except Exception:
             pass
-        time.sleep(60)
+        time.sleep(_expiry_sleep_seconds(_next_expiry, _next_digest))
 
 def health_watchdog():
-    fails = 0; last_alert = 0
+    fails = 0; last_alert = 0; _last_check = 0.0
     while True:
-        time.sleep(300)
+        # Controllo DB ogni 5 min con traffico, ogni ~30 min da idle
+        # (coalescente con gli altri job): un SELECT 1 ogni 5 min da solo
+        # impedirebbe a Neon di sospendersi mai.
+        time.sleep(30)
+        _due_in = 300 if _idle_seconds() < 300 else 1800
+        if time.time() - _last_check < _due_in:
+            continue
+        _last_check = time.time()
         try:
             c = db(); c.execute("SELECT 1").fetchone(); c.close(); fails = 0
         except Exception:
@@ -1952,15 +2032,11 @@ def _warm_caches():
     _round()
     def _loop():
         while True:
-            time.sleep(45)
+            # Niente ping al database: da idle Neon deve potersi sospendere.
+            # _round() stesso non tocca il DB senza traffico recente.
+            time.sleep(45 if _idle_seconds() < 240 else 180)
             try:
-                _ping_ok = False
-                try:
-                    _pc = db(); _pc.execute("SELECT 1").fetchone(); _pc.close(); _ping_ok = True
-                except BaseException:
-                    _ping_ok = False
-                if _ping_ok:
-                    _round()
+                _round()
             except BaseException:
                 pass
     threading.Thread(target=_loop, daemon=True).start()
@@ -2026,15 +2102,21 @@ def make_backup(c):
 
 def backup_job():
     while True:
+        _sleep = 3600
         try:
             c = db()
             row = c.execute("SELECT MAX(created_at) m FROM backups").fetchone()
             if not row or not row["m"] or int(time.time()) - int(row["m"]) >= 86400:
                 make_backup(c)
+            else:
+                # Prossimo backup tra (86400 - eta): dormi fino ad allora
+                # (tetto 6h per accorgersi di backup manuali/cancellazioni)
+                # invece di svegliare Neon ogni ora per un MAX().
+                _sleep = min(6 * 3600, max(300, 86400 - (int(time.time()) - int(row["m"]))))
             c.close()
         except Exception:
-            pass
-        time.sleep(3600)
+            _sleep = 1800
+        time.sleep(_sleep)
 
 @app.on_event("startup")
 def _start_backup_job():
@@ -2178,7 +2260,9 @@ def health():
     # Un singolo ping lento non dichiara il database giu: servono 2 fallimenti
     # consecutivi (ping fino a 4s), e un fallimento si ricontrolla dopo 5s
     # invece di restare in cache 30s.
-    _ttl = 30 if _health_cache[1] else 5
+    # Da idle la cache health dura 10 min: un monitor esterno che chiama
+    # /api/health ogni minuto non deve tenere sveglio Neon da solo.
+    _ttl = (30 if _idle_seconds() < 300 else 600) if _health_cache[1] else 5
     if time.time() - _health_cache[0] > _ttl:
         ok = True
         try:
@@ -2419,7 +2503,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dj", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214dk", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2753,8 +2837,8 @@ def _request_trial_inner(body, cust, tg):
         _who = esc_html(cust["name"] or "Cliente")
         _un = ("@" + esc_html(str(tg.get("username") or ""))) if tg and tg.get("username") else ""
         _tid_txt = f"\n🆔 ID Telegram: <code>{cust['telegram_id']}</code>" if cust["telegram_id"] else ""
-        _msg = f"🎁 <b>Richiesta prova gratuita #{_ocode(o)}</b>\n\n👤 {_who} {_un}{_tid_txt}\n📺 {esc_html(pr['name'])} · {_lbl}\n\nCompleta l'ordine per attivarla, poi scrivi al cliente in assistenza."
-        _kb = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": f"ordok_{o['id']}"}, {"text": "🎉 Completa", "callback_data": f"orddone_{o['id']}"}, {"text": "❌ Annulla", "callback_data": f"ordcanc_{o['id']}"}]]}
+        _msg = f"🎁 <b>Richiesta prova gratuita #{_ocode(o)}</b>\n\n👤 {_who} {_un}{_tid_txt}\n📺 {esc_html(pr['name'])} · {_lbl}\n\n«Presa in carico» avvisa il cliente che la prova non è ancora partita (il tempo non scorre). «Completa» la attiva e fa partire il tempo: premilo quando gli dai le credenziali."
+        _kb = {"inline_keyboard": [[{"text": "✅ Presa in carico", "callback_data": f"ordok_{o['id']}"}, {"text": "🎉 Completa (attiva)", "callback_data": f"orddone_{o['id']}"}, {"text": "❌ Annulla", "callback_data": f"ordcanc_{o['id']}"}]]}
         if owner_chat: notify_telegram(owner_chat, _msg, _kb)
     except Exception:
         pass
@@ -3644,12 +3728,10 @@ _ann_last = {"v": None}
 def _announcements_load():
     c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? ORDER BY pinned DESC, id DESC LIMIT 20", (int(time.time()),)).fetchall(); c.close()
     out = {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
-    if out["announcements"]:
-        _ann_last["v"] = out
-    elif _ann_last["v"]:
-        # An empty result during a database stall must never erase the
-        # announcements customers were seeing a minute ago.
-        return _ann_last["v"]
+    # La query e riuscita: zero annunci e la verita (ultimo eliminato o
+    # disattivato). Uno stallo solleva un'eccezione e la cache SWR serve
+    # la copia precedente: niente fallback che resusciti annunci morti.
+    _ann_last["v"] = out
     return out
 
 @app.get("/api/announcements")
@@ -3774,7 +3856,7 @@ def admin_broadcast(body: BroadcastIn, authorization: Optional[str] = Header(Non
     cur = c.execute("INSERT INTO scheduled_broadcasts(text,photo,segment,send_at,sent,created_by,created_at) VALUES(?,?,?,?,0,?,?)", (txt, photo, body.segment, send_at, admin["username"], int(time.time())))
     bid = cur.lastrowid
     log_admin(c, admin["username"], "broadcast", f"segmento {body.segment} destinatari {len(recips)} {'ora' if body.when=='now' else body.when}")
-    c.commit(); c.close()
+    c.commit(); c.close(); _broadcast_wake.set()
     return {"ok": True, "id": bid, "recipients": len(recips), "send_at": send_at}
 
 @app.post("/api/broadcast/photo")
@@ -3941,9 +4023,10 @@ def _customers_load(admin=None):
         d["vip_level"] = lvl; d["vip_pct"] = pct; d["spent_cents"] = customer_spent(c, r["id"])
         d["orders_count"] = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (r["id"],)).fetchone()["n"]
         if not _own:
-            # Saldi, note private, override VIP e crediti pannello sono
-            # dati del proprietario: non viaggiano verso gli aiutanti.
-            for _k in ("balance_cents", "admin_note", "vip_override", "credits"):
+            # Saldi, note private, VIP, spesa e crediti pannello sono dati
+            # del proprietario: non viaggiano verso gli aiutanti.
+            for _k in ("balance_cents", "admin_note", "vip_override", "credits",
+                       "vip_level", "vip_pct", "spent_cents"):
                 d.pop(_k, None)
         d["username"] = None; d["prev_identities"] = []
         if r["telegram_id"]:
@@ -3978,13 +4061,17 @@ def credits_adjust(cid: int, body: CreditsAdjust, authorization: Optional[str] =
 @app.patch("/api/customers/{cid}/block")
 def block_customer(cid: int, body: Optional[BlockIn] = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     _bust_lists()
-    require_perm(require_admin(authorization, x_telegram_init_data), "customers")
+    _admin = require_admin(authorization, x_telegram_init_data); require_perm(_admin, "customers")
     c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
     new_val = (1 if body.blocked else 0) if (body is not None and body.blocked is not None) else (0 if r["blocked"] else 1)
     c.execute("UPDATE customers SET blocked=? WHERE id=?", (new_val, cid)); c.commit()
     r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone(); c.close()
-    return {"customer": dict(r)}
+    _d = dict(r)
+    if _admin["role"] != "owner":
+        for _k in ("balance_cents", "admin_note", "vip_override", "credits"):
+            _d.pop(_k, None)
+    return {"customer": _d}
 
 @app.patch("/api/customers/{cid}/balance")
 def customer_balance(cid: int, body: BalanceIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -4165,7 +4252,7 @@ def _profile_load(cust):
     _ex = _TPE(max_workers=5)
     _f_cust = _ex.submit(_q1, "SELECT * FROM customers WHERE id=?", (_cid,))
     _f_subs = _ex.submit(_q, "SELECT * FROM subscriptions WHERE customer_id=? ORDER BY expires_at DESC", (_cid,))
-    _f_orders = _ex.submit(_q, "SELECT * FROM orders WHERE customer_id=? ORDER BY id DESC LIMIT 30", (_cid,))
+    _f_orders = _ex.submit(_q, "SELECT o.*, (SELECT COUNT(*) FROM order_proofs pr WHERE pr.order_id=o.id) has_proof FROM orders o WHERE o.customer_id=? ORDER BY o.id DESC LIMIT 30", (_cid,))
     _f_moves = _ex.submit(_q, "SELECT * FROM balance_movements WHERE customer_id=? ORDER BY id DESC LIMIT 30", (_cid,))
     _f_ref = _ex.submit(_q1, "SELECT COUNT(*) total, COALESCE(SUM(bonus_paid),0) valid FROM referrals WHERE referrer_telegram_id=?", (_tid,))
     _f_bu = _ex.submit(_q1, "SELECT referral_code FROM bot_users WHERE telegram_id=?", (_tid,))
@@ -4227,7 +4314,10 @@ def _profile_load(cust):
         seen = {r["id"] for r in recs}
         recs = list(recs) + [r for r in top if r["id"] not in seen]
     recommended = [dict(r) for r in recs if r["id"] not in owned_active][:3]
-    _result = {"customer": dict(cust), "vip_level": lvl, "vip_pct": pct, "spent_cents": spent,
+    _cust_pub = dict(cust)
+    for _k in ("admin_note", "vip_override", "seller_admin_id"):
+        _cust_pub.pop(_k, None)
+    _result = {"customer": _cust_pub, "vip_level": lvl, "vip_pct": pct, "spent_cents": spent,
             "suggestions": suggestions[:4], "recommended": recommended,
             "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400), "plan_days": _sub_plan_days(r)} for r in subs],
             "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT product_id, name, qty, price_cents, duration_days, plan_days, plan_label FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
@@ -4450,8 +4540,8 @@ def create_subscription(body: dict, authorization: Optional[str] = Header(None),
         cid = cust["id"]
         if tid and not cust["telegram_id"]:
             c.execute("UPDATE customers SET telegram_id=? WHERE id=?", (tid, cid))
-    cur = c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,started_at,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                    (cid, body.get("product_id"), pname, None, now, exp, "active" if exp > now else "expired", now))
+    cur = c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (cid, body.get("product_id"), pname, None, admin["id"], now, exp, "active" if exp > now else "expired", now))
     sid = cur.lastrowid
     log_admin(c, admin["username"], "subscription_add", f"{pname} per {name}")
     c.commit(); r = c.execute("SELECT * FROM subscriptions WHERE id=?", (sid,)).fetchone(); c.close()
@@ -4519,8 +4609,8 @@ def import_subscriptions(body: dict, authorization: Optional[str] = Header(None)
             _dup = c.execute("SELECT id FROM subscriptions WHERE customer_id=? AND lower(product_name)=lower(?) AND expires_at=? AND status='active'", (cid, r["product_name"], r["expires_at"])).fetchone()
             if _dup:
                 errors.append({"line": r["line"], "text": "", "error": f"Già presente: {r['customer_name']} — {r['product_name']} con la stessa scadenza (non duplicato)"}); continue
-            c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,started_at,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                      (cid, None, r["product_name"], None, now, r["expires_at"], "active" if r["expires_at"] > now else "expired", now))
+            c.execute("INSERT INTO subscriptions(customer_id,product_id,product_name,order_id,seller_admin_id,started_at,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                      (cid, None, r["product_name"], None, admin["id"], now, r["expires_at"], "active" if r["expires_at"] > now else "expired", now))
             created += 1
         log_admin(c, admin["username"], "subscriptions_import", f"{created} servizi importati")
         c.commit()
@@ -4919,12 +5009,16 @@ def order_by_key(key: str, authorization: Optional[str] = Header(None), x_telegr
     if not cust:
         raise HTTPException(401, "Apri il negozio da Telegram")
     c = db()
-    r = c.execute("SELECT id,status,total_cents,gift_customer_id,gift_username,public_code FROM orders WHERE client_order_id=? AND customer_id=? ORDER BY id DESC LIMIT 1", (key, cust["id"])).fetchone()
+    r = c.execute("SELECT id,status,total_cents,gift_customer_id,gift_username,public_code,payment_method,COALESCE(balance_used_cents,0) balance_used_cents FROM orders WHERE client_order_id=? AND customer_id=? ORDER BY id DESC LIMIT 1", (key, cust["id"])).fetchone()
     c.close()
     if not r:
         return {"found": False}
     _od = dict(r); _od["dead"] = r["status"] in _DEAD_STATUSES
-    return {"found": True, "order": _od}
+    # Risposta persa di un ordine pagato con saldo: la verita e "pagato",
+    # mai "paga in assistenza" (rischio doppio pagamento).
+    _due = max(0, int(r["total_cents"] or 0) - int(r["balance_used_cents"] or 0))
+    _paid = str(r["payment_method"] or "") == "saldo" or (int(r["total_cents"] or 0) > 0 and _due == 0)
+    return {"found": True, "order": _od, "paid": _paid, "due_cents": _due}
 
 @app.get("/api/backups")
 def list_backups(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
