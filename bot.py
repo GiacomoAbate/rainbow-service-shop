@@ -5,11 +5,25 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214dj") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214dk") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
 _http = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=20, max_keepalive_connections=10))
+
+def _poll_backoff(fails):
+    """Attesa tra un getUpdates fallito e il prossimo: cresce e ha un
+    tetto. Su conflitto 409 (deploy: due istanze in polling) riprovare
+    senza attesa genera migliaia di richieste al minuto."""
+    return min(5 * (2 ** max(0, int(fails) - 1)), 60)
+
+def _tomorrow_10am_rome_ts(now=None):
+    """Domani alle 10:00 ora italiana (Europe/Rome), non ora del server."""
+    import datetime as _dt
+    from zoneinfo import ZoneInfo as _zi
+    _now = now or _dt.datetime.now(_zi("Europe/Rome"))
+    _tom = (_now + _dt.timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+    return int(_tom.timestamp())
 
 def api_call(method, payload):
     # Rispetta i limiti Telegram: su 429 aspetta il tempo indicato e riprova.
@@ -195,7 +209,7 @@ def referral_text(user):
     except Exception:
         return "Programma referral non disponibile."
 
-def segment_recipients(segment):
+def segment_recipients(segment, strict=False):
     try:
         c = db(); now = int(time.time())
         if segment == "all":
@@ -221,6 +235,9 @@ def segment_recipients(segment):
         c.close()
         return [r["telegram_id"] for r in rows if r["telegram_id"]]
     except Exception:
+        # strict (broadcast programmati): l'errore deve emergere cosi il
+        # job riprova, invece di segnare "inviato a 0 utenti".
+        if strict: raise
         return []
 
 def recipients():
@@ -654,7 +671,15 @@ def handle_callback(cq):
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": f"Ordine #{_ocode(_oid)} → {_st} ✅"})
             _orig = (msg0.get("text") or "")
             _kb2 = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
-            edit_msg(chat, mid, _orig + f"\n\n➡️ <b>Stato aggiornato: {_st}</b>", _kb2, has_photo)
+            _extra = ""
+            if _st == "Confermato":
+                try:
+                    _cc2 = db(); _pm = _cc2.execute("SELECT payment_method FROM orders WHERE id=?", (int(_oid),)).fetchone(); _cc2.close()
+                    if _pm and str(_pm["payment_method"] or "") == "prova":
+                        _extra = "\n🎁 Prova presa in carico: <b>non è ancora attiva</b> e il tempo non scorre. Premi 🎉 Completa quando dai le credenziali: da lì parte il tempo."
+                        _kb2 = {"inline_keyboard": [[{"text": "🎉 Completa (attiva la prova)", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
+                except Exception: pass
+            edit_msg(chat, mid, _orig + f"\n\n➡️ <b>Stato aggiornato: {_st}</b>" + _extra, _kb2, has_photo)
         except Exception as e:
             _det = getattr(e, "detail", None) or str(e)
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⚠️ " + str(_det)[:180], "show_alert": True})
@@ -711,12 +736,15 @@ def handle_callback(cq):
             now = int(time.time())
             if data == "broadcast_sched_1h": send_at = now + 3600
             else:
-                import datetime as _dt
-                _tom = _dt.datetime.now() + _dt.timedelta(days=1)
-                send_at = int(_tom.replace(hour=10, minute=0, second=0, microsecond=0).timestamp())
+                send_at = _tomorrow_10am_rome_ts()
             try:
                 c = db(); c.execute("INSERT INTO scheduled_broadcasts(text,photo,segment,send_at,created_by,created_at) VALUES(?,?,?,?,?,?)", (pending.get("text", ""), pending.get("photo", "") or "", pending.get("segment", "all"), send_at, str(user.get("id")), now)); c.commit(); c.close()
-                when = time.strftime("%d/%m %H:%M", time.localtime(send_at))
+                try:
+                    import app as _app_bc; _app_bc._broadcast_wake.set()
+                except Exception: pass
+                import datetime as _dtw
+                from zoneinfo import ZoneInfo as _ziw
+                when = _dtw.datetime.fromtimestamp(send_at, _ziw("Europe/Rome")).strftime("%d/%m %H:%M")
                 edit_msg(chat, mid, f"🕐 <b>Broadcast programmato</b>\n\nVerrà inviato il {when} a {len(segment_recipients(pending.get('segment', 'all')))} utenti.\n\nTi avviserò quando parte.", with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
             except Exception as e:
                 edit_msg(chat, mid, "Errore nella programmazione: " + str(e), with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
@@ -1030,6 +1058,18 @@ def run_bot():
         try:
             r = _http.get(f"{API}/getUpdates", params={"offset": offset, "timeout": 25, "allowed_updates": '["message","callback_query"]'}, timeout=35)
             data = r.json()
+            if not isinstance(data, dict) or not data.get("ok"):
+                # 409 = altra istanza in polling (deploy in corso): attesa
+                # crescente, mai loop stretto. 429: rispetta retry_after.
+                _poll_fails += 1
+                _code = (data or {}).get("error_code") if isinstance(data, dict) else None
+                _wait = _poll_backoff(_poll_fails)
+                if _code == 429:
+                    _wait = max(_wait, min(int(((data.get("parameters") or {}).get("retry_after") or 5)) + 1, 60))
+                if _poll_fails == 1 or _poll_fails % 10 == 0:
+                    print(f"Bot polling non ok (codice {_code}): riprovo tra {_wait}s (tentativo {_poll_fails})")
+                time.sleep(_wait)
+                continue
             _poll_fails = 0
             for upd in data.get("result", []):
                 offset = upd["update_id"] + 1
@@ -1047,7 +1087,7 @@ def run_bot():
                     pass
                 globals()["_http"] = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=20, max_keepalive_connections=10))
                 _poll_fails = 0
-            time.sleep(min(2 ** _poll_fails, 15))
+            time.sleep(_poll_backoff(_poll_fails))
 
 if __name__ == "__main__":
     run_bot()
