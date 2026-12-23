@@ -505,9 +505,12 @@ class _SharedTurso:
 def connect(db_path):
     if PG_MODE or TURSO_URL:
         return _SharedTurso()
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    # dl: i lock di riga (cliente/coupon) serializzano scrittori
+    # paralleli: chi aspetta deve attendere il commit, non fallire.
+    conn.execute("PRAGMA busy_timeout=10000")
     return conn
 
 

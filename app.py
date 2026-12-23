@@ -1075,14 +1075,69 @@ def _require_perm_any(admin, perms):
     if not any(p in _ps for p in perms):
         raise HTTPException(403, "Non hai il permesso per questa sezione: chiedi al proprietario")
 
+def _tg_chunks(text, limit=4000):
+    """Spezza un testo HTML Telegram in messaggi sotto il limite (4096):
+    un testo lungo (es. istruzioni di pagamento) non deve far fallire
+    l'intero invio in silenzio. Taglia ai confini di riga e chiude/
+    riapre i tag HTML a cavallo del taglio."""
+    text = str(text or "")
+    if len(text) <= limit: return [text]
+    import re as _re
+    def _stack_of(s, stack):
+        for _m in _re.finditer(r"<(/?)(b|i|u|s|code|pre|a)(?:\s[^>]*)?>", s):
+            if _m.group(1):
+                if stack and stack[-1][0] == _m.group(2): stack.pop()
+            else:
+                stack.append((_m.group(2), _m.group(0)))
+        return stack
+    chunks = []; stack = []; cur = ""
+    def _flush():
+        nonlocal cur, stack
+        if not cur: return
+        _st = _stack_of(cur, list(stack))
+        chunks.append("".join(t for _, t in stack) + cur + "".join(f"</{n}>" for n, _ in reversed(_st)))
+        stack = _st; cur = ""
+    for _line in text.split("\n"):
+        while len(_line) > limit - 200:
+            _cut = _line[:limit - 200]
+            _lt = _cut.rfind("<"); _gt = _cut.rfind(">")
+            if _lt > _gt and _lt > 0: _cut = _cut[:_lt]
+            _amp = _cut.rfind("&"); _semi = _cut.rfind(";")
+            if _amp > _semi and _amp > 0: _cut = _cut[:_amp]
+            if not _cut: _cut = _line[:limit - 200]
+            if cur: _flush()
+            cur = _cut; _flush(); _line = _line[len(_cut):]
+        _add = _line if not cur else "\n" + _line
+        if len(cur) + len(_add) > limit - 200:
+            _flush(); cur = _line
+        else:
+            cur += _add
+    _flush()
+    return chunks or [""]
+
+def _auto_cancel_line(hours, en=False):
+    """Riga che comunica al cliente il termine di auto-annullo (dl):
+    stesso testo in conferma ordine, promemoria e ordini manuali.
+    Ore <= 0 = auto-annullo disattivo: nessuna riga."""
+    try: _h = int(hours)
+    except Exception: _h = 48
+    if _h <= 0: return ""
+    if en:
+        return f"\n\n⏳ If we do not receive payment within {_h} hours, the order will be cancelled automatically: you can reorder whenever you like."
+    return f"\n\n⏳ Se non riceviamo il pagamento entro {_h} ore, l'ordine viene annullato automaticamente: puoi riordinare quando vuoi."
+
 def notify_telegram(chat_id, text, reply_markup=None):
     if not BOT_TOKEN or not chat_id: return False
     try:
         import httpx
-        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
-        if reply_markup: payload["reply_markup"] = reply_markup
-        _r = httpx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json=payload, timeout=10)
-        return _r.status_code == 200
+        _chunks = _tg_chunks(text)
+        _ok = True
+        for _i, _chunk in enumerate(_chunks):
+            payload = {"chat_id": chat_id, "text": _chunk, "parse_mode": "HTML"}
+            if reply_markup and _i == len(_chunks) - 1: payload["reply_markup"] = reply_markup
+            _r = httpx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json=payload, timeout=10)
+            _ok = _ok and _r.status_code == 200
+        return _ok
     except Exception:
         return False
 
@@ -1336,8 +1391,41 @@ def _trial_secs_for(it, c):
         return 24 * 3600
 
 def activate_subscriptions(c, order):
+    # dl: due completamenti paralleli (owner + aiutante, o saldo + Admin)
+    # sullo stesso cliente/prodotto non devono perdere giorni pagati ne
+    # creare sub duplicate. Lock in-process per cliente+prodotto (ordine
+    # deterministico anti-deadlock) + lock di riga sul cliente dentro la
+    # transazione (sotto), che resta fino al commit del chiamante su
+    # Neon/Postgres e serializza gli scrittori su SQLite/Turso.
+    _target_cid0 = order["gift_customer_id"] if ("gift_customer_id" in order.keys() and order["gift_customer_id"]) else order["customer_id"]
+    try:
+        _pids = sorted({int(r["product_id"]) for r in c.execute("SELECT DISTINCT product_id FROM order_items WHERE order_id=? AND product_id IS NOT NULL", (order["id"],)).fetchall()})
+    except Exception:
+        _pids = []
+    _locks = [_cust_lock("sub:%s:%s" % (_target_cid0, _pid)) for _pid in _pids]
+    _got = []
+    for _lk in _locks:
+        if not _lk.acquire(timeout=12):
+            for _g in _got: _g.release()
+            raise TimeoutError("sub busy")
+        _got.append(_lk)
+    try:
+        return _activate_subscriptions_locked(c, order)
+    finally:
+        for _g in reversed(_got): _g.release()
+
+def _activate_subscriptions_locked(c, order):
     now = int(time.time())
     _target_cid = order["gift_customer_id"] if ("gift_customer_id" in order.keys() and order["gift_customer_id"]) else order["customer_id"]
+    # Lock di riga sul cliente (write no-op): su Postgres tiene il lock
+    # fino al commit del chiamante, cosi la lettura della sub esistente
+    # qui sotto vede sempre l'estensione dell'altro completamento; su
+    # SQLite/Turso prende il lock scrittore. Se il cliente non esiste
+    # resta il lock in-process del wrapper.
+    try:
+        c.execute("UPDATE customers SET name=name WHERE id=?", (_target_cid,))
+    except Exception:
+        pass
     items = c.execute("SELECT oi.*, p.duration_days AS pdur FROM order_items oi LEFT JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?", (order["id"],)).fetchall()
     # Aggrega per prodotto: due piani dello stesso servizio in un ordine
     # sommano TUTTI i giorni in un unico effetto, cosi l'annullo li rimuove
@@ -1389,13 +1477,16 @@ def activate_subscriptions(c, order):
         if _pid in _done: continue
         existing = c.execute("SELECT * FROM subscriptions WHERE customer_id=? AND product_id=? AND status='active' AND expires_at>? ORDER BY expires_at DESC", (_target_cid, _pid, now)).fetchone()
         if existing:
-            new_exp = int(existing["expires_at"]) + _a["secs"]
             _record_effect(existing["id"], _pid, _a["days"], False, existing, secs_added=_a["secs"])
+            # Estensione RELATIVA (expires_at+secondi), mai valore assoluto
+            # letto prima: anche senza lock un rinnovo parallelo non puo
+            # sovrascrivere i giorni dell'altro (dl).
             if _a["trial"]:
                 # Prova che allunga un servizio pagato: il piano pagato resta quello vero.
-                c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], existing["id"]))
+                _ue = c.execute("UPDATE subscriptions SET expires_at=expires_at+?, order_id=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=? RETURNING expires_at", (_a["secs"], order["id"], existing["id"])).fetchone()
             else:
-                c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (new_exp, order["id"], _a["name"], _a["pdays"], _a["plabel"], existing["id"]))
+                _ue = c.execute("UPDATE subscriptions SET expires_at=expires_at+?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=? RETURNING expires_at", (_a["secs"], order["id"], _a["name"], _a["pdays"], _a["plabel"], existing["id"])).fetchone()
+            new_exp = int(_ue["expires_at"]) if _ue else int(existing["expires_at"]) + _a["secs"]
             created.append((_a["name"], new_exp, True))
         else:
             exp = now + _a["secs"]
@@ -1696,8 +1787,11 @@ def broadcast_job():
                         if str(tid) in _done: continue
                         try:
                             _kb = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?view=shop"}}]]} if PUBLIC_URL else None
-                            if b["photo"]: _res = _bot.api_call("sendPhoto", {"chat_id": tid, "photo": b["photo"], "caption": fmt_to_html(b["text"] or "")[:1024], "parse_mode": "HTML", "reply_markup": _kb})
-                            else: _res = _bot.api_call("sendMessage", {"chat_id": tid, "text": fmt_to_html(b["text"] or ""), "parse_mode": "HTML", "reply_markup": _kb})
+                            # dl: caption mai tagliata a meta tag, testo
+                            # lungo inviato a pezzi (bot.send): niente
+                            # broadcast muto per testi lunghi.
+                            if b["photo"]: _res = _bot.api_call("sendPhoto", {"chat_id": tid, "photo": b["photo"], "caption": _bot._safe_truncate_html(fmt_to_html(b["text"] or "")), "parse_mode": "HTML", "reply_markup": _kb})
+                            else: _res = _bot.send(tid, fmt_to_html(b["text"] or ""), _kb)
                             _tried += 1
                             if _res is None: _net_fail += 1
                             if _res and _res.get("ok"):
@@ -1742,6 +1836,21 @@ def _is_buyer(c, customer_id):
     except Exception:
         return False
 
+def _has_newer_active_sub(c, sub, now):
+    """True se lo stesso cliente ha un'altra sub attiva dello stesso
+    prodotto che copre oltre questa: ha gia rinnovato, niente avvisi
+    di scadenza per la vecchia riga (dl)."""
+    try:
+        if sub["product_id"]:
+            _r = c.execute("SELECT id FROM subscriptions WHERE customer_id=? AND product_id=? AND id<>? AND status='active' AND expires_at>? AND expires_at>? LIMIT 1",
+                           (sub["customer_id"], sub["product_id"], sub["id"], int(now), int(sub["expires_at"]))).fetchone()
+        else:
+            _r = c.execute("SELECT id FROM subscriptions WHERE customer_id=? AND product_name=? AND id<>? AND status='active' AND expires_at>? AND expires_at>? LIMIT 1",
+                           (sub["customer_id"], sub["product_name"], sub["id"], int(now), int(sub["expires_at"]))).fetchone()
+        return bool(_r)
+    except Exception:
+        return False
+
 def expiry_job():
     _cycle = 0; _last_translate = 0.0
     while True:
@@ -1770,6 +1879,17 @@ def expiry_job():
                     exp = int(sub["expires_at"]); tid = sub["telegram_id"]
                     _en = (sub["clang"] or "it") == "en"
                     _renew_kb = {"inline_keyboard": [[{"text": "🔁 Renew now" if _en else "🔁 Rinnova ora", "web_app": {"url": PUBLIC_URL + "/?add=" + str(sub["product_id"]) + "&days=" + str(_sub_plan_days(sub)) + (("&plan=" + urllib.parse.quote(str(sub["plan_label"]))) if ("plan_label" in sub.keys() and sub["plan_label"]) else "")}}]]} if PUBLIC_URL and sub["product_id"] else None
+                    # dl: se ha gia rinnovato (altra sub attiva piu lunga
+                    # stesso prodotto) nessun avviso: marca e salta.
+                    _would_notify = exp < now or (not _is_trial_sub(sub) and exp - now <= 3 * 86400 and (not sub["notified_3d"] or not sub["notified_0d"]))
+                    if _would_notify and _has_newer_active_sub(c, sub, now):
+                        if exp < now:
+                            c.execute("UPDATE subscriptions SET status='expired', notified_expired=1 WHERE id=?", (sub["id"],))
+                        elif exp - now <= 86400:
+                            c.execute("UPDATE subscriptions SET notified_0d=1, notified_3d=1 WHERE id=?", (sub["id"],))
+                        else:
+                            c.execute("UPDATE subscriptions SET notified_3d=1 WHERE id=?", (sub["id"],))
+                        c.commit(); continue
                     if exp < now:
                         if sub["status"] == "active":
                             c.execute("UPDATE subscriptions SET status='expired' WHERE id=?", (sub["id"],)); c.commit()
@@ -1808,7 +1928,10 @@ def expiry_job():
                         try:
                             _chk = c.execute("SELECT o.status, (SELECT COUNT(*) FROM order_proofs pr WHERE pr.order_id=o.id) hp FROM orders o WHERE o.id=?", (_ao["id"],)).fetchone()
                             if not _chk or _chk["status"] != "In attesa" or int(_chk["hp"] or 0): continue
-                            apply_order_status(_ao["id"], "Annullato", "sistema")
+                            # dl: expected_status atomico dentro il lock ordine:
+                            # se nel frattempo e stato completato o e arrivata
+                            # la prova (Da verificare), l'auto-annullo non parte.
+                            apply_order_status(_ao["id"], "Annullato", "sistema", expected_status="In attesa")
                             log_admin(c, "sistema", "auto_cancel", f"ordine #{_ao['id']} annullato in automatico dopo {_ach}h senza pagamento")
                         except Exception:
                             pass
@@ -1819,9 +1942,9 @@ def expiry_job():
                     _amt_it = f"Da pagare: <b>{eur_fmt(_due)}</b> (totale {eur_fmt(_o['total_cents'])}, saldo già usato {eur_fmt(int(_o['bal_used'] or 0))})" if int(_o["bal_used"] or 0) > 0 else f"Totale: {eur_fmt(_o['total_cents'])}"
                     _amt_en = f"To pay: <b>{eur_fmt(_due)}</b> (total {eur_fmt(_o['total_cents'])}, balance already used {eur_fmt(int(_o['bal_used'] or 0))})" if int(_o["bal_used"] or 0) > 0 else f"Total: {eur_fmt(_o['total_cents'])}"
                     if (_o["lang"] or "it") == "en":
-                        _sent = notify_telegram(_o["telegram_id"], f"⏳ <b>Order #{_ocode(_o)} is waiting for payment</b>\n{_amt_en}. Open the shop and attach your payment proof, or message support to pay.")
+                        _sent = notify_telegram(_o["telegram_id"], f"⏳ <b>Order #{_ocode(_o)} is waiting for payment</b>\n{_amt_en}. Open the shop and attach your payment proof, or message support to pay." + _auto_cancel_line(_ach, en=True))
                     else:
-                        _sent = notify_telegram(_o["telegram_id"], f"⏳ <b>L'ordine #{_ocode(_o)} è in attesa di pagamento</b>\n{_amt_it}. Apri il negozio e allega la prova di pagamento, oppure scrivi in assistenza per pagare.")
+                        _sent = notify_telegram(_o["telegram_id"], f"⏳ <b>L'ordine #{_ocode(_o)} è in attesa di pagamento</b>\n{_amt_it}. Apri il negozio e allega la prova di pagamento, oppure scrivi in assistenza per pagare." + _auto_cancel_line(_ach))
                     if _sent:
                         c.execute("UPDATE orders SET reminded_at=? WHERE id=?", (now_ts2, _o["id"])); c.commit()
                 _nudge_rows = []
@@ -2503,7 +2626,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dk", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214dl", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:
@@ -2982,6 +3105,21 @@ def validate_coupon(c, code, customer_id, subtotal):
     amt = subtotal * int(cp["value"]) // 100 if cp["kind"] == "percent" else min(int(cp["value"]), subtotal)
     return cp, amt
 
+def _claim_coupon(c, cp, customer_id):
+    """dl: claim atomico dell'uso coupon in creazione ordine. Lock di
+    riga sul coupon (write no-op, tenuto fino al commit dell'ordine) +
+    ricontrollo dei limiti sotto lock: due clienti in parallelo
+    sull'ultimo uso non passano entrambi. La sola anteprima
+    (/api/coupons/validate) non chiama mai questa funzione."""
+    c.execute("UPDATE coupons SET code=code WHERE id=?", (cp["id"],))
+    _uses = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (cp["id"],)).fetchone()["n"]
+    if cp["max_uses"] and _uses >= int(cp["max_uses"]):
+        raise HTTPException(400, "Coupon esaurito")
+    if customer_id:
+        _mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (cp["id"], customer_id)).fetchone()["n"]
+        if _mine >= int(cp["max_per_customer"]):
+            raise HTTPException(400, "Hai già usato questo coupon")
+
 
 def _decode_image(data_url, max_bytes=2_000_000):
     """Decodifica un data URL immagine verificando tipo dichiarato E
@@ -3010,6 +3148,21 @@ def upload_proof(oid: int, body: ProofIn, x_telegram_init_data: Optional[str] = 
     tg_user = validate_init_data(x_telegram_init_data or "")
     if not tg_user: raise HTTPException(401, "Apri il negozio da Telegram")
     mime, raw = _decode_image(body.data_url)
+    # dl: stessa serializzazione dei cambi stato (lock ordine): una prova
+    # all'ultimo istante e un auto-annullo/Completa non si incrociano;
+    # chi arriva secondo vede lo stato vero e riceve un errore chiaro.
+    _lk = _order_lock(int(oid))
+    if not _lk.acquire(timeout=6):
+        raise HTTPException(503, "Database momentaneamente lento: riprova tra qualche secondo")
+    try:
+        _out, _notify = _upload_proof_locked(oid, tg_user, mime, raw)
+    finally:
+        _lk.release()
+    if _notify:
+        notify_telegram(_notify[0], _notify[1], _notify[2])
+    return _out
+
+def _upload_proof_locked(oid, tg_user, mime, raw):
     c = db()
     cust = c.execute("SELECT id FROM customers WHERE telegram_id=?", (str(tg_user["id"]),)).fetchone()
     if not cust: c.close(); raise HTTPException(404, "Cliente non trovato")
@@ -3032,12 +3185,13 @@ def upload_proof(oid: int, body: ProofIn, x_telegram_init_data: Optional[str] = 
     ochat = _owner_chat_id(c)
     c.commit(); c.close()
     _bust_lists()
+    _notify = None
     if ochat:
         _due = _tot - _balu
         _amt = f"Da incassare: <b>{eur_fmt(_due)}</b>" + (f" (totale {eur_fmt(_tot)}, saldo usato {eur_fmt(_balu)})" if _balu > 0 else f" · Totale {eur_fmt(_tot)}")
         _kb = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": f"ordok_{oid}"}, {"text": "🎉 Completa", "callback_data": f"orddone_{oid}"}, {"text": "❌ Annulla", "callback_data": f"ordcanc_{oid}"}]]}
-        notify_telegram(ochat, f"📎 <b>Prova di pagamento ricevuta</b>\nOrdine <b>#{_pc or oid}</b> di {esc_html(_cname)} da verificare.\n{_amt}", _kb)
-    return {"ok": True}
+        _notify = (ochat, f"📎 <b>Prova di pagamento ricevuta</b>\nOrdine <b>#{_pc or oid}</b> di {esc_html(_cname)} da verificare.\n{_amt}", _kb)
+    return {"ok": True}, _notify
 
 @app.get("/api/admin/orders/{oid}/proof")
 def get_proof(oid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -3205,6 +3359,13 @@ def _create_order_inner(body, _admin_auth, tg):
     except HTTPException:
         c.close(); raise
     discount = max(vip_amt, cp_amt)
+    if cp and cp_amt > vip_amt:
+        # Il coupon verra davvero consumato: claim atomico ORA, prima di
+        # saldo/stock, cosi un «Coupon esaurito» non lascia effetti.
+        try:
+            _claim_coupon(c, cp, cid)
+        except HTTPException:
+            c.close(); raise
     total = subtotal - discount
     paid = False; balance_used = 0; _bal_after_debit = None
     if body.pay_with_balance:
@@ -3361,11 +3522,11 @@ def _create_order_inner(body, _admin_auth, tg):
             if _en:
                 _pay = ("\n\n💳 <b>How to pay</b>\n" + fmt_to_html(_ptxt)) if _ptxt.strip() else "\n\n💳 To pay, message us in support: we will give you the instructions and activate your service right after payment. You can also attach your payment proof from your Profile in the shop."
                 _bal_line = f"\nBalance used: {eur_fmt(balance_used)}\n<b>To pay: {eur_fmt(total - balance_used)}</b>" if balance_used else ""
-                _msg = f"✅ <b>Order #{_oc} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{_bal_line}{_pay}"
+                _msg = f"✅ <b>Order #{_oc} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{_bal_line}{_pay}" + _auto_cancel_line(st.get("auto_cancel_hours", "48"), en=True)
             else:
                 _pay = ("\n\n💳 <b>Come pagare</b>\n" + fmt_to_html(_ptxt)) if _ptxt.strip() else "\n\n💳 Per pagare scrivici in assistenza: ti diamo subito le istruzioni e attiviamo il servizio appena ricevuto il pagamento. Puoi anche allegare la prova di pagamento dal Profilo nel negozio."
                 _bal_line = f"\nSaldo usato: {eur_fmt(balance_used)}\n<b>Da pagare: {eur_fmt(total - balance_used)}</b>" if balance_used else ""
-                _msg = f"✅ <b>Ordine #{_oc} ricevuto!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{_bal_line}{_pay}"
+                _msg = f"✅ <b>Ordine #{_oc} ricevuto!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{_bal_line}{_pay}" + _auto_cancel_line(st.get("auto_cancel_hours", "48"))
             notify_telegram(tid, _msg, _sup_kb)
     return {"order": dict(order), "items": [{"name": n, "price_cents": p, "qty": q} for _, n, p, q, _d, _pl, _bq, _pd2 in items], "discount_cents": discount, "paid": paid}
 
@@ -3497,6 +3658,10 @@ def _recomplete_compensations(c, oid, r, actor):
         _cp = c.execute("SELECT * FROM coupons WHERE code=? AND active=1", (r["coupon_code"],)).fetchone()
         if not _cp:
             raise HTTPException(409, "Coupon dell'ordine non più attivo: crea un nuovo ordine per applicare le condizioni attuali.")
+        # dl: lock riga coupon prima dei conteggi (stessa classe del
+        # claim in creazione): due ri-completamenti sull'ultimo uso
+        # non passano entrambi.
+        c.execute("UPDATE coupons SET code=code WHERE id=?", (_cp["id"],))
         if _cp["expires_at"] and int(_cp["expires_at"]) < int(time.time()):
             raise HTTPException(409, "Coupon dell'ordine scaduto: crea un nuovo ordine per applicare le condizioni attuali.")
         _mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND u.order_id<>? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (_cp["id"], r["customer_id"], oid)).fetchone()["n"]
@@ -3579,13 +3744,13 @@ def _notify_restock(product_id):
     except Exception:
         pass
 
-def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
+def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None, expected_status=None):
     _lk = _order_lock(int(oid))
     if not _lk.acquire(timeout=6):
         raise TimeoutError("order busy")
     try:
         _t0 = time.time()
-        _out = _apply_order_status_inner(oid, status, actor, seller_admin_id=seller_admin_id, admin=admin)
+        _out = _apply_order_status_inner(oid, status, actor, seller_admin_id=seller_admin_id, admin=admin, expected_status=expected_status)
         _dt = time.time() - _t0
         if _dt > 3:
             print(f"SLOW STATUS: order={oid} status={status} dt={_dt:.1f}s", flush=True)
@@ -3593,10 +3758,24 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None):
     finally:
         _lk.release()
 
-def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=None):
+def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=None, expected_status=None):
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
+    # dl: vincolo sullo stato atteso, verificato DENTRO il lock ordine.
+    # Annulla-cliente e auto-annullo passano expected_status: se un
+    # Completa (o una prova) e arrivato prima, l'annullo non batte lo
+    # stato nuovo (Completato->Annullato resta legale solo da Admin,
+    # che non passa expected_status). Gia nello stato finale = ok
+    # idempotente, nessun effetto ripetuto.
+    _exp = None
+    if expected_status is not None:
+        _exp = (expected_status,) if isinstance(expected_status, str) else tuple(expected_status)
+        if old_status not in _exp:
+            if old_status == status:
+                out = order_with_items(c, r); c.close(); return out
+            c.close()
+            raise HTTPException(409, "Questo ordine non può più essere annullato: scrivici in assistenza" if status == "Annullato" else f"Ordine già «{old_status}»: operazione non più possibile")
     if old_status == status and seller_admin_id is None:
         out = order_with_items(c, r); c.close(); return out
     _gift_notify = None
@@ -3610,8 +3789,13 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
     if _upd is None:
         # Un altro tocco (Admin + bot insieme) ha gia cambiato lo stato:
         # gli effetti collaterali li ha fatti lui, qui si restituisce solo
-        # lo stato attuale senza ripeterli.
+        # lo stato attuale senza ripeterli. Con expected_status (dl) uno
+        # stato diverso dall'atteso e invece un errore chiaro: chi ha
+        # chiesto l'annullo non deve credere che sia riuscito.
         r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+        if _exp is not None and r["status"] not in _exp and r["status"] != status:
+            c.close()
+            raise HTTPException(409, "Questo ordine non può più essere annullato: scrivici in assistenza" if status == "Annullato" else f"Ordine già «{r['status']}»: operazione non più possibile")
         out = order_with_items(c, r); c.close(); return out
     if _recomplete:
         try:
@@ -3960,6 +4144,7 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
     else:
         c.execute("INSERT INTO order_items(order_id,product_id,name,price_cents,qty,duration_days,plan_label,bonus_qty,plan_days) VALUES(?,?,?,?,?,?,?,?,?)", (oid, p["id"], iname, price, body.qty, dur, plabel, bqty, _mpd))
     log_admin(c, admin["username"], "manual_order", f"#{oid} {iname} {eur_fmt(total)} cliente {cid}")
+    _ach_m = get_settings(c).get("auto_cancel_hours", "48")
     c.commit(); c.close()
     _bust_lists()
     if _mstock_after == 0 or (_mstock_after <= 2 and _mstock_after + body.qty > 2):
@@ -3967,7 +4152,7 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
     if body.status != "In attesa":
         apply_order_status(oid, body.status, admin["username"], admin=admin)
     elif cust["telegram_id"]:
-        notify_telegram(cust["telegram_id"], f"🧾 <b>Order #{_moc} registered</b>\n\n{esc_html(iname)}\nTotal: <b>{eur_fmt(total)}</b>\n\nFor credentials and details, message us in support. Thank you! 🛍️" if (cust["lang"] or "it") == "en" else f"🧾 <b>Ordine #{_moc} registrato</b>\n\n{esc_html(iname)}\nTotale: <b>{eur_fmt(total)}</b>\n\nPer le credenziali e i dettagli scrivici in assistenza. Grazie! 🛍️")
+        notify_telegram(cust["telegram_id"], (f"🧾 <b>Order #{_moc} registered</b>\n\n{esc_html(iname)}\nTotal: <b>{eur_fmt(total)}</b>\n\nFor credentials and details, message us in support. Thank you! 🛍️" + _auto_cancel_line(_ach_m, en=True)) if (cust["lang"] or "it") == "en" else (f"🧾 <b>Ordine #{_moc} registrato</b>\n\n{esc_html(iname)}\nTotale: <b>{eur_fmt(total)}</b>\n\nPer le credenziali e i dettagli scrivici in assistenza. Grazie! 🛍️" + _auto_cancel_line(_ach_m)))
     return {"ok": True, "order_id": oid, "public_code": _moc, "total_cents": total}
 
 @app.post("/api/orders/{oid}/cancel-mine")
@@ -3980,7 +4165,10 @@ def cancel_my_order(oid: int, x_telegram_init_data: Optional[str] = Header(None)
     if r["status"] == "Annullato": c.close(); return {"ok": True, "already": True}
     if r["status"] not in ("In attesa", "Da verificare"): c.close(); raise HTTPException(400, "Questo ordine non può più essere annullato: scrivici in assistenza")
     c.close()
-    apply_order_status(oid, "Annullato", "customer:" + str(tg.get("id")))
+    # dl: il controllo qui sopra e fuori dal lock; expected_status lo
+    # ripete atomicamente dentro, cosi un Completa arrivato nel
+    # frattempo non viene annullato dal cliente.
+    apply_order_status(oid, "Annullato", "customer:" + str(tg.get("id")), expected_status=("In attesa", "Da verificare"))
     return {"ok": True}
 
 @app.post("/api/orders/{oid}/status")
