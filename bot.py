@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214dk") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214dl") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -314,13 +314,11 @@ def do_broadcast(chat_id, pending, mid=None, has_photo=False):
     _kb_bc = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": SHOP_URL}}]]} if PUBLIC_URL else None
     for tid in targets:
         if pending.get("photo"):
-            _pl = {"chat_id": tid, "photo": pending["photo"], "caption": pending.get("text", ""), "parse_mode": "HTML"}
+            _pl = {"chat_id": tid, "photo": pending["photo"], "caption": _safe_truncate_html(pending.get("text", "")), "parse_mode": "HTML"}
             if _kb_bc: _pl["reply_markup"] = _kb_bc
             r = api_call("sendPhoto", _pl)
         else:
-            _pl = {"chat_id": tid, "text": pending.get("text", ""), "parse_mode": "HTML"}
-            if _kb_bc: _pl["reply_markup"] = _kb_bc
-            r = api_call("sendMessage", _pl)
+            r = send(tid, pending.get("text", ""), _kb_bc)
         if r and r.get("ok"): ok += 1
         else: fail += 1
         time.sleep(0.05)
@@ -329,9 +327,15 @@ def do_broadcast(chat_id, pending, mid=None, has_photo=False):
     else: send(chat_id, report, welcome_keyboard("owner"))
 
 def send(chat_id, text, reply_markup=None):
-    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
-    if reply_markup: payload["reply_markup"] = reply_markup
-    return api_call("sendMessage", payload)
+    # dl: testi oltre il limite Telegram (4096) inviati a pezzi, bottoni
+    # sull'ultimo: mai un messaggio muto per testo lungo.
+    _chunks = _html_chunks(text)
+    _res = None
+    for _i, _chunk in enumerate(_chunks):
+        payload = {"chat_id": chat_id, "text": _chunk, "parse_mode": "HTML"}
+        if reply_markup and _i == len(_chunks) - 1: payload["reply_markup"] = reply_markup
+        _res = api_call("sendMessage", payload)
+    return _res
 
 def db():
     import dbconn
@@ -513,8 +517,13 @@ def send_welcome(chat_id, user, shop_url=None):
     caption = welcome_caption(user)
     kb = welcome_keyboard(role, admin_perms(user.get('id')), lang_of(user), shop_url)
     if PUBLIC_URL:
-        api_call("sendPhoto", {"chat_id": chat_id, "photo": PUBLIC_URL + "/welcome.jpg?v=20261213e",
-                               "caption": caption, "parse_mode": "HTML", "reply_markup": kb})
+        # dl: caption oltre 1024 (manutenzione/promo lunghe) troncata in
+        # sicurezza e, se la foto fallisce comunque, fallback testo:
+        # /start non deve mai restare muto.
+        _r = api_call("sendPhoto", {"chat_id": chat_id, "photo": PUBLIC_URL + "/welcome.jpg?v=20261213e",
+                               "caption": _safe_truncate_html(caption), "parse_mode": "HTML", "reply_markup": kb})
+        if not (_r and _r.get("ok")):
+            send(chat_id, caption, kb)
     else:
         send(chat_id, caption, kb)
 
@@ -579,16 +588,88 @@ def _safe_truncate_html(text, limit=1024):
         if _lt > _gt: cut = cut[:_lt]
     return cut + _close
 
+def _html_stack(s, stack):
+    import re as _re
+    for _m in _re.finditer(r"<(/?)(b|i|u|s|code|pre|a)(?:\s[^>]*)?>", s):
+        if _m.group(1):
+            if stack and stack[-1][0] == _m.group(2): stack.pop()
+        else:
+            stack.append((_m.group(2), _m.group(0)))
+    return stack
+
+def _html_chunks(text, limit=4000):
+    """dl: spezza un testo HTML in messaggi sotto il limite Telegram
+    (4096), ai confini di riga, chiudendo/riaprendo i tag a cavallo."""
+    text = str(text or "")
+    if len(text) <= limit: return [text]
+    chunks = []; stack = []; cur = ""
+    def _flush():
+        nonlocal cur, stack
+        if not cur: return
+        _st = _html_stack(cur, list(stack))
+        chunks.append("".join(t for _, t in stack) + cur + "".join(f"</{n}>" for n, _ in reversed(_st)))
+        stack = _st; cur = ""
+    for _line in text.split("\n"):
+        while len(_line) > limit - 200:
+            _cut = _line[:limit - 200]
+            _lt = _cut.rfind("<"); _gt = _cut.rfind(">")
+            if _lt > _gt and _lt > 0: _cut = _cut[:_lt]
+            _amp = _cut.rfind("&"); _semi = _cut.rfind(";")
+            if _amp > _semi and _amp > 0: _cut = _cut[:_amp]
+            if not _cut: _cut = _line[:limit - 200]
+            if cur: _flush()
+            cur = _cut; _flush(); _line = _line[len(_cut):]
+        _add = _line if not cur else "\n" + _line
+        if len(cur) + len(_add) > limit - 200:
+            _flush(); cur = _line
+        else:
+            cur += _add
+    _flush()
+    return chunks or [""]
+
+def _html_split_first(text, limit=1000):
+    """Prima pagina entro `limit` (caption foto) + resto con i tag
+    riaperti, per continuare in messaggi sotto. (testo, '') se corto."""
+    text = str(text or "")
+    if len(text) <= limit: return text, ""
+    _cut = text[:limit]
+    _nl = _cut.rfind("\n")
+    if _nl > limit // 2: _cut = _cut[:_nl]
+    _lt = _cut.rfind("<"); _gt = _cut.rfind(">")
+    if _lt > _gt: _cut = _cut[:_lt]
+    _rest = text[len(_cut):].lstrip("\n")
+    _st = _html_stack(_cut, [])
+    _first = _cut + "".join(f"</{n}>" for n, _ in reversed(_st))
+    if len(_first) > 1024: _first = _safe_truncate_html(_first)
+    _rest = "".join(t for _, t in _st) + _rest
+    return _first, _rest
+
 def edit_msg(chat_id, message_id, text, kb=None, has_photo=False):
-    payload = {"chat_id": chat_id, "message_id": message_id, "parse_mode": "HTML"}
-    if kb: payload["reply_markup"] = kb
+    # dl: testi lunghi paginati con grazia. Foto: prima pagina nella
+    # caption (1024), resto in messaggi sotto con i bottoni in fondo.
+    # Testo: prima pagina editata in posto (4096), resto sotto.
+    # Fallback sempre: se l'edit fallisce si invia a pezzi.
+    text = str(text or "")
     if has_photo:
-        payload["caption"] = _safe_truncate_html(text)
+        _first, _rest = _html_split_first(text)
+        payload = {"chat_id": chat_id, "message_id": message_id, "parse_mode": "HTML", "caption": _first}
+        if kb and not _rest: payload["reply_markup"] = kb
         r = api_call("editMessageCaption", payload)
-    else:
-        payload["text"] = text
-        r = api_call("editMessageText", payload)
-    if r and r.get("ok"): return True
+        if r and r.get("ok"):
+            if _rest: send(chat_id, _rest, kb)
+            return True
+        desc = (r or {}).get("description", "")
+        if "not modified" in desc: return True
+        send(chat_id, text, kb)
+        return False
+    _chunks = _html_chunks(text)
+    payload = {"chat_id": chat_id, "message_id": message_id, "parse_mode": "HTML", "text": _chunks[0]}
+    if kb and len(_chunks) == 1: payload["reply_markup"] = kb
+    r = api_call("editMessageText", payload)
+    if r and r.get("ok"):
+        for _i, _chunk in enumerate(_chunks[1:], start=1):
+            send(chat_id, _chunk, kb if _i == len(_chunks) - 1 else None)
+        return True
     desc = (r or {}).get("description", "")
     if "not modified" in desc: return True
     send(chat_id, text, kb)
@@ -954,7 +1035,9 @@ def run_bot():
                     kb = {"inline_keyboard": [[{"text": "✅ Invia ora", "callback_data": "broadcast_confirm"}, {"text": "❌ Annulla", "callback_data": "broadcast_cancel"}], [{"text": "🕐 Tra 1 ora", "callback_data": "broadcast_sched_1h"}, {"text": "🌅 Domani 10:00", "callback_data": "broadcast_sched_tom"}]]}
                     n = len(segment_recipients(prev.get("segment", "all")))
                     if photo:
-                        api_call("sendPhoto", {"chat_id": chat, "photo": photo, "caption": f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", "parse_mode": "HTML", "reply_markup": kb})
+                        _pr = api_call("sendPhoto", {"chat_id": chat, "photo": photo, "caption": _safe_truncate_html(f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}"), "parse_mode": "HTML", "reply_markup": kb})
+                        if not (_pr and _pr.get("ok")):
+                            send(chat, f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", kb)
                     elif prev.get("mid"):
                         edit_msg(chat, prev["mid"], f"👁 <b>Anteprima broadcast</b> (destinatari: {n})\n\n{html.escape(content)}", kb, prev.get("photo", False))
                     else:
