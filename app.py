@@ -338,6 +338,8 @@ async def _guarded(request, call_next, ip):
         return _JR({"detail": "Troppi tentativi di accesso: riprova tra poco"}, status_code=429)
     if path.endswith("/notify-me") and request.method == "POST" and not _rate_ok(f"notify:{ip}", 20):
         return _JR({"detail": "Troppe richieste, riprova tra poco"}, status_code=429)
+    if path == "/api/events/reminder" and request.method == "POST" and not _rate_ok(f"evrem:{ip}", 30):
+        return _JR({"detail": "Troppe richieste, riprova tra poco"}, status_code=429)
     if path == "/api/trial" and request.method == "POST" and not _rate_ok(f"trial:{ip}", 10):
         return _JR({"detail": "Troppe richieste di prova: riprova tra poco"}, status_code=429)
     if path == "/api/reviews" and request.method == "POST" and not _rate_ok(f"review:{ip}", 20):
@@ -427,6 +429,11 @@ def init_db():
     except Exception:
         pass
     c.execute("CREATE TABLE IF NOT EXISTS cart_state(customer_id INTEGER PRIMARY KEY, items TEXT DEFAULT '[]', updated_at INTEGER DEFAULT 0, reminded INTEGER DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS event_reminders(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, ts INTEGER NOT NULL, teams TEXT NOT NULL, comp TEXT DEFAULT '', sport TEXT DEFAULT 'calcio', sent INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, UNIQUE(telegram_id, ts, teams))")
+    try:
+        c.execute("CREATE INDEX IF NOT EXISTS ix_evrem_due ON event_reminders(sent, ts)")
+    except Exception:
+        pass
     _ocols2 = [r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
     if "reminded_at" not in _ocols2: c.execute("ALTER TABLE orders ADD COLUMN reminded_at INTEGER DEFAULT 0")
     if "review_reminded" not in _ocols2: c.execute("ALTER TABLE orders ADD COLUMN review_reminded INTEGER DEFAULT 0")
@@ -2149,6 +2156,7 @@ def _start_expiry_job():
     threading.Thread(target=expiry_job, daemon=True).start()
     threading.Thread(target=health_watchdog, daemon=True).start()
     threading.Thread(target=_matches_auto_loop, daemon=True).start()
+    threading.Thread(target=_event_reminder_loop, daemon=True).start()
 threading.Thread(target=broadcast_job, daemon=True).start()
 def _translate_backfill():
     try:
@@ -2260,7 +2268,7 @@ BACKUP_TABLES = ("settings", "categories", "products", "admins", "customers", "o
                  "order_items", "subscriptions", "balance_movements", "coupons",
                  "coupon_uses", "referrals", "bot_users", "reviews", "announcements",
                  "product_photos", "order_proofs", "order_sub_effects", "identity_history",
-                 "scheduled_broadcasts", "broadcast_sent", "restock_alerts", "bc_photos", "cart_state")
+                 "scheduled_broadcasts", "broadcast_sent", "restock_alerts", "bc_photos", "cart_state", "event_reminders")
 BACKUP_KEEP = 14          # backup giornalieri conservati nel database
 BACKUP_SEND_EVERY = 7 * 86400  # invio del file al proprietario su Telegram
 
@@ -2575,11 +2583,14 @@ def settings():
 # Supercoppa e Conference League esistono ma possono non avere
 # partite imminenti caricate: si popolano da sole quando ci sono.
 _MATCH_LEAGUES = [
+    (4328, "Premier League", "English Premier League", "calcio", "Soccer"),
     (4332, "Serie A", "Italian Serie A", "calcio", "Soccer"),
+    (4387, "NBA", "NBA", "basket", "Basketball"),
+    (4546, "Eurolega", "EuroLeague Basketball", "basket", "Basketball"),
     (4394, "Serie B", "Italian Serie B", "calcio", "Soccer"),
+    (4480, "Champions League", "UEFA Champions League", "calcio", "Soccer"),
     (4506, "Coppa Italia", "Coppa Italia", "calcio", "Soccer"),
     (4507, "Supercoppa Italiana", "Supercoppa Italiana", "calcio", "Soccer"),
-    (4328, "Premier League", "English Premier League", "calcio", "Soccer"),
     (4482, "FA Cup", "FA Cup", "calcio", "Soccer"),
     (4335, "La Liga", "Spanish La Liga", "calcio", "Soccer"),
     (4483, "Copa del Rey", "Copa del Rey", "calcio", "Soccer"),
@@ -2587,14 +2598,8 @@ _MATCH_LEAGUES = [
     (4485, "DFB-Pokal", "DFB-Pokal", "calcio", "Soccer"),
     (4334, "Ligue 1", "French Ligue 1", "calcio", "Soccer"),
     (4484, "Coupe de France", "Coupe de France", "calcio", "Soccer"),
-    (4480, "Champions League", "UEFA Champions League", "calcio", "Soccer"),
     (4481, "Europa League", "UEFA Europa League", "calcio", "Soccer"),
     (5071, "Conference League", "UEFA Conference League", "calcio", "Soccer"),
-    # dv: multi-sport, id verificati dal vivo 2026-12-25 (lookupleague +
-    # eventsnextleague). Tennis ATP/WTA esistono ma la fonte non ha
-    # eventi imminenti caricati: si popolano da soli quando ci sono.
-    (4387, "NBA", "NBA", "basket", "Basketball"),
-    (4546, "Eurolega", "EuroLeague Basketball", "basket", "Basketball"),
     (4464, "ATP", "ATP World Tour", "tennis", "Tennis"),
     (4517, "WTA", "WTA Tour", "tennis", "Tennis"),
     (4370, "Formula 1", "Formula 1", "motori", "Motorsport"),
@@ -2606,8 +2611,10 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "2"
+_MATCHES_SCHEMA = "3"  # dx: + badge squadre hb/ab, refresh parziale accettato
 _MATCHES_STALE_AFTER = 3600
+_MATCHES_PACING = 1.2  # dx: ritmo gentile anti-throttle chiave gratuita
+_MATCHES_RETRY_PAUSE = 5
 _matches_refresh_lock = threading.Lock()
 
 def _matches_cache_stale(st):
@@ -2648,7 +2655,12 @@ def _match_parse_event(ev, label, expected, sport="calcio", api_sport="Soccer"):
             return None
         from datetime import datetime, timezone
         _dt = datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-        return {"ts": int(_dt.timestamp()), "teams": teams[:80], "comp": label, "sport": sport}
+        hb = str(ev.get("strHomeTeamBadge") or "").strip(); ab = str(ev.get("strAwayTeamBadge") or "").strip(); lb = str(ev.get("strLeagueBadge") or "").strip()
+        out = {"ts": int(_dt.timestamp()), "teams": teams[:80], "comp": label, "sport": sport}
+        if hb.startswith("https://"): out["hb"] = hb[:200]
+        if ab.startswith("https://"): out["ab"] = ab[:200]
+        if lb.startswith("https://"): out["lb"] = lb[:200]
+        return out
     except Exception:
         return None
 
@@ -2679,7 +2691,10 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
         for r in (rnd, rnd + 1):
             if r > rnd and out and max(m["ts"] for m in out) > time.time() + 7 * 86400:
                 break
-            d2 = get_json("https://www.thesportsdb.com/api/v1/json/123/eventsround.php?id=%d&r=%d&s=%s" % (lid, r, season))
+            try:
+                d2 = get_json("https://www.thesportsdb.com/api/v1/json/123/eventsround.php?id=%d&r=%d&s=%s" % (lid, r, season))
+            except Exception:
+                continue
             for ev in ((d2 or {}).get("events") or []):
                 _add(ev)
     out.sort(key=lambda x: x["ts"])
@@ -2691,56 +2706,63 @@ def _matches_auto_refresh(force=False):
     fallisce, restano le sue partite precedenti; se fallisce tutto,
     la cache buona non viene toccata."""
     if not _matches_refresh_lock.acquire(blocking=False):
-        return 0
+        return (0, 0)
     try:
         return _matches_auto_refresh_inner(force)
     finally:
         _matches_refresh_lock.release()
 
+def _matches_fail_reason(e):
+    import urllib.error
+    if isinstance(e, urllib.error.HTTPError): return "http%d" % e.code
+    if isinstance(e, (TimeoutError,)): return "timeout"
+    if isinstance(e, urllib.error.URLError):
+        return "timeout" if "timed out" in str(getattr(e, "reason", "")).lower() else "network"
+    return type(e).__name__.lower()[:20]
+
 def _matches_auto_refresh_inner(force=False):
+    """Ritorna (eventi_salvati, leghe_fallite); (0,0)=non serviva,
+    (-1,n)=fallito/troppo poco, cache precedente tenuta."""
     try:
         c = db(); st = get_settings(c); c.close()
     except Exception:
-        return 0
+        return (-1, len(_MATCH_LEAGUES))
     if str(st.get("matches_auto_enabled", "1")) != "1":
-        return 0
-    try:
-        last = int(float(st.get("matches_auto_at") or 0))
-    except Exception:
-        last = 0
-    # dw: schema vecchio o cache >1h = refresh immediato; altrimenti
-    # resta il ritmo normale di 6 ore.
+        return (0, 0)
+    try: last = int(float(st.get("matches_auto_at") or 0))
+    except Exception: last = 0
     if not force and not _matches_cache_stale(st) and time.time() - last < _MATCHES_AUTO_TTL:
-        return 0
+        return (0, 0)
     try:
         old = json.loads(st.get("matches_auto_json") or "[]")
-        if not isinstance(old, list):
-            old = []
-    except Exception:
-        old = []
+        if not isinstance(old, list): old = []
+    except Exception: old = []
     import urllib.request
     def _get(url):
         _req = urllib.request.Request(url, headers={"User-Agent": "RainbowServiceShop/1.0"})
         with urllib.request.urlopen(_req, timeout=8) as _r:
             return json.loads(_r.read().decode("utf-8", "replace"))
-    fresh, failed = [], set()
-    for lid, label, expected, sport, api_sport in _MATCH_LEAGUES:
-        got = []
-        for _try in range(2):
-            try:
-                got = _matches_fetch_league(lid, label, expected, _get, sport, api_sport)
-                break
-            except Exception:
-                got = []
-                time.sleep(1.5)
-        if got:
-            fresh.extend(got)
-        else:
-            # dw: una lega che risponde vuota (throttle chiave gratuita)
-            # vale come fallita: restano i suoi eventi precedenti,
-            # invece di sparire dal calendario in silenzio.
-            failed.add(label)
-        time.sleep(0.5)
+    fresh, failed = [], {}
+    def _try_league(entry):
+        lid, label, expected, sport, api_sport = entry
+        try:
+            got = _matches_fetch_league(lid, label, expected, _get, sport, api_sport)
+        except Exception as e:
+            return [], _matches_fail_reason(e)
+        return (got, None) if got else ([], "empty")
+    for i, entry in enumerate(_MATCH_LEAGUES):
+        if i: time.sleep(_MATCHES_PACING)
+        got, reason = _try_league(entry)
+        if got: fresh.extend(got)
+        else: failed[entry[1]] = reason
+    if failed:  # dx: un secondo giro solo sulle fallite, dopo pausa
+        time.sleep(_MATCHES_RETRY_PAUSE)
+        for i, entry in enumerate([e for e in _MATCH_LEAGUES if e[1] in failed]):
+            if i: time.sleep(_MATCHES_PACING)
+            got, reason = _try_league(entry)
+            if got:
+                fresh.extend(got); failed.pop(entry[1], None)
+            else: failed[entry[1]] = reason
     now = int(time.time())
     kept_old = [m for m in old if isinstance(m, dict) and m.get("comp") in failed
                 and int(m.get("ts") or 0) >= now - 3 * 3600]
@@ -2749,17 +2771,22 @@ def _matches_auto_refresh_inner(force=False):
         k = (int(m.get("ts") or 0), str(m.get("teams") or ""))
         if k[0] >= now - 3 * 3600 and k not in seen:
             seen.add(k)
-            merged.append({"ts": k[0], "teams": k[1][:80], "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]})
-    if not merged:
-        return 0
-    # dw: se quasi tutte le leghe falliscono e abbiamo gia una cache
-    # buona, non la sostituiamo con un calendario monco: resta la
-    # vecchia e il loop riprova tra 30 minuti (schema non promosso).
-    if old and len(failed) > len(_MATCH_LEAGUES) * 2 // 3:
-        print("PARTITE AUTO: refresh quasi tutto fallito (%d/%d), tengo la cache precedente" % (len(failed), len(_MATCH_LEAGUES)), flush=True)
-        return 0
-    merged.sort(key=lambda x: x["ts"])
-    merged = merged[:400]
+            ev = {"ts": k[0], "teams": k[1][:80], "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]}
+            for bk in ("hb", "ab", "lb"):
+                if str(m.get(bk) or "").startswith("https://"): ev[bk] = str(m[bk])[:200]
+            merged.append(ev)
+    ok_n = len(_MATCH_LEAGUES) - len(failed)
+    fail_txt = ",".join("%s(%s)" % (k, v) for k, v in sorted(failed.items())) or "nessuna"
+    fresh_sports = {m.get("sport") for m in fresh}
+    # dx: il perfetto non blocca il multi-sport (live 19:14: 18/21
+    # fallite da Render e dw tenne la cache solo-calcio). Si salva il
+    # parziale se ha >=2 sport o >=30 eventi; si tiene la vecchia
+    # solo se il fresco e davvero minuscolo (<10 eventi).
+    accept = len(fresh) >= 10 or len(fresh_sports) >= 2 or len(fresh) >= 30
+    if not merged or (old and not accept):
+        print("PARTITE AUTO: ok %d/%d eventi %d fallite: %s -> tengo cache precedente" % (ok_n, len(_MATCH_LEAGUES), len(fresh), fail_txt), flush=True)
+        return (-1, len(failed))
+    merged.sort(key=lambda x: x["ts"]); merged = merged[:400]
     try:
         c = db()
         set_setting(c, "matches_auto_json", json.dumps(merged))
@@ -2767,23 +2794,29 @@ def _matches_auto_refresh_inner(force=False):
         set_setting(c, "matches_auto_schema", _MATCHES_SCHEMA)
         c.commit(); c.close()
     except Exception:
-        return 0
+        print("PARTITE AUTO: ok %d/%d eventi %d fallite: %s -> salvataggio fallito" % (ok_n, len(_MATCH_LEAGUES), len(fresh), fail_txt), flush=True)
+        return (-1, len(failed))
     _cache_bust("settings")
-    print("PARTITE AUTO: %d partite aggiornate (fallite: %s)" % (len(merged), ",".join(sorted(failed)) or "nessuna"), flush=True)
-    return len(merged)
+    print("PARTITE AUTO: ok %d/%d eventi %d salvati %d fallite: %s" % (ok_n, len(_MATCH_LEAGUES), len(fresh), len(merged), fail_txt), flush=True)
+    return (len(merged), len(failed))
 
 def _matches_auto_loop():
-    # dw: primo controllo quasi subito all'avvio (cache schema vecchio
-    # o >1h si rinfresca in background senza aspettare 6 ore), poi
-    # controllo ogni 30 minuti; il refresh vero resta ogni 6 ore se
-    # la cache e fresca e dello schema corrente.
+    # dx: controllo subito all'avvio; se il refresh e parziale o
+    # fallito riprova tra 10 minuti (forzato) finche non riesce
+    # pieno, poi ritmo normale (controllo 30 min, refresh 6 ore).
     time.sleep(5)
+    force = False
     while True:
+        wait = 1800
         try:
-            _matches_auto_refresh()
+            saved, failed_n = _matches_auto_refresh(force=force)
+            if saved < 0 or failed_n:
+                wait, force = 600, True
+            else:
+                force = False
         except BaseException:
-            pass
-        time.sleep(1800)
+            wait, force = 600, True
+        time.sleep(wait)
 
 def _matches_manual_list(st):
     """Calendario manuale da settings.matches_text: una riga per partita
@@ -2834,7 +2867,10 @@ def _matches_list(st):
             if ts < now - 3 * 3600 or not teams or (ts, teams) in seen:
                 continue
             seen.add((ts, teams))
-            out.append({"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]})
+            ev = {"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]}
+            for bk in ("hb", "ab", "lb"):
+                if str(m.get(bk) or "").startswith("https://"): ev[bk] = str(m[bk])[:200]
+            out.append(ev)
         out.sort(key=lambda x: x["ts"])
         if out:
             return _matches_balanced(out)
@@ -3038,7 +3074,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dw", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214dx", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -3327,6 +3363,84 @@ def notify_me(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
     if not ex:
         c.execute("INSERT INTO restock_alerts(product_id,customer_id,telegram_id,created_at) VALUES(?,?,?,?)", (pid, cust["id"], tid, int(time.time())))
     c.commit(); c.close(); return {"ok": True, "already": bool(ex)}
+
+class EventReminderIn(BaseModel):
+    ts: int
+    teams: str
+    comp: str = ""
+    sport: str = "calcio"
+
+@app.post("/api/events/reminder")
+def event_reminder_toggle(body: EventReminderIn, x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
+    if cust["blocked"]: raise HTTPException(403, "Non puoi usare questa funzione. Contatta il proprietario del negozio.")
+    now = int(time.time()); ts = int(body.ts or 0)
+    teams = str(body.teams or "").strip()[:80]
+    comp = str(body.comp or "").strip()[:40]
+    sport = str(body.sport or "calcio").strip()[:12] or "calcio"
+    if not teams or ts < now - 3600 or ts > now + 30 * 86400:
+        raise HTTPException(400, "Evento non valido")
+    tid = str(cust["telegram_id"])
+    c = db()
+    try:
+        ex = c.execute("SELECT id, sent FROM event_reminders WHERE telegram_id=? AND ts=? AND teams=?", (tid, ts, teams)).fetchone()
+        if ex and not int(ex["sent"] or 0):
+            c.execute("DELETE FROM event_reminders WHERE id=?", (ex["id"],)); c.commit()
+            return {"ok": True, "on": False}
+        if ex:
+            c.execute("DELETE FROM event_reminders WHERE id=?", (ex["id"],))
+        if ts <= now:
+            c.commit(); raise HTTPException(400, "Evento già iniziato")
+        n = c.execute("SELECT COUNT(*) n FROM event_reminders WHERE telegram_id=? AND sent=0 AND ts>?", (tid, now)).fetchone()["n"]
+        if int(n or 0) >= 20:
+            c.commit(); raise HTTPException(400, "Hai già 20 promemoria attivi: rimuovine uno prima")
+        c.execute("INSERT INTO event_reminders(telegram_id,ts,teams,comp,sport,created_at) VALUES(?,?,?,?,?,?)", (tid, ts, teams, comp, sport, now))
+        c.commit()
+        return {"ok": True, "on": True}
+    finally:
+        c.close()
+
+_SPORT_IC = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️"}
+def _event_reminders_run(now=None):
+    """Invia i promemoria evento 15 min prima dell'inizio. Claim atomico
+    sent=0->1 prima dell'invio: nessun doppio invio tra riavvii."""
+    now = int(now or time.time()); sent_n = 0
+    c = db()
+    try:
+        c.execute("DELETE FROM event_reminders WHERE ts<?", (now - 86400,))
+        rows = c.execute("SELECT er.*, cu.lang clang, COALESCE(cu.blocked,0) blocked FROM event_reminders er LEFT JOIN customers cu ON cu.telegram_id=er.telegram_id WHERE er.sent=0 AND er.ts<=? AND er.ts>? ORDER BY er.ts LIMIT 100", (now + 900, now - 1800)).fetchall()
+        c.commit()
+    finally:
+        c.close()
+    for r in rows:
+        c = db()
+        try:
+            claim = c.execute("UPDATE event_reminders SET sent=1 WHERE id=? AND sent=0 RETURNING id", (r["id"],)).fetchone()
+            c.commit()
+        finally:
+            c.close()
+        if not claim or int(r["blocked"] or 0):
+            continue
+        en = (r["clang"] or "it") == "en"
+        ic = _SPORT_IC.get(r["sport"] or "calcio", "📅")
+        comp = (" (" + esc_html(r["comp"]) + ")") if r["comp"] else ""
+        msg = (f"🔔 <b>Starting in 15 minutes:</b> {ic} {esc_html(r['teams'])}{comp} — watch it on our live services 📺" if en else
+               f"🔔 <b>Tra 15 minuti:</b> {ic} {esc_html(r['teams'])}{comp} — guardala sui nostri servizi live 📺")
+        if notify_telegram(r["telegram_id"], msg):
+            sent_n += 1
+        elif int(r["ts"]) > now + 120:
+            c = db(); c.execute("UPDATE event_reminders SET sent=0 WHERE id=?", (r["id"],)); c.commit(); c.close()
+    return sent_n
+
+def _event_reminder_loop():
+    time.sleep(20)
+    while True:
+        try:
+            _event_reminders_run()
+        except BaseException:
+            pass
+        time.sleep(60)
 
 class TrialIn(BaseModel):
     product_id: int
@@ -4954,9 +5068,14 @@ def _profile_load(cust):
     _f_moves = _ex.submit(_q, "SELECT * FROM balance_movements WHERE customer_id=? ORDER BY id DESC LIMIT 30", (_cid,))
     _f_ref = _ex.submit(_q1, "SELECT COUNT(*) total, COALESCE(SUM(bonus_paid),0) valid FROM referrals WHERE referrer_telegram_id=?", (_tid,))
     _f_bu = _ex.submit(_q1, "SELECT referral_code FROM bot_users WHERE telegram_id=?", (_tid,))
+    _f_evrem = _ex.submit(_q, "SELECT ts, teams FROM event_reminders WHERE telegram_id=? AND sent=0 AND ts>?", (_tid, int(time.time()) - 3600))
     _f_spent = _ex.submit(_q1, "SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (_cid,))
     cust = _f_cust.result(); subs = _f_subs.result(); orders = _f_orders.result(); moves = _f_moves.result()
     ref_stats = _f_ref.result(); bu = _f_bu.result(); spent = int(_f_spent.result()["s"])
+    try:
+        _evrem = [f"{int(r['ts'])}|{r['teams']}" for r in _f_evrem.result()]
+    except Exception:
+        _evrem = []
     _ex.shutdown(wait=False)
     c = db(); st = get_settings(c)
     if cust["vip_override"]:
@@ -5020,6 +5139,7 @@ def _profile_load(cust):
             "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400), "plan_days": _sub_plan_days(r)} for r in subs],
             "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT product_id, name, qty, price_cents, duration_days, plan_days, plan_label FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
             "my_reviews": {f"{r['order_id']}_{r['product_id']}": r["stars"] for r in c.execute("SELECT order_id, product_id, stars FROM reviews WHERE customer_id=?", (_cid,)).fetchall()},
+            "event_reminders": _evrem,
             "referral_code": ref_code, "referrals_total": ref_stats["total"], "referrals_valid": ref_stats["valid"],
             "bonus_daily_enabled": st.get("bonus_daily_enabled") == "1", "bonus_daily_cents": int(st.get("bonus_daily_cents", 10)),
             "vip_silver_cents": int(st.get("vip_silver_cents", 5000)), "vip_gold_cents": int(st.get("vip_gold_cents", 15000)), "vip_platinum_cents": int(st.get("vip_platinum_cents", 50000))}
@@ -5516,7 +5636,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dw", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dx", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -5637,7 +5757,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214dw", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214dx", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
