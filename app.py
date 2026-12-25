@@ -336,6 +336,8 @@ async def _guarded(request, call_next, ip):
         return _JR({"detail": "Troppi tentativi: riprova tra poco"}, status_code=429)
     if path == "/api/auth/login" and not _rate_ok(f"login:{ip}", 20):
         return _JR({"detail": "Troppi tentativi di accesso: riprova tra poco"}, status_code=429)
+    if path.endswith("/notify-me") and request.method == "POST" and not _rate_ok(f"notify:{ip}", 20):
+        return _JR({"detail": "Troppe richieste, riprova tra poco"}, status_code=429)
     if path == "/api/trial" and request.method == "POST" and not _rate_ok(f"trial:{ip}", 10):
         return _JR({"detail": "Troppe richieste di prova: riprova tra poco"}, status_code=429)
     if path == "/api/reviews" and request.method == "POST" and not _rate_ok(f"review:{ip}", 20):
@@ -374,7 +376,7 @@ def init_db():
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, price_cents INTEGER NOT NULL,
       compare_at_cents INTEGER, description TEXT DEFAULT '', category TEXT DEFAULT 'Generale',
       stock INTEGER NOT NULL DEFAULT 0, photo_url TEXT DEFAULT '', visible INTEGER NOT NULL DEFAULT 1,
-      created_at INTEGER NOT NULL);
+      created_at INTEGER NOT NULL, guide_text TEXT DEFAULT '', maint_on INTEGER DEFAULT 0, maint_text TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS customers(
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT DEFAULT '',
       telegram_id TEXT, seller_admin_id INTEGER REFERENCES admins(id), tags TEXT DEFAULT '');
@@ -420,6 +422,10 @@ def init_db():
     c.execute("CREATE TABLE IF NOT EXISTS restock_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
     c.execute("CREATE TABLE IF NOT EXISTS product_photos(product_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, updated_at INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS order_proofs(order_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, created_at INTEGER)")
+    try:
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_restock_pending ON restock_alerts(product_id, telegram_id) WHERE notified=0")
+    except Exception:
+        pass
     c.execute("CREATE TABLE IF NOT EXISTS cart_state(customer_id INTEGER PRIMARY KEY, items TEXT DEFAULT '[]', updated_at INTEGER DEFAULT 0, reminded INTEGER DEFAULT 0)")
     _ocols2 = [r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
     if "reminded_at" not in _ocols2: c.execute("ALTER TABLE orders ADD COLUMN reminded_at INTEGER DEFAULT 0")
@@ -686,6 +692,39 @@ def init_db():
         _ddl_retry("ALTER TABLE products ADD COLUMN seed_sales INTEGER DEFAULT 0")
     if _pcols and "trial_hours" not in _pcols:
         _ddl_retry("ALTER TABLE products ADD COLUMN trial_hours INTEGER DEFAULT 0")
+    if _pcols and "guide_text" not in _pcols:
+        _ddl_retry("ALTER TABLE products ADD COLUMN guide_text TEXT DEFAULT ''")
+    if _pcols and "maint_on" not in _pcols:
+        _ddl_retry("ALTER TABLE products ADD COLUMN maint_on INTEGER DEFAULT 0")
+    if _pcols and "maint_text" not in _pcols:
+        _ddl_retry("ALTER TABLE products ADD COLUMN maint_text TEXT DEFAULT ''")
+    # dr: guide installazione generiche modificabili (solo se vuote, una volta)
+    try:
+        if not c.execute("SELECT value FROM settings WHERE key='guide_v1'").fetchone():
+            _guides = {
+             "Emby": "1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza su TV, telefono o tablet.\n3) Accedi con le credenziali ricevute e scegli film o serie.\nProblemi? Scrivici in assistenza: ti aiutiamo noi.",
+             "JoyTV": "1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza su TV, telefono o tablet.\n3) Accedi con le credenziali ricevute e apri il canale della partita.\nProblemi? Scrivici in assistenza: ti aiutiamo noi.",
+             "NOWPTV": "1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza su TV, telefono o tablet.\n3) Accedi con le credenziali ricevute e apri il canale della partita.\nProblemi? Scrivici in assistenza: ti aiutiamo noi."}
+            for _gn, _gt in _guides.items():
+                c.execute("UPDATE products SET guide_text=? WHERE name=? AND COALESCE(guide_text,'')=''", (_gt, _gn))
+            c.execute("INSERT INTO settings(key,value) VALUES('guide_v1','1')")
+    except Exception:
+        pass
+    # dr: calendario partite (modificabile in Admin -> Negozio). Seed solo
+    # fixture verificate nei documenti feste; le passate si nascondono da sole.
+    try:
+        if not c.execute("SELECT value FROM settings WHERE key='matches_v1'").fetchone():
+            _matches = ("2026-12-26 13:30 | Aston Villa - Leeds | Premier League\n"
+                        "2026-12-26 18:30 | Hull - Liverpool | Premier League\n"
+                        "2026-12-26 21:00 | Newcastle - Manchester City | Premier League\n"
+                        "2026-12-27 15:00 | Coventry - Chelsea | Premier League\n"
+                        "2026-12-27 17:30 | Manchester United - Nottingham Forest | Premier League\n"
+                        "2026-12-27 20:00 | Crystal Palace - Arsenal | Premier League")
+            if not c.execute("SELECT value FROM settings WHERE key='matches_text'").fetchone():
+                c.execute("INSERT INTO settings(key,value) VALUES('matches_text',?)", (_matches,))
+            c.execute("INSERT INTO settings(key,value) VALUES('matches_v1','1')")
+    except Exception:
+        pass
     _ccols_tags = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
     if _ccols_tags and "tags" not in _ccols_tags:
         _ddl_retry("ALTER TABLE customers ADD COLUMN tags TEXT DEFAULT ''")
@@ -1996,22 +2035,32 @@ def expiry_job():
                         _sent = notify_telegram(_ro["telegram_id"], f"⭐ <b>Come va con {_pn}?</b>\nSe hai un minuto, lascia una recensione dal Profilo: ci aiuta tantissimo. Grazie!")
                     if _sent:
                         c.execute("UPDATE orders SET review_reminded=1 WHERE id=?", (_ro["id"],)); c.commit()
-                for _cs in c.execute("SELECT cs.customer_id, cs.items, cs.updated_at, cu.telegram_id, cu.lang FROM cart_state cs JOIN customers cu ON cu.id=cs.customer_id WHERE cs.reminded=0 AND cs.updated_at<? AND cu.telegram_id IS NOT NULL", (now_ts2 - 86400,)).fetchall():
+                # dr: recupero carrello dopo ~3h, una volta sola, mai di notte
+                # (22:00-09:00 Europe/Rome si rimanda), mai a bloccati, con
+                # BENVENUTO10 solo se ancora idoneo (primo acquisto pagato).
+                _cart_rows = []
+                if st.get("cart_recovery_enabled", "1") == "1" and 9 <= now_it.hour < 22:
+                    _cart_rows = c.execute("SELECT cs.customer_id, cs.items, cs.updated_at, cu.telegram_id, cu.lang, COALESCE(cu.blocked,0) blocked FROM cart_state cs JOIN customers cu ON cu.id=cs.customer_id WHERE cs.reminded=0 AND cs.updated_at<? AND cu.telegram_id IS NOT NULL", (now_ts2 - 3 * 3600,)).fetchall()
+                for _cs in _cart_rows:
                     _items = json.loads(_cs["items"] or "[]")
                     if not _items:
                         c.execute("UPDATE cart_state SET reminded=1 WHERE customer_id=?", (_cs["customer_id"],)); c.commit(); continue
                     _recent = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND created_at>=?", (_cs["customer_id"], _cs["updated_at"])).fetchone()["n"]
                     if _recent:
                         c.execute("UPDATE cart_state SET reminded=1 WHERE customer_id=?", (_cs["customer_id"],)); c.commit(); continue
+                    if int(_cs["blocked"] or 0):
+                        c.execute("UPDATE cart_state SET reminded=1 WHERE customer_id=?", (_cs["customer_id"],)); c.commit(); continue
                     _names = []
                     for _it in _items[:3]:
                         _pr = c.execute("SELECT name FROM products WHERE id=?", (_it.get("product_id"),)).fetchone()
-                        if _pr: _names.append(esc_html(_pr["name"]))
+                        if _pr: _names.append(esc_html(_pr["name"]) + (f" ×{int(_it.get('qty') or 1)}" if int(_it.get("qty") or 1) > 1 else ""))
                     _txt = ", ".join(_names)
+                    _paid = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato','In attesa','Da verificare') AND COALESCE(payment_method,'')<>'prova'", (_cs["customer_id"],)).fetchone()["n"]
+                    _benv = not _paid
                     if (_cs["lang"] or "it") == "en":
-                        _sent = notify_telegram(_cs["telegram_id"], f"🛒 <b>Your cart is waiting!</b>\n{_txt}\nOpen the shop to complete your order whenever you like.")
+                        _sent = notify_telegram(_cs["telegram_id"], f"🛒 <b>Your cart is waiting!</b>\n{_txt}\nOpen the shop to complete your order whenever you like." + ("\n🎟️ First order? Use <b>BENVENUTO10</b> for -10% on streaming services." if _benv else ""), {"inline_keyboard": [[{"text": "🛍️ Open the shop", "web_app": {"url": PUBLIC_URL + "/?view=cart"}}]]} if PUBLIC_URL else None)
                     else:
-                        _sent = notify_telegram(_cs["telegram_id"], f"🛒 <b>Il tuo carrello ti aspetta!</b>\n{_txt}\nApri il negozio per completare l'ordine quando vuoi.")
+                        _sent = notify_telegram(_cs["telegram_id"], f"🛒 <b>Il tuo carrello ti aspetta!</b>\n{_txt}\nApri il negozio per completare l'ordine quando vuoi." + ("\n🎟️ Primo ordine? Usa <b>BENVENUTO10</b> per il -10% sui servizi streaming." if _benv else ""), {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?view=cart"}}]]} if PUBLIC_URL else None)
                     if _sent:
                         c.execute("UPDATE cart_state SET reminded=1 WHERE customer_id=?", (_cs["customer_id"],)); c.commit()
                 _mk = now_it.strftime("%Y-%m")
@@ -2301,7 +2350,7 @@ class Login(BaseModel):
 class ProductIn(BaseModel):
     name: str; price_cents: int; compare_at_cents: Optional[int] = None
     description: str = ""; description_en: str = ""; category: str = "Generale"; stock: int = 0
-    photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []; credit_tiers: list = []; credit_mode: str = "fasce"; seed_stars: float = 0; seed_count: int = 0; seed_sales: int = 0; trial_hours: int = 0
+    photo_url: str = ""; visible: bool = True; duration_days: int = 0; plans: list = []; credit_tiers: list = []; credit_mode: str = "fasce"; seed_stars: float = 0; seed_count: int = 0; seed_sales: int = 0; trial_hours: int = 0; guide_text: str = ""; maint_on: bool = False; maint_text: str = ""
 
 def clean_tiers(tiers):
     out = []
@@ -2407,7 +2456,7 @@ class SettingsIn(BaseModel):
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
     vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None; vip_platinum_cents: Optional[str] = None; vip_platinum_pct: Optional[str] = None
-    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; auto_cancel_hours: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None
+    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; auto_cancel_hours: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None; cart_recovery_enabled: Optional[str] = None; matches_text: Optional[str] = None
 
 # ---------- Routes ----------
 _health_cache = [0.0, True]
@@ -2509,6 +2558,33 @@ def settings():
     def _load():
         c = db(); s = get_settings(c); c.close(); return s
     return _cached_swr("settings", 60, _load)
+
+def _matches_list(st):
+    """Calendario partite da settings.matches_text: una riga per partita
+    'AAAA-MM-GG HH:MM | Squadre | Competizione' (ora italiana). Le partite
+    iniziate da oltre 3 ore si nascondono da sole."""
+    out = []
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime
+        _tz = ZoneInfo("Europe/Rome")
+        _now = int(time.time())
+        for _ln in str((st or {}).get("matches_text") or "").splitlines():
+            _parts = [x.strip() for x in _ln.split("|")]
+            if len(_parts) < 2 or not _parts[1]:
+                continue
+            try:
+                _dt = datetime.strptime(_parts[0], "%Y-%m-%d %H:%M").replace(tzinfo=_tz)
+            except Exception:
+                continue
+            _ts = int(_dt.timestamp())
+            if _ts < _now - 3 * 3600:
+                continue
+            out.append({"ts": _ts, "teams": _parts[1][:80], "comp": (_parts[2][:40] if len(_parts) > 2 else "")})
+        out.sort(key=lambda x: x["ts"])
+    except Exception:
+        return []
+    return out[:12]
 
 @app.get("/api/boot")
 def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -2677,10 +2753,11 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dq", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214dr", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
-            "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", [])}
+            "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
+            "matches": _matches_list(_vals.get("settings") or {})}
     if _degraded:
         # Flag esplicito: i clienti nuovi distinguono "dati non ancora
         # arrivati" da "catalogo davvero vuoto"; i vecchi lo ignorano.
@@ -2699,7 +2776,7 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
     def _save():
         c = db()
         for k, v in data.items():
-            if v != "": set_setting(c, k, v)
+            if v != "" or k == "matches_text": set_setting(c, k, v)
         log_admin(c, admin["username"], "settings_update", ",".join(data.keys()))
         c.commit(); st = get_settings(c); c.close()
         return st
@@ -2912,8 +2989,8 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
     _cat = _normalize_category(c, body.category)
     _seed = (max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), max(0, int(body.seed_sales or 0)), int(body.trial_hours or 0))
     try:
-        cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en,seed_stars,seed_count,seed_sales,trial_hours) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, *_seed))
+        cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en,seed_stars,seed_count,seed_sales,trial_hours,guide_text,maint_on,maint_text) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, *_seed, (body.guide_text or "")[:2000], int(bool(body.maint_on)), (body.maint_text or "")[:300]))
     except Exception:
         cur = c.execute("INSERT INTO products(name,price_cents,compare_at_cents,description,category,stock,photo_url,visible,created_at,duration_days,plans,credit_tiers,credit_mode,description_en) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), int(time.time()), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en))
@@ -2957,8 +3034,9 @@ def notify_me(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
     cust, tg = tg_customer(x_telegram_init_data, create=True)
     if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
     c = db()
-    pr = c.execute("SELECT id FROM products WHERE id=?", (pid,)).fetchone()
+    pr = c.execute("SELECT id, stock FROM products WHERE id=?", (pid,)).fetchone()
     if not pr: c.close(); raise HTTPException(404, "Prodotto non trovato")
+    if int(pr["stock"] or 0) != 0: c.close(); return {"ok": True, "already": False, "available": True}
     tid = str(cust["telegram_id"])
     ex = c.execute("SELECT id FROM restock_alerts WHERE product_id=? AND telegram_id=? AND notified=0", (pid, tid)).fetchone()
     if not ex:
@@ -2998,6 +3076,7 @@ def _request_trial_inner(body, cust, tg):
         if _pend >= 5: c.close(); raise HTTPException(429, "Hai già 5 ordini in attesa: completa o annulla uno di quelli prima di ordinarne altri")
         pr = c.execute("SELECT * FROM products WHERE id=? AND visible=1", (body.product_id,)).fetchone()
         if not pr: c.close(); raise HTTPException(404, "Prodotto non trovato")
+        if ("maint_on" in pr.keys() and int(pr["maint_on"] or 0)): c.close(); raise HTTPException(400, "Servizio in manutenzione al momento: la prova gratuita non è disponibile, riprova più tardi")
         if int(pr["stock"] or 0) == 0: c.close(); raise HTTPException(400, "Prodotto esaurito al momento: la prova gratuita non è disponibile")
         _th = int(pr["trial_hours"] or 0) if "trial_hours" in pr.keys() else 0
         if _th == 0: c.close(); raise HTTPException(400, "Prova gratuita non disponibile per questo prodotto")
@@ -3055,8 +3134,8 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
     _cat = _normalize_category(c, body.category)
     _seed = (max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), max(0, int(body.seed_sales or 0)), int(body.trial_hours or 0))
     try:
-        c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=?,seed_stars=?,seed_count=?,seed_sales=?,trial_hours=? WHERE id=?",
-                  (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, *_seed, pid))
+        c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=?,seed_stars=?,seed_count=?,seed_sales=?,trial_hours=?,guide_text=?,maint_on=?,maint_text=? WHERE id=?",
+                  (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, *_seed, (body.guide_text or "")[:2000], int(bool(body.maint_on)), (body.maint_text or "")[:300], pid))
     except Exception:
         c.execute("UPDATE products SET name=?,price_cents=?,compare_at_cents=?,description=?,category=?,stock=?,photo_url=?,visible=?,duration_days=?,plans=?,credit_tiers=?,credit_mode=?,description_en=? WHERE id=?",
                   (body.name, price, body.compare_at_cents, body.description, _cat, stock, body.photo_url, int(body.visible), dur, json.dumps(plans), json.dumps(tiers), body.credit_mode if body.credit_mode in ("fasce", "tranche") else "fasce", body.description_en, pid))
@@ -3066,7 +3145,7 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
             for a in c.execute("SELECT ra.*, cu.lang clang FROM restock_alerts ra LEFT JOIN customers cu ON cu.id=ra.customer_id WHERE ra.product_id=? AND ra.notified=0", (pid,)).fetchall():
                 _en = (a["clang"] or "it") == "en"
                 notify_telegram(a["telegram_id"], (f"🔔 <b>Back in stock!</b>\n\n<b>{esc_html(body.name)}</b> is available again in the shop." if _en else f"🔔 <b>Di nuovo disponibile!</b>\n\n<b>{esc_html(body.name)}</b> è tornato disponibile nel negozio."), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?add=" + str(pid)}}]]} if PUBLIC_URL else None)
-            c.execute("UPDATE restock_alerts SET notified=1 WHERE product_id=? AND notified=0", (pid,))
+            c.execute("DELETE FROM restock_alerts WHERE product_id=? AND notified=0", (pid,))
         except Exception: pass
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone(); c.close()
     _cache_bust("categories_list")
@@ -3383,6 +3462,7 @@ def _create_order_inner(body, _admin_auth, tg):
         p = c.execute("SELECT * FROM products WHERE id=? AND visible=1", (it.product_id,)).fetchone()
         if not p or not product_is_sellable(p): c.close(); raise HTTPException(400, f"Prodotto {it.product_id} non disponibile")
         if it.qty < 1 or it.qty > 100000: c.close(); raise HTTPException(400, "Quantità non valida")
+        if ("maint_on" in p.keys() and int(p["maint_on"] or 0)): c.close(); raise HTTPException(400, f"{p['name']} è in manutenzione al momento: riprova più tardi")
         if int(p["stock"]) == 0: c.close(); raise HTTPException(400, f"{p['name']} è esaurito")
         if int(p["stock"]) > 0 and it.qty > int(p["stock"]): c.close(); raise HTTPException(400, f"Disponibilità insufficiente per {p['name']}")
         tiers = parse_tiers(p)
@@ -3820,11 +3900,12 @@ def _notify_restock(product_id):
         _pr = c.execute("SELECT name, stock FROM products WHERE id=?", (product_id,)).fetchone()
         if not _pr or int(_pr["stock"] or 0) == 0:
             c.close(); return
-        _rows = c.execute("SELECT id, telegram_id FROM restock_alerts WHERE product_id=? AND notified=0", (product_id,)).fetchall()
+        _rows = c.execute("SELECT ra.id, ra.telegram_id, cu.lang clang FROM restock_alerts ra LEFT JOIN customers cu ON cu.id=ra.customer_id WHERE ra.product_id=? AND ra.notified=0", (product_id,)).fetchall()
         for _ra in _rows:
-            _sent = notify_telegram(_ra["telegram_id"], f"🔔 <b>Di nuovo disponibile!</b>\n\n<b>{esc_html(_pr['name'])}</b> è tornato disponibile nel negozio: affrettati, i posti sono limitati!", {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?add=" + str(product_id)}}]]} if PUBLIC_URL else None)
+            _en = (_ra["clang"] or "it") == "en"
+            _sent = notify_telegram(_ra["telegram_id"], (f"🔔 <b>Back in stock!</b>\n\n<b>{esc_html(_pr['name'])}</b> is available again in the shop: hurry, places are limited!" if _en else f"🔔 <b>Di nuovo disponibile!</b>\n\n<b>{esc_html(_pr['name'])}</b> è tornato disponibile nel negozio: affrettati, i posti sono limitati!"), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?add=" + str(product_id)}}]]} if PUBLIC_URL else None)
             if _sent:
-                c.execute("UPDATE restock_alerts SET notified=1 WHERE id=?", (_ra["id"],))
+                c.execute("DELETE FROM restock_alerts WHERE id=?", (_ra["id"],))
         c.commit(); c.close()
     except Exception:
         pass
@@ -4583,7 +4664,7 @@ def _profile_load(cust):
             c.close()
     _ex = _TPE(max_workers=5)
     _f_cust = _ex.submit(_q1, "SELECT * FROM customers WHERE id=?", (_cid,))
-    _f_subs = _ex.submit(_q, "SELECT * FROM subscriptions WHERE customer_id=? ORDER BY expires_at DESC", (_cid,))
+    _f_subs = _ex.submit(_q, "SELECT s.*, COALESCE(p.maint_on,0) maint_on, COALESCE(p.maint_text,'') maint_text FROM subscriptions s LEFT JOIN products p ON p.id=s.product_id WHERE s.customer_id=? ORDER BY s.expires_at DESC", (_cid,))
     _f_orders = _ex.submit(_q, "SELECT o.*, (SELECT COUNT(*) FROM order_proofs pr WHERE pr.order_id=o.id) has_proof FROM orders o WHERE o.customer_id=? ORDER BY o.id DESC LIMIT 30", (_cid,))
     _f_moves = _ex.submit(_q, "SELECT * FROM balance_movements WHERE customer_id=? ORDER BY id DESC LIMIT 30", (_cid,))
     _f_ref = _ex.submit(_q1, "SELECT COUNT(*) total, COALESCE(SUM(bonus_paid),0) valid FROM referrals WHERE referrer_telegram_id=?", (_tid,))
@@ -5150,7 +5231,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dq", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dr", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -5271,7 +5352,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214dq", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214dr", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
