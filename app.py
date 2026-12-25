@@ -2668,7 +2668,7 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
     """Prossima giornata + la successiva se vicina: la chiave test
     gratuita da 1 sola partita per lega su eventsnextleague, ma
     eventsround restituisce la giornata intera."""
-    out, seen = [], set()
+    out, seen = [], set(); _round_ok=[True]
     def _add(ev):
         m = _match_parse_event(ev, label, expected, sport, api_sport)
         if m:
@@ -2694,12 +2694,18 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
             try:
                 d2 = get_json("https://www.thesportsdb.com/api/v1/json/123/eventsround.php?id=%d&r=%d&s=%s" % (lid, r, season))
             except Exception:
-                continue
+                _round_ok[0]=False; continue
+            if not ((d2 or {}).get("events")): _round_ok[0]=False
             for ev in ((d2 or {}).get("events") or []):
                 _add(ev)
     out.sort(key=lambda x: x["ts"])
+    # ea: giornata incompleta se eventsround fallisce/vuoto e abbiamo
+    # solo la partita di eventsnextleague (Serie B 27/12: 1 su 10).
+    _MATCHES_INCOMPLETE[label] = (not _round_ok[0]) and len(out) < 4
     return out
 
+_MATCHES_INCOMPLETE = {}
+_MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","Champions League"}
 def _matches_auto_refresh(force=False):
     """Aggiorna la cache partite in settings (mai nel percorso delle
     richieste: gira in un thread ogni 6 ore). Se una competizione
@@ -2749,20 +2755,21 @@ def _matches_auto_refresh_inner(force=False):
             got = _matches_fetch_league(lid, label, expected, _get, sport, api_sport)
         except Exception as e:
             return [], _matches_fail_reason(e)
+        if got and _MATCHES_INCOMPLETE.get(label): return got, "incomplete"
         return (got, None) if got else ([], "empty")
     for i, entry in enumerate(_MATCH_LEAGUES):
         if i: time.sleep(_MATCHES_PACING)
         got, reason = _try_league(entry)
         if got: fresh.extend(got)
-        else: failed[entry[1]] = reason
+        if reason: failed[entry[1]] = reason
     if failed:  # dx: un secondo giro solo sulle fallite, dopo pausa
         time.sleep(_MATCHES_RETRY_PAUSE)
         for i, entry in enumerate([e for e in _MATCH_LEAGUES if e[1] in failed]):
             if i: time.sleep(_MATCHES_PACING)
             got, reason = _try_league(entry)
-            if got:
-                fresh.extend(got); failed.pop(entry[1], None)
-            else: failed[entry[1]] = reason
+            if got: fresh.extend(got)
+            if reason: failed[entry[1]] = reason
+            else: failed.pop(entry[1], None)
     now = int(time.time())
     kept_old = [m for m in old if isinstance(m, dict) and m.get("comp") in failed
                 and int(m.get("ts") or 0) >= now - 3 * 3600]
@@ -2797,8 +2804,11 @@ def _matches_auto_refresh_inner(force=False):
         print("PARTITE AUTO: ok %d/%d eventi %d fallite: %s -> salvataggio fallito" % (ok_n, len(_MATCH_LEAGUES), len(fresh), fail_txt), flush=True)
         return (-1, len(failed))
     _cache_bust("settings")
+    _counts={}
+    for m in merged: _counts[m["comp"]]=_counts.get(m["comp"],0)+1
+    print("PARTITE AUTO conteggi: " + ",".join("%s=%d"%(k,_counts[k]) for k in sorted(_counts)), flush=True)
     print("PARTITE AUTO: ok %d/%d eventi %d salvati %d fallite: %s" % (ok_n, len(_MATCH_LEAGUES), len(fresh), len(merged), fail_txt), flush=True)
-    return (len(merged), len(failed))
+    return (len(merged), len(failed) + (100 if _MATCHES_PRIORITY & set(failed) else 0))
 
 def _matches_auto_loop():
     # dx: controllo subito all'avvio; se il refresh e parziale o
@@ -2811,7 +2821,7 @@ def _matches_auto_loop():
         try:
             saved, failed_n = _matches_auto_refresh(force=force)
             if saved < 0 or failed_n:
-                wait, force = 600, True
+                wait, force = (300 if failed_n >= 100 else 600), True
             else:
                 force = False
         except BaseException:
@@ -2884,6 +2894,13 @@ def _matches_balanced(out, cap=120, per_sport=60, window_days=10):
     l'anteprima home (primi 4) resta "prossimi eventi" veri."""
     now = int(time.time())
     win = [m for m in out if m["ts"] <= now + window_days * 86400] or out
+    # ea: completezza vicino prima: tutti gli eventi prossimi 3 giorni
+    # entrano sempre, il bilanciamento vale solo per i successivi.
+    near = [m for m in win if m["ts"] <= now + 3*86400]
+    if len(near) >= cap:
+        near.sort(key=lambda x: x["ts"]); return near[:max(cap,len(near))]
+    rest = [m for m in win if m["ts"] > now + 3*86400]
+    win = rest; cap = cap - len(near)
     by_sport = {}
     for m in win:
         by_sport.setdefault(m.get("sport") or "calcio", []).append(m)
@@ -2904,6 +2921,7 @@ def _matches_balanced(out, cap=120, per_sport=60, window_days=10):
         if not progressed:
             break
         idx += 1
+    picked = near + picked
     picked.sort(key=lambda x: x["ts"])
     return picked
 
@@ -3074,7 +3092,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dz", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ea", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5636,7 +5654,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dz", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214ea", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -5757,7 +5775,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214dz", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ea", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
