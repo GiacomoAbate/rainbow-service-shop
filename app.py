@@ -133,12 +133,12 @@ def _prev_month_range(now_it):
     return _start, _end
 def _bust_lists():
     _last_mutation[0] = time.time()
-    _cache_bust("orders_*", "subs_*", "customers_list", "customers_list_helper", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard", "logs_list")
+    _cache_bust("orders_*", "subs_*", "customers_list", "customers_list_helper", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard", "logs_list", "home_reviews", "segments")
     # Some endpoints bust before their commit lands; a background refresh
     # in between could re-cache pre-commit data. Bust again shortly after
     # so the committed state always wins.
     def _again():
-        _cache_bust("orders_*", "subs_*", "customers_list", "customers_list_helper", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard", "logs_list")
+        _cache_bust("orders_*", "subs_*", "customers_list", "customers_list_helper", "profile_*", "coupons_list", "categories_list", "admins_list", "dashboard", "logs_list", "home_reviews", "segments")
     threading.Timer(2.0, _again).start()
 
 _cache_gen = {}
@@ -377,7 +377,7 @@ def init_db():
       created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS customers(
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT DEFAULT '',
-      telegram_id TEXT, seller_admin_id INTEGER REFERENCES admins(id));
+      telegram_id TEXT, seller_admin_id INTEGER REFERENCES admins(id), tags TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS orders(
       id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id),
       customer_name TEXT NOT NULL, phone TEXT DEFAULT '', note TEXT DEFAULT '',
@@ -686,6 +686,9 @@ def init_db():
         _ddl_retry("ALTER TABLE products ADD COLUMN seed_sales INTEGER DEFAULT 0")
     if _pcols and "trial_hours" not in _pcols:
         _ddl_retry("ALTER TABLE products ADD COLUMN trial_hours INTEGER DEFAULT 0")
+    _ccols_tags = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
+    if _ccols_tags and "tags" not in _ccols_tags:
+        _ddl_retry("ALTER TABLE customers ADD COLUMN tags TEXT DEFAULT ''")
     _ocols3 = [r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
     if _ocols3 and "completed_at" not in _ocols3:
         _ddl_retry("ALTER TABLE orders ADD COLUMN completed_at INTEGER DEFAULT 0")
@@ -1832,7 +1835,7 @@ def broadcast_job():
                         raise RuntimeError("broadcast: rete non raggiungibile")
                     c.execute("UPDATE scheduled_broadcasts SET sent=1 WHERE id=?", (b["id"],)); c.commit()
                     oc = _owner_chat_id(c)
-                    if oc: notify_telegram(oc, f"📣 <b>Broadcast programmato inviato</b>\nSegmento: {esc_html(SEGMENT_LABELS.get(b['segment'] or 'all', b['segment'] or 'all'))}\nConsegnato a {ok} utenti.")
+                    if oc: notify_telegram(oc, f"📣 <b>Broadcast programmato inviato</b>\nSegmento: {esc_html(_segment_label(b['segment'] or 'all'))}\nConsegnato a {ok} utenti.")
                 except Exception:
                     try:
                         c.execute("UPDATE scheduled_broadcasts SET sent=0 WHERE id=? AND sent=2", (b["id"],)); c.commit()
@@ -2572,6 +2575,11 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     _parts["settings"] = round((time.perf_counter() - _t_admin) * 1000)
     _parts["products"] = round((time.perf_counter() - _t_admin) * 1000)
     _vals["ann"] = _swr_peek("announcements", 60, _ann_load, _ann_last["v"] or {"announcements": []})
+    if _resp_cache.get("home_reviews") is None:
+        _hrv, _hrok = _bounded_cold_load("home_reviews", _home_reviews_load, 1.0)
+        _vals["home_reviews"] = _hrv if _hrok else {"home_reviews": []}
+    else:
+        _vals["home_reviews"] = _swr_peek("home_reviews", 60, _home_reviews_load, {"home_reviews": []})
     _parts["ann"] = round((time.perf_counter() - _t_admin) * 1000)
     try:
         _vals["me"] = _me_core(admin, tg)
@@ -2669,9 +2677,10 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214do", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214dq", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
-            "announcements": _vals["ann"]["announcements"]}
+            "announcements": _vals["ann"]["announcements"],
+            "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", [])}
     if _degraded:
         # Flag esplicito: i clienti nuovi distinguono "dati non ancora
         # arrivati" da "catalogo davvero vuoto"; i vecchi lo ignorano.
@@ -3279,6 +3288,24 @@ def set_customer_note(cid: int, body: NoteIn, authorization: Optional[str] = Hea
     _bust_lists()
     c = db(); c.execute("UPDATE customers SET admin_note=? WHERE id=?", (body.note[:500], cid)); c.commit(); c.close()
     return {"ok": True}
+
+class TagsIn(BaseModel):
+    tags: list = []
+
+@app.patch("/api/customers/{cid}/tags")
+def set_customer_tags(cid: int, body: TagsIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    _tags = _norm_tags(body.tags)
+    c = db()
+    if not c.execute("SELECT id FROM customers WHERE id=?", (cid,)).fetchone():
+        c.close(); raise HTTPException(404, "Cliente non trovato")
+    try:
+        c.execute("UPDATE customers SET tags=? WHERE id=?", (json.dumps(_tags, ensure_ascii=False), cid))
+    except Exception:
+        c.close(); raise HTTPException(503, "Tag non ancora disponibili, riprova tra poco")
+    log_admin(c, admin["username"], "customer_tags", f"cliente {cid}: {', '.join(_tags) or 'nessun tag'}")
+    c.commit(); c.close(); _bust_lists(); _cache_bust("segments")
+    return {"ok": True, "tags": _tags}
 
 class CartStateIn(BaseModel):
     items: list = []
@@ -3964,6 +3991,38 @@ class ManualOrderIn(BaseModel):
     note: str = ""
     total_override_cents: Optional[int] = None
 
+def _parse_tags(raw):
+    try:
+        v = json.loads(raw or "[]")
+        if isinstance(v, list): return [str(x) for x in v if str(x).strip()]
+    except Exception:
+        pass
+    return [t.strip() for t in str(raw or "").split(",") if t.strip()]
+
+def _norm_tags(tags):
+    out = []; seen = set()
+    for t in (tags or []):
+        t = " ".join(str(t).strip().split())[:30]
+        if t and t.lower() not in seen:
+            seen.add(t.lower()); out.append(t)
+        if len(out) >= 10: break
+    return out
+
+def _segment_label(seg):
+    if seg and str(seg).startswith("tag:"): return "🏷️ Tag: " + str(seg)[4:]
+    return SEGMENT_LABELS.get(seg or "all", seg or "all")
+
+def _home_reviews_load():
+    # Solo recensioni reali visibili con testo: le seed ratings non
+    # inventano testi. Migliori prima, poi piu recenti.
+    c = db()
+    try:
+        rows = c.execute("SELECT r.stars, r.text, r.created_at, cu.name, p.name AS pname, CASE WHEN o.id IS NOT NULL AND COALESCE(o.payment_method,'')<>'prova' AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN 1 ELSE 0 END AS verified FROM reviews r LEFT JOIN customers cu ON cu.id=r.customer_id LEFT JOIN products p ON p.id=r.product_id LEFT JOIN orders o ON o.id=r.order_id WHERE r.visible=1 AND TRIM(COALESCE(r.text,''))<>'' ORDER BY r.stars DESC, r.created_at DESC LIMIT 6").fetchall()
+    except Exception:
+        rows = []
+    c.close()
+    return {"home_reviews": [{"stars": r["stars"], "text": (r["text"] or "")[:220], "created_at": r["created_at"], "name": (r["name"] or "Cliente"), "product": (r["pname"] or ""), "verified": int(r["verified"] or 0)} for r in rows]}
+
 SEGMENT_LABELS = {"all": "Tutti gli utenti", "customers": "Clienti (hanno comprato)", "silver": "Silver e superiori", "gold": "Gold e Platinum", "expiring": "Scadenza entro 7 giorni", "expired": "Scaduti", "inactive": "Inattivi da 30 giorni"}
 
 _ann_last = {"v": None}
@@ -4058,8 +4117,17 @@ def _segments_load():
     counts["expiring"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at BETWEEN ? AND ? AND cu.telegram_id IS NOT NULL AND cu.telegram_id<>''", (now, now + 7 * 86400)).fetchone()["n"]
     counts["expired"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE (s.status='expired' OR s.expires_at<?) AND cu.telegram_id IS NOT NULL AND cu.telegram_id<>''", (now,)).fetchone()["n"]
     counts["inactive"] = c.execute("SELECT COUNT(*) n FROM (SELECT cu.id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN %s AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' GROUP BY cu.id HAVING MAX(o.created_at)<?)" % _paid, (now - 30 * 86400,)).fetchone()["n"]
+    _tag_counts = {}
+    try:
+        for r in c.execute("SELECT tags FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'' AND blocked=0").fetchall():
+            for _t in _parse_tags(r["tags"] if "tags" in r.keys() else ""):
+                _tag_counts[_t] = _tag_counts.get(_t, 0) + 1
+    except Exception:
+        _tag_counts = {}
     c.close()
-    return {"segments": [{"key": k, "label": v, "count": int(counts.get(k, 0))} for k, v in SEGMENT_LABELS.items()]}
+    _segs = [{"key": k, "label": v, "count": int(counts.get(k, 0))} for k, v in SEGMENT_LABELS.items()]
+    _segs += [{"key": "tag:" + _t, "label": "🏷️ Tag: " + _t, "count": _n} for _t, _n in sorted(_tag_counts.items(), key=lambda x: x[0].lower())]
+    return {"segments": _segs}
 
 class BroadcastIn(BaseModel):
     text: str
@@ -4073,7 +4141,7 @@ def admin_broadcast(body: BroadcastIn, authorization: Optional[str] = Header(Non
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
     txt = (body.text or "").strip()
     if not txt: raise HTTPException(400, "Scrivi il messaggio")
-    if body.segment not in SEGMENT_LABELS: raise HTTPException(400, "Segmento non valido")
+    if body.segment not in SEGMENT_LABELS and not (body.segment.startswith("tag:") and body.segment[4:].strip()): raise HTTPException(400, "Segmento non valido")
     import bot as _bot
     recips = _bot.segment_recipients(body.segment)
     if not recips: raise HTTPException(400, "Nessun destinatario in questo segmento")
@@ -4128,7 +4196,7 @@ def broadcast_photo(pid: int):
 def broadcast_scheduled(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
     c = db(); rows = c.execute("SELECT id,text,segment,send_at,sent,created_by FROM scheduled_broadcasts ORDER BY send_at DESC LIMIT 10").fetchall(); c.close()
-    return {"broadcasts": [{"id": r["id"], "text": r["text"][:120], "segment": SEGMENT_LABELS.get(r["segment"], r["segment"]), "send_at": r["send_at"], "sent": r["sent"], "created_by": r["created_by"]} for r in rows]}
+    return {"broadcasts": [{"id": r["id"], "text": r["text"][:120], "segment": _segment_label(r["segment"]), "send_at": r["send_at"], "sent": r["sent"], "created_by": r["created_by"]} for r in rows]}
 
 @app.delete("/api/broadcast/scheduled/{bid}")
 def broadcast_cancel(bid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -4272,14 +4340,14 @@ def _customers_load(admin=None):
     rows = c.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
     out = []
     for r in rows:
-        d = dict(r); lvl, pct = vip_level(c, r)
+        d = dict(r); d["tags"] = _parse_tags(d.get("tags")); lvl, pct = vip_level(c, r)
         d["vip_level"] = lvl; d["vip_pct"] = pct; d["spent_cents"] = customer_spent(c, r["id"])
         d["orders_count"] = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (r["id"],)).fetchone()["n"]
         d["last_order_at"] = int(c.execute("SELECT COALESCE(MAX(COALESCE(NULLIF(completed_at,0), created_at)),0) m FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (r["id"],)).fetchone()["m"] or 0)
         if not _own:
             # Saldi, note private, VIP, spesa e crediti pannello sono dati
             # del proprietario: non viaggiano verso gli aiutanti.
-            for _k in ("balance_cents", "admin_note", "vip_override", "credits",
+            for _k in ("balance_cents", "admin_note", "vip_override", "credits", "tags",
                        "vip_level", "vip_pct", "spent_cents"):
                 d.pop(_k, None)
         d["username"] = None; d["prev_identities"] = []
@@ -4323,7 +4391,7 @@ def block_customer(cid: int, body: Optional[BlockIn] = None, authorization: Opti
     r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone(); c.close()
     _d = dict(r)
     if _admin["role"] != "owner":
-        for _k in ("balance_cents", "admin_note", "vip_override", "credits"):
+        for _k in ("balance_cents", "admin_note", "vip_override", "credits", "tags"):
             _d.pop(_k, None)
     return {"customer": _d}
 
@@ -5077,12 +5145,12 @@ def _dash_empty():
             "revenue_day": 0, "revenue_week": 0, "revenue_month": 0, "visitors": 0,
             "buyers": 0, "visit_pct": 0, "buy_pct": 0, "conversion_pct": 0, "buyers_pct": 0,
             "top_revenue": [], "top_views": [], "pending_old": 0,
-            "revenue_7d": [{"day": "", "cents": 0}] * 7, "balances_total": 0,
+            "revenue_7d": [{"day": "", "cents": 0}] * 7, "revenue_14d": [{"day": "", "cents": 0}] * 14, "orders_by_status": [], "new_customers_14d": [{"day": "", "n": 0}] * 14, "balances_total": 0,
             "products_active": 0, "products_out": 0, "subs_active": 0, "subs_expiring": 0,
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214do", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dq", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -5150,6 +5218,27 @@ def _dashboard_load_inner():
             if _ts >= _starts[_i]:
                 r7[_i] = r7.get(_i, 0) + int(_rr["total_cents"] or 0)
                 break
+    _starts14 = [int(_dt2(_d.year, _d.month, _d.day, tzinfo=_ZI2("Europe/Rome")).timestamp()) for _d in (_today_it - _td2(days=k) for k in range(13, -1, -1))]
+    _r14rows = c.execute("SELECT COALESCE(NULLIF(completed_at,0), created_at) eff_at, total_cents FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (_starts14[0],)).fetchall()
+    r14 = {}
+    for _rr in _r14rows:
+        _ts = int(_rr["eff_at"] or 0)
+        for _i in range(13, -1, -1):
+            if _ts >= _starts14[_i]:
+                r14[_i] = r14.get(_i, 0) + int(_rr["total_cents"] or 0)
+                break
+    _st_rows = c.execute("SELECT status, COUNT(*) n FROM orders WHERE COALESCE(payment_method,'')<>'prova' GROUP BY status").fetchall()
+    _st_map = {r["status"]: int(r["n"] or 0) for r in _st_rows}
+    _st_order = ["In attesa", "Da verificare", "Confermato", "In lavorazione", "Pronto", "Completato", "Consegnato", "Rifiutato", "Rimborsato", "Annullato"]
+    orders_by_status = [{"status": s, "n": _st_map.get(s, 0)} for s in _st_order if _st_map.get(s, 0) > 0]
+    _nc_rows = c.execute("SELECT created_at FROM customers WHERE created_at>=?", (_starts14[0],)).fetchall()
+    nc14 = {}
+    for _rr in _nc_rows:
+        _ts = int(_rr["created_at"] or 0)
+        for _i in range(13, -1, -1):
+            if _ts >= _starts14[_i]:
+                nc14[_i] = nc14.get(_i, 0) + 1
+                break
     _net_expr = "(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) * 1.0 * o.total_cents / NULLIF(o.total_cents + COALESCE(o.discount_cents,0), 0)"
     top = c.execute(f"SELECT COALESCE(p.name, oi.name) name, COUNT(DISTINCT oi.order_id) q, SUM({_net_expr}) s FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name) ORDER BY q DESC, s DESC LIMIT 5").fetchall()
     top_rev = c.execute(f"SELECT COALESCE(p.name, oi.name) name, SUM({_net_expr}) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name) ORDER BY s DESC LIMIT 5").fetchall()
@@ -5171,6 +5260,9 @@ def _dashboard_load_inner():
         "top_views": [{"name": r["name"], "views": int(r["views"] or 0), "orders": int(r["orders"] or 0)} for r in c.execute("SELECT p.name, p.views, (SELECT COUNT(DISTINCT oi.order_id) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=p.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') orders FROM products p WHERE COALESCE(p.views,0)>0 ORDER BY p.views DESC LIMIT 5").fetchall()],
         "pending_old": int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare') AND created_at<?", (int(time.time()) - 86400,)).fetchone()["n"] or 0),
         "revenue_7d": [{"day": (_today_it - _td2(days=6 - i)).strftime("%d/%m"), "cents": r7.get(i, 0)} for i in range(7)],
+        "revenue_14d": [{"day": (_today_it - _td2(days=13 - i)).strftime("%d/%m"), "cents": r14.get(i, 0)} for i in range(14)],
+        "orders_by_status": orders_by_status,
+        "new_customers_14d": [{"day": (_today_it - _td2(days=13 - i)).strftime("%d/%m"), "n": nc14.get(i, 0)} for i in range(14)],
         "balances_total": int(agg["balances_total"] or 0),
         "products_active": int(agg["products_active"] or 0),
         "products_out": int(agg["products_out"] or 0),
@@ -5179,7 +5271,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214do", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214dq", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
