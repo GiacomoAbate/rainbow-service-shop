@@ -2698,6 +2698,22 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
             if not ((d2 or {}).get("events")): _round_ok[0]=False
             for ev in ((d2 or {}).get("events") or []):
                 _add(ev)
+    # eb: fallback eventsday per lega (chiave gratuita: max 3/giorno,
+    # ma endpoint diverso da eventsround strozzato su IP condiviso).
+    if (not _round_ok[0]) or len(out) < 4:
+        try:
+            from datetime import datetime, timezone, timedelta
+            _base = datetime.fromtimestamp(min([m["ts"] for m in out], default=time.time()), timezone.utc)
+            for _off in range(3):
+                _day = (_base + timedelta(days=_off)).strftime("%Y-%m-%d")
+                try:
+                    _dd = get_json("https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=%s&l=%d" % (_day, lid))
+                except Exception:
+                    continue
+                for ev in ((_dd or {}).get("events") or []):
+                    _add(ev)
+        except Exception:
+            pass
     out.sort(key=lambda x: x["ts"])
     # ea: giornata incompleta se eventsround fallisce/vuoto e abbiamo
     # solo la partita di eventsnextleague (Serie B 27/12: 1 su 10).
@@ -2706,6 +2722,11 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
 
 _MATCHES_INCOMPLETE = {}
 _MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","Champions League"}
+# eb: seme verificato dalla fonte 2026-12-25 (Serie B giornata 19,
+# eventsround id=4394 r=19): da Render la giornata intera viene
+# strozzata e domenica 27/12 spariva. Solo dati fonte, scade da solo.
+_MATCHES_SEED = [{'ts': 1798301700, 'teams': 'Avellino - Juve Stabia', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/swsu5p1579724964.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/aojsvb1677257282.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798371000, 'teams': 'Modena - Palermo', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/93n2wm1656015823.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/zi1tb01579708939.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Cremonese - Ascoli', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/6ng2vy1579708291.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/5rldqn1792952096.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Virtus Entella - Benevento', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/7a47mm1792952112.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/rvwtpt1426870819.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Arezzo - Vicenza', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/sb6qgh1579724928.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/fj8twm1569164066.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Südtirol - Carrarese', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/8fico41579725098.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/njh6tl1651779724.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Catanzaro - Empoli', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/byrc5e1691995858.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/c1ie6b1622561483.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Mantova - Padova', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/6mz7tb1648579351.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/hklo0i1579724992.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798388100, 'teams': 'Cesena - Pisa', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/9l00zr1677256723.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/2eso9w1579708309.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798396200, 'teams': 'Sampdoria - Hellas Verona', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/pr6co21655592769.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/p6camf1593457737.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}]
+
 def _matches_auto_refresh(force=False):
     """Aggiorna la cache partite in settings (mai nel percorso delle
     richieste: gira in un thread ogni 6 ore). Se una competizione
@@ -2757,8 +2778,9 @@ def _matches_auto_refresh_inner(force=False):
             return [], _matches_fail_reason(e)
         if got and _MATCHES_INCOMPLETE.get(label): return got, "incomplete"
         return (got, None) if got else ([], "empty")
-    for i, entry in enumerate(_MATCH_LEAGUES):
-        if i: time.sleep(_MATCHES_PACING)
+    _ordered = sorted(_MATCH_LEAGUES, key=lambda e: 0 if e[1] in _MATCHES_PRIORITY else 1)
+    for i, entry in enumerate(_ordered):
+        if i: time.sleep(3.0 if entry[1] in _MATCHES_PRIORITY else _MATCHES_PACING)
         got, reason = _try_league(entry)
         if got: fresh.extend(got)
         if reason: failed[entry[1]] = reason
@@ -2771,7 +2793,9 @@ def _matches_auto_refresh_inner(force=False):
             if reason: failed[entry[1]] = reason
             else: failed.pop(entry[1], None)
     now = int(time.time())
-    kept_old = [m for m in old if isinstance(m, dict) and m.get("comp") in failed
+    # eb: unione mai-perdere: eventi futuri gia noti (cache precedente
+    # per lega + seme verificato) restano finche non passano.
+    kept_old = [m for m in old + _MATCHES_SEED if isinstance(m, dict)
                 and int(m.get("ts") or 0) >= now - 3 * 3600]
     merged, seen = [], set()
     for m in fresh + kept_old:
@@ -2815,17 +2839,18 @@ def _matches_auto_loop():
     # fallito riprova tra 10 minuti (forzato) finche non riesce
     # pieno, poi ritmo normale (controllo 30 min, refresh 6 ore).
     time.sleep(5)
-    force = False
+    force = False; _backoff = 300
     while True:
         wait = 1800
         try:
             saved, failed_n = _matches_auto_refresh(force=force)
             if saved < 0 or failed_n:
-                wait, force = (300 if failed_n >= 100 else 600), True
+                wait, force = _backoff, True
+                _backoff = min(_backoff * 2, 2400)  # eb: 5->10->20->40 min
             else:
-                force = False
+                force = False; _backoff = 300
         except BaseException:
-            wait, force = 600, True
+            wait, force = _backoff, True; _backoff = min(_backoff * 2, 2400)
         time.sleep(wait)
 
 def _matches_manual_list(st):
@@ -2866,7 +2891,7 @@ def _matches_list(st):
             auto = []
         now = int(time.time())
         out, seen = [], set()
-        for m in auto if isinstance(auto, list) else []:
+        for m in (auto if isinstance(auto, list) else []) + _MATCHES_SEED:
             if not isinstance(m, dict):
                 continue
             try:
@@ -3092,7 +3117,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ea", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214eb", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5654,7 +5679,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214ea", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214eb", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -5775,7 +5800,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ea", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214eb", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
