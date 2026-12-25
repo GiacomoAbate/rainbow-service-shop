@@ -134,7 +134,7 @@ nav.tabs button{border-radius:13px;transition:all .15s ease}
 .searchwrap input{margin:0;padding:14px 14px 14px 44px;font-size:16px;border-color:rgba(233,180,76,.4);background:#17171f;border-radius:14px}
 .searchwrap input:focus{border-color:var(--gold)}
 .hbtns{display:flex;gap:8px;margin-top:8px}
-.hbtns button{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;padding:13px 6px;font-size:14px;line-height:1.2}
+.hbtns button{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;padding:13px 2px;font-size:13px;line-height:1.2}
 .card .acts{display:flex;gap:6px;margin-top:8px}
 .card .acts button{min-width:0;padding:11px 4px;font-size:13px;white-space:nowrap;min-height:44px}
 .card .acts .addb{flex:1.25}
@@ -384,7 +384,7 @@ body.light .ptile .pts{color:#0a7d3c}
 <div><div class="greet-name" id="greetName">Ciao!</div><div class="greet-sub"><span id="shopName">Rainbow Service Shop</span></div></div>
 <span style="margin-left:auto;display:flex;gap:8px;align-items:center;flex:none"><button class="pill" id="cartPill" onclick="show('cart')" style="margin-left:0">🛒 <span id="cartPillTotal">€0,00</span></button><button class="sec" id="themeBtn" onclick="toggleTheme()" aria-label="Tema chiaro/scuro" style="border-radius:99px;padding:9px 13px;font-size:16px;line-height:1">☀️</button></span></div>
 <div class="mut" id="shopNote" style="margin-top:8px"></div>
-<div id="searchRow"><div class="searchwrap"><span class="lens">🔍</span><input id="search" type="search" enterkeyhint="search" autocomplete="off" placeholder="Cerca un prodotto…"><button class="sclear hidden" id="searchClear" aria-label="Cancella ricerca" onclick="clearSearch()">✕</button></div><div class="hbtns"><button class="sec" id="bellBtn" onclick="openAnnouncements()" style="position:relative" aria-label="Annunci">🔔<span id="bellBadge" class="bdg" style="display:none"></span></button><button class="sec" id="langBtn" onclick="toggleLang()">🌐 EN</button><button class="sec" id="profileBtn" onclick="openProfile()">👤 Profilo</button><button class="sec" id="refBtn" onclick="openReferral()">🎁 Referral</button><button class="sec" id="adminBtn" style="display:none">Admin</button></div></div>
+<div id="searchRow"><div class="searchwrap"><span class="lens">🔍</span><input id="search" type="search" enterkeyhint="search" autocomplete="off" placeholder="Cerca un prodotto…"><button class="sclear hidden" id="searchClear" aria-label="Cancella ricerca" onclick="clearSearch()">✕</button></div><div class="hbtns"><button class="sec" id="bellBtn" onclick="openAnnouncements()" style="position:relative" aria-label="Annunci">🔔<span id="bellBadge" class="bdg" style="display:none"></span></button><button class="sec" id="langBtn" onclick="toggleLang()">🌐 EN</button><button class="sec" id="refBtn" onclick="openReferral()">🎁 Referral</button><button class="sec" id="eventsBtn" onclick="show('matches')" style="display:none">📅 <span id="eventsBtnLbl">Eventi</span></button><button class="sec" id="adminBtn" style="display:none">Admin</button></div></div>
 </header>
 <div id="loader" style="position:fixed;inset:0;z-index:60;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px"><div style="font-size:44px">🛍️</div><b>Rainbow Service Shop</b><span class="mut" id="loaderTxt">⏳ Caricamento…</span></div>
 <main>
@@ -423,7 +423,7 @@ body.light .ptile .pts{color:#0a7d3c}
 </section>
 <section id="giftsView" class="hidden"><h2 class="sect" id="giftsTitle">🎁 Regali</h2><div class="card"><p style="margin:0" id="giftsIntro">Regala un abbonamento a chi vuoi: scegli il servizio, indica il destinatario e pensiamo noi ad attivarglielo. Riceverà un messaggio su Telegram con il tuo regalo.</p></div><div id="giftsList"></div><button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px" data-i18n="backcatalog">Torna al catalogo</button></section>
 <section id="annView" class="hidden"><h2 class="sect" id="annTitle">📢 Annunci</h2><div id="annList"></div><button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px" data-i18n="backcatalog">Torna al catalogo</button></section>
-<section id="matchesView" class="hidden"><h2 class="sect" id="matchesTitle">⚽ Partite</h2><div id="matchesFull"></div><button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px" data-i18n="backshop">Torna al negozio</button></section>
+<section id="matchesView" class="hidden"><h2 class="sect" id="matchesTitle">📅 Eventi</h2><div id="matchesFull"></div><button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px" data-i18n="backshop">Torna al negozio</button></section>
 <section id="loginView" class="hidden"><h2>🔐 Accesso Admin</h2>
  <div id="setupBox" class="hidden"><p class="mut">Primo avvio: crea l'accesso proprietario. Il codice di setup è quello impostato su Render (SETUP_CODE).</p>
  <p class="mut" id="tgInfo"></p>
@@ -452,13 +452,12 @@ body.light .ptile .pts{color:#0a7d3c}
 <div class="bar" id="cartBar"><span id="cartInfo">Carrello vuoto</span><button id="cartBtn">Carrello</button></div>
 <nav class="bnav" id="bottomNav">
  <button data-v="catalog" class="on" onclick="navGo('catalog')"><span class="ic">🏠</span>Home</button>
- <button data-v="matches" onclick="navGo('matches')"><span class="ic">⚽</span><span id="navMatches">Partite</span></button>
  <button data-v="cart" onclick="navGo('cart')"><span class="ic">🛒</span><span id="navCart">Carrello</span><span class="bdg hidden" id="cartBadge">0</span></button>
  <button data-v="profile" onclick="navGo('profile')"><span class="ic">👤</span><span id="navProfile">Profilo</span></button>
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214du';sc.src='/static/shop.js?v=20261214du';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214dv';sc.src='/static/shop.js?v=20261214dv';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 <input type="file" id="proofFile" accept="image/*" style="display:none" onchange="if(this.files[0])uploadProof(this.files[0]); this.value='';">
 </body></html>
