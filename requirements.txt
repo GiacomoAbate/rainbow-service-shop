@@ -2,5 +2,5 @@ fastapi==0.115.6
 uvicorn[standard]==0.34.0
 httpx==0.28.1
 pydantic==2.10.4
-libsql
-psycopg[binary]
+libsql==0.1.11
+psycopg[binary]==3.3.10

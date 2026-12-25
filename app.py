@@ -2453,7 +2453,11 @@ def _start_keepalive():
         threading.Thread(target=_keepalive_loop, daemon=True).start()
     try:
         import dbconn as _dbc
-        if _dbc.TURSO_URL:
+        # dm: the 30s warm loop was for Turso replica connections. In
+        # Neon mode it would only keep the free compute awake (CU
+        # budget) and touch machinery that must stay off; Neon wakes
+        # in a few hundred ms on the first real request instead.
+        if _dbc.TURSO_URL and not _dbc.PG_MODE:
             threading.Thread(target=_db_warm_loop, daemon=True).start()
     except Exception:
         pass
@@ -2626,7 +2630,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dl", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214dm", "settings": _vals["settings"], "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"]}
     if _degraded:

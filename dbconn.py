@@ -1,10 +1,16 @@
 """Database connection helper.
 
-Uses a persistent Turso (libSQL) database when TURSO_DATABASE_URL is set,
-otherwise falls back to a local SQLite file (ephemeral on Render free).
-Both backends expose the small sqlite3-style interface the shop uses:
+Neon Postgres is primary when NEON_DATABASE_URL is set. In that mode
+(dm anti-crash package, after the 2026-12-24/25 overnight segfaults)
+the native libsql library is NEVER imported and the Turso replica
+machinery never runs: the old database stays only as an emergency
+fallback, reactivated by removing NEON_DATABASE_URL from the env.
+Without NEON_DATABASE_URL, Turso (libSQL) is used when
+TURSO_DATABASE_URL is set, otherwise a local SQLite file.
+All backends expose the small sqlite3-style interface the shop uses:
 execute/fetchone/fetchall/lastrowid/commit/close and dict-style rows.
-Secrets only from env: TURSO_DATABASE_URL, TURSO_AUTH_TOKEN.
+Secrets only from env: NEON_DATABASE_URL, TURSO_DATABASE_URL,
+TURSO_AUTH_TOKEN.
 """
 import os, sqlite3, threading
 import threading as _threading
@@ -37,6 +43,18 @@ PG_MODE = bool(NEON_URL)
 TURSO_URL = os.environ.get("TURSO_DATABASE_URL", "")
 TURSO_TOKEN = os.environ.get("TURSO_AUTH_TOKEN", "")
 
+def _libsql():
+    """Import libsql only outside Neon mode (dm anti-crash).
+
+    Every libsql import in this module goes through here, so with
+    NEON_DATABASE_URL set the native library is never loaded into the
+    process. Turso fallback keeps working unchanged when
+    NEON_DATABASE_URL is absent."""
+    if PG_MODE:
+        raise RuntimeError("libsql/Turso disattivato in modalita Neon (dm)")
+    import libsql
+    return libsql
+
 class Row:
     def __init__(self, columns, values):
         self._columns = list(columns)
@@ -64,11 +82,11 @@ class _Cursor:
         return iter(self._rows)
 
 _REPLICA_PATH = os.environ.get("TURSO_REPLICA_PATH", "/tmp/shop-replica.db")
-_REPLICA_ON = os.environ.get("TURSO_REPLICA", "1") != "0"
+_REPLICA_ON = os.environ.get("TURSO_REPLICA", "1") != "0" and not PG_MODE
 _replica_mode = [None]
 _sync_started = [False]
 def _replica_connect(do_sync=True):
-    import libsql
+    libsql = _libsql()
     conn = libsql.connect(_REPLICA_PATH, sync_url=TURSO_URL, auth_token=TURSO_TOKEN)
     try: conn.execute("PRAGMA busy_timeout=3000")
     except BaseException: pass
@@ -77,7 +95,7 @@ def _replica_connect(do_sync=True):
 _sync_dirty = [False]
 _sync_gen = [0]
 def _start_sync_loop():
-    if _sync_started[0]: return
+    if PG_MODE or _sync_started[0]: return
     _sync_started[0] = True
     def _loop():
         import time as _t, concurrent.futures as _cf
@@ -205,7 +223,9 @@ class _PgConn:
             _ex.shutdown(wait=False)
 class _TursoConn:
     def __init__(self):
-        import libsql
+        # dm: hard guard, a Turso connection must never be built (and
+        # libsql never imported) while Neon is the active database.
+        libsql = _libsql()
         self._conn = None
         if _REPLICA_ON:
             try:
@@ -307,6 +327,8 @@ def _pool_release(conn):
 _WRITE_LOCK = _threading.Lock()
 _writer_conn = [None]
 def _get_writer_conn():
+    if PG_MODE:
+        raise RuntimeError("writer Turso disattivato in modalita Neon (dm)")
     if _writer_conn[0] is None:
         _writer_conn[0] = _TursoConn()
     return _writer_conn[0]
@@ -326,7 +348,7 @@ class _SharedTurso:
         self._closed = False
         self._wlock = False
     def _acquire_wlock(self):
-        if self._wlock or _replica_mode[0] != "replica": return
+        if PG_MODE or self._wlock or _replica_mode[0] != "replica": return
         _bl = _budget_left()
         _to = 5.0 if _bl is None else max(0.2, min(5.0, _bl))
         if not _WRITE_LOCK.acquire(timeout=_to):
@@ -587,8 +609,11 @@ def migrate_to_pg():
     try:
         try:
             _m = pg.execute("SELECT value FROM settings WHERE key='pg_migrated_v1'").fetchone()
-        except BaseException:
-            _m = None
+        except BaseException as _me:
+            # dm: if the marker cannot be read, abort. Guessing "not
+            # migrated" could copy a stale source over live Neon data.
+            print("PG MIGRATION: marker non leggibile, salto:", _me, flush=True)
+            return
         if _m:
             print("PG MIGRATION: gia fatta", flush=True)
             return
@@ -597,10 +622,12 @@ def migrate_to_pg():
         if _dbp and os.path.exists(_dbp) and os.path.getsize(_dbp) > 0:
             _src = _sq.connect(_dbp); _src.row_factory = _sq.Row; _src_kind = "sqlite"
         elif TURSO_URL:
-            _src = _TursoConn.__new__(_TursoConn)
-            import libsql as _ls
-            _src._conn = _ls.connect(TURSO_URL, auth_token=TURSO_TOKEN)
-            _src_kind = "turso"
+            # dm anti-crash: in Neon mode libsql is never imported, not
+            # even as one-time migration source (the migration already
+            # ran; the marker above proves it). Emergency fallback to
+            # Turso = remove NEON_DATABASE_URL, then Turso mode loads
+            # libsql and works exactly as before.
+            print("PG MIGRATION: sorgente Turso non caricata in modalita Neon (dm)", flush=True)
         if _src is None:
             print("PG MIGRATION: nessuna sorgente, salto", flush=True)
             return
