@@ -2574,25 +2574,34 @@ def settings():
 # Supercoppa e Conference League esistono ma possono non avere
 # partite imminenti caricate: si popolano da sole quando ci sono.
 _MATCH_LEAGUES = [
-    (4332, "Serie A", "Italian Serie A"),
-    (4394, "Serie B", "Italian Serie B"),
-    (4506, "Coppa Italia", "Coppa Italia"),
-    (4507, "Supercoppa Italiana", "Supercoppa Italiana"),
-    (4328, "Premier League", "English Premier League"),
-    (4482, "FA Cup", "FA Cup"),
-    (4335, "La Liga", "Spanish La Liga"),
-    (4483, "Copa del Rey", "Copa del Rey"),
-    (4331, "Bundesliga", "German Bundesliga"),
-    (4485, "DFB-Pokal", "DFB-Pokal"),
-    (4334, "Ligue 1", "French Ligue 1"),
-    (4484, "Coupe de France", "Coupe de France"),
-    (4480, "Champions League", "UEFA Champions League"),
-    (4481, "Europa League", "UEFA Europa League"),
-    (5071, "Conference League", "UEFA Conference League"),
+    (4332, "Serie A", "Italian Serie A", "calcio", "Soccer"),
+    (4394, "Serie B", "Italian Serie B", "calcio", "Soccer"),
+    (4506, "Coppa Italia", "Coppa Italia", "calcio", "Soccer"),
+    (4507, "Supercoppa Italiana", "Supercoppa Italiana", "calcio", "Soccer"),
+    (4328, "Premier League", "English Premier League", "calcio", "Soccer"),
+    (4482, "FA Cup", "FA Cup", "calcio", "Soccer"),
+    (4335, "La Liga", "Spanish La Liga", "calcio", "Soccer"),
+    (4483, "Copa del Rey", "Copa del Rey", "calcio", "Soccer"),
+    (4331, "Bundesliga", "German Bundesliga", "calcio", "Soccer"),
+    (4485, "DFB-Pokal", "DFB-Pokal", "calcio", "Soccer"),
+    (4334, "Ligue 1", "French Ligue 1", "calcio", "Soccer"),
+    (4484, "Coupe de France", "Coupe de France", "calcio", "Soccer"),
+    (4480, "Champions League", "UEFA Champions League", "calcio", "Soccer"),
+    (4481, "Europa League", "UEFA Europa League", "calcio", "Soccer"),
+    (5071, "Conference League", "UEFA Conference League", "calcio", "Soccer"),
+    # dv: multi-sport, id verificati dal vivo 2026-12-25 (lookupleague +
+    # eventsnextleague). Tennis ATP/WTA esistono ma la fonte non ha
+    # eventi imminenti caricati: si popolano da soli quando ci sono.
+    (4387, "NBA", "NBA", "basket", "Basketball"),
+    (4546, "Eurolega", "EuroLeague Basketball", "basket", "Basketball"),
+    (4464, "ATP", "ATP World Tour", "tennis", "Tennis"),
+    (4517, "WTA", "WTA Tour", "tennis", "Tennis"),
+    (4370, "Formula 1", "Formula 1", "motori", "Motorsport"),
+    (4407, "MotoGP", "MotoGP", "motori", "Motorsport"),
 ]
 _MATCHES_AUTO_TTL = 6 * 3600
 
-def _match_parse_event(ev, label, expected):
+def _match_parse_event(ev, label, expected, sport="calcio", api_sport="Soccer"):
     """Evento TheSportsDB -> {ts,teams,comp} o None. strTimestamp e UTC
     (verificato: Aston Villa-Leeds 2026-12-26T12:30 = 13:30 a Roma)."""
     try:
@@ -2600,24 +2609,27 @@ def _match_parse_event(ev, label, expected):
             return None
         if str(ev.get("strLeague") or "").strip() != expected:
             return None
+        if str(ev.get("strSport") or "").strip() != api_sport:
+            return None
         home = str(ev.get("strHomeTeam") or "").strip()
         away = str(ev.get("strAwayTeam") or "").strip()
         raw = str(ev.get("strTimestamp") or "").strip()
-        if not home or not away or not raw:
+        teams = (home + " - " + away) if home and away else str(ev.get("strEvent") or "").strip()
+        if not teams or not raw:
             return None
         from datetime import datetime, timezone
         _dt = datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-        return {"ts": int(_dt.timestamp()), "teams": (home + " - " + away)[:80], "comp": label}
+        return {"ts": int(_dt.timestamp()), "teams": teams[:80], "comp": label, "sport": sport}
     except Exception:
         return None
 
-def _matches_fetch_league(lid, label, expected, get_json):
+def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sport="Soccer"):
     """Prossima giornata + la successiva se vicina: la chiave test
     gratuita da 1 sola partita per lega su eventsnextleague, ma
     eventsround restituisce la giornata intera."""
     out, seen = [], set()
     def _add(ev):
-        m = _match_parse_event(ev, label, expected)
+        m = _match_parse_event(ev, label, expected, sport, api_sport)
         if m:
             k = (m["ts"], m["teams"])
             if k not in seen:
@@ -2673,9 +2685,9 @@ def _matches_auto_refresh(force=False):
         with urllib.request.urlopen(_req, timeout=8) as _r:
             return json.loads(_r.read().decode("utf-8", "replace"))
     fresh, failed = [], set()
-    for lid, label, expected in _MATCH_LEAGUES:
+    for lid, label, expected, sport, api_sport in _MATCH_LEAGUES:
         try:
-            fresh.extend(_matches_fetch_league(lid, label, expected, _get))
+            fresh.extend(_matches_fetch_league(lid, label, expected, _get, sport, api_sport))
         except Exception:
             failed.add(label)
         time.sleep(0.3)
@@ -2687,11 +2699,11 @@ def _matches_auto_refresh(force=False):
         k = (int(m.get("ts") or 0), str(m.get("teams") or ""))
         if k[0] >= now - 3 * 3600 and k not in seen:
             seen.add(k)
-            merged.append({"ts": k[0], "teams": k[1][:80], "comp": str(m.get("comp") or "")[:40]})
+            merged.append({"ts": k[0], "teams": k[1][:80], "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]})
     if not merged:
         return 0
     merged.sort(key=lambda x: x["ts"])
-    merged = merged[:200]
+    merged = merged[:300]
     try:
         c = db()
         set_setting(c, "matches_auto_json", json.dumps(merged))
@@ -2732,7 +2744,7 @@ def _matches_manual_list(st):
             _ts = int(_dt.timestamp())
             if _ts < _now - 3 * 3600:
                 continue
-            out.append({"ts": _ts, "teams": _parts[1][:80], "comp": (_parts[2][:40] if len(_parts) > 2 else "")})
+            out.append({"ts": _ts, "teams": _parts[1][:80], "comp": (_parts[2][:40] if len(_parts) > 2 else ""), "sport": (_parts[3][:12].lower() if len(_parts) > 3 and _parts[3] else "calcio")})
         out.sort(key=lambda x: x["ts"])
     except Exception:
         return []
@@ -2761,10 +2773,10 @@ def _matches_list(st):
             if ts < now - 3 * 3600 or not teams or (ts, teams) in seen:
                 continue
             seen.add((ts, teams))
-            out.append({"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:40]})
+            out.append({"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]})
         out.sort(key=lambda x: x["ts"])
         if out:
-            return out[:160]
+            return out[:240]
     return _matches_manual_list(st)
 
 @app.get("/api/boot")
@@ -2934,7 +2946,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214du", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214dv", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5412,7 +5424,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214du", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dv", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -5533,7 +5545,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214du", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214dv", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
