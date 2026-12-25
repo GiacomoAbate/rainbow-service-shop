@@ -2934,7 +2934,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dt", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214du", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5412,7 +5412,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dt", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214du", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -5533,7 +5533,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214dt", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214du", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
