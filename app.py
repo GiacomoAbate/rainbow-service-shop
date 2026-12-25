@@ -2559,6 +2559,7 @@ def _public_settings(st):
     # all'Admin serve solo l'ora dell'ultimo aggiornamento.
     out = dict(st or {})
     out.pop("matches_auto_json", None)
+    out.pop("matches_auto_schema", None)
     return out
 
 @app.get("/api/settings")
@@ -2600,6 +2601,34 @@ _MATCH_LEAGUES = [
     (4407, "MotoGP", "MotoGP", "motori", "Motorsport"),
 ]
 _MATCHES_AUTO_TTL = 6 * 3600
+# dw: schema cache eventi. "2" = multi-sport (calcio/basket/tennis/
+# motori). Una cache scritta da versioni precedenti (solo calcio) o
+# piu vecchia di 1 ora all'avvio scatena subito un refresh in
+# background, senza aspettare il TTL di 6 ore: era il difetto visto
+# da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
+_MATCHES_SCHEMA = "2"
+_MATCHES_STALE_AFTER = 3600
+_matches_refresh_lock = threading.Lock()
+
+def _matches_cache_stale(st):
+    """True se la cache eventi va rinfrescata subito: schema vecchio
+    (pre multi-sport), cache assente/vuota o piu vecchia di 1 ora."""
+    st = st or {}
+    if str(st.get("matches_auto_enabled", "1")) != "1":
+        return False
+    if str(st.get("matches_auto_schema") or "") != _MATCHES_SCHEMA:
+        return True
+    try:
+        last = int(float(st.get("matches_auto_at") or 0))
+    except Exception:
+        last = 0
+    if not last or time.time() - last > _MATCHES_STALE_AFTER:
+        return True
+    try:
+        auto = json.loads(st.get("matches_auto_json") or "[]")
+    except Exception:
+        return True
+    return not (isinstance(auto, list) and auto)
 
 def _match_parse_event(ev, label, expected, sport="calcio", api_sport="Soccer"):
     """Evento TheSportsDB -> {ts,teams,comp} o None. strTimestamp e UTC
@@ -2661,6 +2690,14 @@ def _matches_auto_refresh(force=False):
     richieste: gira in un thread ogni 6 ore). Se una competizione
     fallisce, restano le sue partite precedenti; se fallisce tutto,
     la cache buona non viene toccata."""
+    if not _matches_refresh_lock.acquire(blocking=False):
+        return 0
+    try:
+        return _matches_auto_refresh_inner(force)
+    finally:
+        _matches_refresh_lock.release()
+
+def _matches_auto_refresh_inner(force=False):
     try:
         c = db(); st = get_settings(c); c.close()
     except Exception:
@@ -2671,7 +2708,9 @@ def _matches_auto_refresh(force=False):
         last = int(float(st.get("matches_auto_at") or 0))
     except Exception:
         last = 0
-    if not force and time.time() - last < _MATCHES_AUTO_TTL:
+    # dw: schema vecchio o cache >1h = refresh immediato; altrimenti
+    # resta il ritmo normale di 6 ore.
+    if not force and not _matches_cache_stale(st) and time.time() - last < _MATCHES_AUTO_TTL:
         return 0
     try:
         old = json.loads(st.get("matches_auto_json") or "[]")
@@ -2686,11 +2725,22 @@ def _matches_auto_refresh(force=False):
             return json.loads(_r.read().decode("utf-8", "replace"))
     fresh, failed = [], set()
     for lid, label, expected, sport, api_sport in _MATCH_LEAGUES:
-        try:
-            fresh.extend(_matches_fetch_league(lid, label, expected, _get, sport, api_sport))
-        except Exception:
+        got = []
+        for _try in range(2):
+            try:
+                got = _matches_fetch_league(lid, label, expected, _get, sport, api_sport)
+                break
+            except Exception:
+                got = []
+                time.sleep(1.5)
+        if got:
+            fresh.extend(got)
+        else:
+            # dw: una lega che risponde vuota (throttle chiave gratuita)
+            # vale come fallita: restano i suoi eventi precedenti,
+            # invece di sparire dal calendario in silenzio.
             failed.add(label)
-        time.sleep(0.3)
+        time.sleep(0.5)
     now = int(time.time())
     kept_old = [m for m in old if isinstance(m, dict) and m.get("comp") in failed
                 and int(m.get("ts") or 0) >= now - 3 * 3600]
@@ -2702,12 +2752,19 @@ def _matches_auto_refresh(force=False):
             merged.append({"ts": k[0], "teams": k[1][:80], "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]})
     if not merged:
         return 0
+    # dw: se quasi tutte le leghe falliscono e abbiamo gia una cache
+    # buona, non la sostituiamo con un calendario monco: resta la
+    # vecchia e il loop riprova tra 30 minuti (schema non promosso).
+    if old and len(failed) > len(_MATCH_LEAGUES) * 2 // 3:
+        print("PARTITE AUTO: refresh quasi tutto fallito (%d/%d), tengo la cache precedente" % (len(failed), len(_MATCH_LEAGUES)), flush=True)
+        return 0
     merged.sort(key=lambda x: x["ts"])
-    merged = merged[:300]
+    merged = merged[:400]
     try:
         c = db()
         set_setting(c, "matches_auto_json", json.dumps(merged))
         set_setting(c, "matches_auto_at", str(now))
+        set_setting(c, "matches_auto_schema", _MATCHES_SCHEMA)
         c.commit(); c.close()
     except Exception:
         return 0
@@ -2716,13 +2773,17 @@ def _matches_auto_refresh(force=False):
     return len(merged)
 
 def _matches_auto_loop():
-    time.sleep(20)
+    # dw: primo controllo quasi subito all'avvio (cache schema vecchio
+    # o >1h si rinfresca in background senza aspettare 6 ore), poi
+    # controllo ogni 30 minuti; il refresh vero resta ogni 6 ore se
+    # la cache e fresca e dello schema corrente.
+    time.sleep(5)
     while True:
         try:
             _matches_auto_refresh()
         except BaseException:
             pass
-        time.sleep(_MATCHES_AUTO_TTL)
+        time.sleep(1800)
 
 def _matches_manual_list(st):
     """Calendario manuale da settings.matches_text: una riga per partita
@@ -2776,8 +2837,39 @@ def _matches_list(st):
             out.append({"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]})
         out.sort(key=lambda x: x["ts"])
         if out:
-            return out[:240]
+            return _matches_balanced(out)
     return _matches_manual_list(st)
+
+def _matches_balanced(out, cap=120, per_sport=60, window_days=10):
+    """dw: payload boot bilanciato tra sport. Finestra 10 giorni,
+    round-robin per sport (ordine temporale dentro ogni sport) cosi
+    basket/tennis/motori non vengono schiacciati fuori dai primi N
+    eventi di calcio; risultato finale in ordine cronologico, cosi
+    l'anteprima home (primi 4) resta "prossimi eventi" veri."""
+    now = int(time.time())
+    win = [m for m in out if m["ts"] <= now + window_days * 86400] or out
+    by_sport = {}
+    for m in win:
+        by_sport.setdefault(m.get("sport") or "calcio", []).append(m)
+    picked, counts = [], {}
+    idx = 0
+    while len(picked) < cap:
+        progressed = False
+        for sp in ("calcio", "basket", "tennis", "motori"):
+            lst = by_sport.get(sp) or []
+            if idx < len(lst) and counts.get(sp, 0) < per_sport and len(picked) < cap:
+                picked.append(lst[idx]); counts[sp] = counts.get(sp, 0) + 1; progressed = True
+        # sport sconosciuti/manual extra
+        for sp, lst in by_sport.items():
+            if sp in ("calcio", "basket", "tennis", "motori"):
+                continue
+            if idx < len(lst) and len(picked) < cap:
+                picked.append(lst[idx]); progressed = True
+        if not progressed:
+            break
+        idx += 1
+    picked.sort(key=lambda x: x["ts"])
+    return picked
 
 @app.get("/api/boot")
 def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -2946,7 +3038,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dv", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214dw", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5424,7 +5516,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dv", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dw", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -5545,7 +5637,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214dv", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214dw", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
