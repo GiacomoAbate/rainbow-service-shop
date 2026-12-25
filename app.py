@@ -760,7 +760,7 @@ def init_db():
                 "promo_d90": "15", "promo_d180": "30", "promo_d365": "60", "promo_cr_every": "30", "promo_cr_bonus": "5",
                 "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Scrivici in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming).\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%), Platinum da 500€ (15%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
-                "support_url": "https://t.me/RainbowServiceShopBot",
+                "support_url": "https://t.me/RainbowServiceShopBot", "matches_auto_enabled": "1",
                 "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. Message us in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order (on streaming services).\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%), Platinum from €500 (15%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
                 "payment_text_en": "Payment methods:\n• PayPal: via donation link (ask in support)\n• Bank transfer: ask for the IBAN in support\n• Amazon gift card: send the redemption code or link in support\n• Crypto: we accept almost all major coins (BTC, ETH, USDT, LTC...): support will give you the right address for coin and network\n\nAfter paying, message support with your proof of payment: we activate your service right away. Your shop balance grows with bonuses and referrals and can be used to pay for orders, even partially.",
                 "support_text_en": "Message us here on Telegram: we reply as soon as possible.",
@@ -2148,6 +2148,7 @@ def _start_expiry_job():
         pass
     threading.Thread(target=expiry_job, daemon=True).start()
     threading.Thread(target=health_watchdog, daemon=True).start()
+    threading.Thread(target=_matches_auto_loop, daemon=True).start()
 threading.Thread(target=broadcast_job, daemon=True).start()
 def _translate_backfill():
     try:
@@ -2456,7 +2457,7 @@ class SettingsIn(BaseModel):
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
     vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None; vip_platinum_cents: Optional[str] = None; vip_platinum_pct: Optional[str] = None
-    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; auto_cancel_hours: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None; cart_recovery_enabled: Optional[str] = None; matches_text: Optional[str] = None
+    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; auto_cancel_hours: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None; cart_recovery_enabled: Optional[str] = None; matches_text: Optional[str] = None; matches_auto_enabled: Optional[str] = None
 
 # ---------- Routes ----------
 _health_cache = [0.0, True]
@@ -2553,16 +2554,167 @@ def _start_keepalive():
     except Exception:
         pass
 
+def _public_settings(st):
+    # La cache partite automatica resta sul server: ai clienti e
+    # all'Admin serve solo l'ora dell'ultimo aggiornamento.
+    out = dict(st or {})
+    out.pop("matches_auto_json", None)
+    return out
+
 @app.get("/api/settings")
 def settings():
     def _load():
         c = db(); s = get_settings(c); c.close(); return s
-    return _cached_swr("settings", 60, _load)
+    return _public_settings(_cached_swr("settings", 60, _load))
 
-def _matches_list(st):
-    """Calendario partite da settings.matches_text: una riga per partita
-    'AAAA-MM-GG HH:MM | Squadre | Competizione' (ora italiana). Le partite
-    iniziate da oltre 3 ore si nascondono da sole."""
+# ds: calendario partite automatico (TheSportsDB, chiave test gratuita).
+# Ogni id e stato verificato dal vivo il 2026-12-25 (strLeague atteso);
+# a runtime accettiamo solo eventi con strLeague coerente, cosi un id
+# cambiato non puo mostrare la competizione sbagliata. Coppa Italia,
+# Supercoppa e Conference League esistono ma possono non avere
+# partite imminenti caricate: si popolano da sole quando ci sono.
+_MATCH_LEAGUES = [
+    (4332, "Serie A", "Italian Serie A"),
+    (4394, "Serie B", "Italian Serie B"),
+    (4506, "Coppa Italia", "Coppa Italia"),
+    (4507, "Supercoppa Italiana", "Supercoppa Italiana"),
+    (4328, "Premier League", "English Premier League"),
+    (4482, "FA Cup", "FA Cup"),
+    (4335, "La Liga", "Spanish La Liga"),
+    (4483, "Copa del Rey", "Copa del Rey"),
+    (4331, "Bundesliga", "German Bundesliga"),
+    (4485, "DFB-Pokal", "DFB-Pokal"),
+    (4334, "Ligue 1", "French Ligue 1"),
+    (4484, "Coupe de France", "Coupe de France"),
+    (4480, "Champions League", "UEFA Champions League"),
+    (4481, "Europa League", "UEFA Europa League"),
+    (5071, "Conference League", "UEFA Conference League"),
+]
+_MATCHES_AUTO_TTL = 6 * 3600
+
+def _match_parse_event(ev, label, expected):
+    """Evento TheSportsDB -> {ts,teams,comp} o None. strTimestamp e UTC
+    (verificato: Aston Villa-Leeds 2026-12-26T12:30 = 13:30 a Roma)."""
+    try:
+        if not isinstance(ev, dict):
+            return None
+        if str(ev.get("strLeague") or "").strip() != expected:
+            return None
+        home = str(ev.get("strHomeTeam") or "").strip()
+        away = str(ev.get("strAwayTeam") or "").strip()
+        raw = str(ev.get("strTimestamp") or "").strip()
+        if not home or not away or not raw:
+            return None
+        from datetime import datetime, timezone
+        _dt = datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+        return {"ts": int(_dt.timestamp()), "teams": (home + " - " + away)[:80], "comp": label}
+    except Exception:
+        return None
+
+def _matches_fetch_league(lid, label, expected, get_json):
+    """Prossima giornata + la successiva se vicina: la chiave test
+    gratuita da 1 sola partita per lega su eventsnextleague, ma
+    eventsround restituisce la giornata intera."""
+    out, seen = [], set()
+    def _add(ev):
+        m = _match_parse_event(ev, label, expected)
+        if m:
+            k = (m["ts"], m["teams"])
+            if k not in seen:
+                seen.add(k); out.append(m)
+    d = get_json("https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id=%d" % lid)
+    evs = (d or {}).get("events") or []
+    if not evs:
+        return out
+    for ev in evs:
+        _add(ev)
+    first = evs[0] if isinstance(evs[0], dict) else {}
+    try:
+        rnd = int(first.get("intRound") or 0)
+    except Exception:
+        rnd = 0
+    season = str(first.get("strSeason") or "").strip()
+    if rnd and season:
+        for r in (rnd, rnd + 1):
+            if r > rnd and out and max(m["ts"] for m in out) > time.time() + 7 * 86400:
+                break
+            d2 = get_json("https://www.thesportsdb.com/api/v1/json/123/eventsround.php?id=%d&r=%d&s=%s" % (lid, r, season))
+            for ev in ((d2 or {}).get("events") or []):
+                _add(ev)
+    out.sort(key=lambda x: x["ts"])
+    return out
+
+def _matches_auto_refresh(force=False):
+    """Aggiorna la cache partite in settings (mai nel percorso delle
+    richieste: gira in un thread ogni 6 ore). Se una competizione
+    fallisce, restano le sue partite precedenti; se fallisce tutto,
+    la cache buona non viene toccata."""
+    try:
+        c = db(); st = get_settings(c); c.close()
+    except Exception:
+        return 0
+    if str(st.get("matches_auto_enabled", "1")) != "1":
+        return 0
+    try:
+        last = int(float(st.get("matches_auto_at") or 0))
+    except Exception:
+        last = 0
+    if not force and time.time() - last < _MATCHES_AUTO_TTL:
+        return 0
+    try:
+        old = json.loads(st.get("matches_auto_json") or "[]")
+        if not isinstance(old, list):
+            old = []
+    except Exception:
+        old = []
+    import urllib.request
+    def _get(url):
+        _req = urllib.request.Request(url, headers={"User-Agent": "RainbowServiceShop/1.0"})
+        with urllib.request.urlopen(_req, timeout=8) as _r:
+            return json.loads(_r.read().decode("utf-8", "replace"))
+    fresh, failed = [], set()
+    for lid, label, expected in _MATCH_LEAGUES:
+        try:
+            fresh.extend(_matches_fetch_league(lid, label, expected, _get))
+        except Exception:
+            failed.add(label)
+        time.sleep(0.3)
+    now = int(time.time())
+    kept_old = [m for m in old if isinstance(m, dict) and m.get("comp") in failed
+                and int(m.get("ts") or 0) >= now - 3 * 3600]
+    merged, seen = [], set()
+    for m in fresh + kept_old:
+        k = (int(m.get("ts") or 0), str(m.get("teams") or ""))
+        if k[0] >= now - 3 * 3600 and k not in seen:
+            seen.add(k)
+            merged.append({"ts": k[0], "teams": k[1][:80], "comp": str(m.get("comp") or "")[:40]})
+    if not merged:
+        return 0
+    merged.sort(key=lambda x: x["ts"])
+    merged = merged[:200]
+    try:
+        c = db()
+        set_setting(c, "matches_auto_json", json.dumps(merged))
+        set_setting(c, "matches_auto_at", str(now))
+        c.commit(); c.close()
+    except Exception:
+        return 0
+    _cache_bust("settings")
+    print("PARTITE AUTO: %d partite aggiornate (fallite: %s)" % (len(merged), ",".join(sorted(failed)) or "nessuna"), flush=True)
+    return len(merged)
+
+def _matches_auto_loop():
+    time.sleep(20)
+    while True:
+        try:
+            _matches_auto_refresh()
+        except BaseException:
+            pass
+        time.sleep(_MATCHES_AUTO_TTL)
+
+def _matches_manual_list(st):
+    """Calendario manuale da settings.matches_text: una riga per partita
+    'AAAA-MM-GG HH:MM | Squadre | Competizione' (ora italiana)."""
     out = []
     try:
         from zoneinfo import ZoneInfo
@@ -2584,7 +2736,36 @@ def _matches_list(st):
         out.sort(key=lambda x: x["ts"])
     except Exception:
         return []
-    return out[:12]
+    return out[:60]
+
+def _matches_list(st):
+    """Precedenza: automatico (se attivo e con partite future), altrimenti
+    la lista manuale di Admin. Le partite iniziate da oltre 3 ore si
+    nascondono da sole."""
+    st = st or {}
+    if str(st.get("matches_auto_enabled", "1")) == "1":
+        try:
+            auto = json.loads(st.get("matches_auto_json") or "[]")
+        except Exception:
+            auto = []
+        now = int(time.time())
+        out, seen = [], set()
+        for m in auto if isinstance(auto, list) else []:
+            if not isinstance(m, dict):
+                continue
+            try:
+                ts = int(m.get("ts") or 0)
+            except Exception:
+                continue
+            teams = str(m.get("teams") or "")[:80]
+            if ts < now - 3 * 3600 or not teams or (ts, teams) in seen:
+                continue
+            seen.add((ts, teams))
+            out.append({"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:40]})
+        out.sort(key=lambda x: x["ts"])
+        if out:
+            return out[:160]
+    return _matches_manual_list(st)
 
 @app.get("/api/boot")
 def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -2753,7 +2934,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214dr", "settings": _vals["settings"], "me": _vals["me"],
+    _payload = {"v": "20261214ds", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5231,7 +5412,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214dr", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214ds", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 @app.get("/api/dashboard")
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -5352,7 +5533,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214dr", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ds", "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
