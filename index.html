@@ -71,6 +71,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
 th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.03em}
 .pill2{display:inline-block;background:rgba(233,180,76,.12);border:1px solid rgba(233,180,76,.4);color:var(--gold);border-radius:99px;padding:2px 9px;font-size:12px;font-weight:600;margin:2px 4px 2px 0}
 .pill2.ok{background:rgba(76,201,120,.12);border-color:rgba(76,201,120,.4);color:#7ddfa5}
+.homerevs{display:grid;grid-template-columns:1fr 1fr;gap:8px}.homerev{margin:0;padding:10px;min-width:0}.homerevtxt{overflow-wrap:anywhere}@media(max-width:420px){.homerevs{grid-template-columns:1fr}}
 .pill2.no{background:rgba(220,80,80,.12);border-color:rgba(220,80,80,.4);color:#ff9c9c}
 .full{width:100%}
 /* --- dettaglio estetico --- */
@@ -159,6 +160,18 @@ nav.tabs button.on .ic{background:rgba(23,18,5,.16);border-color:rgba(23,18,5,.2
 .pbar.warn i{background:linear-gradient(90deg,#d99a2b,#f0c35c)}
 .pbar.bad i{background:linear-gradient(90deg,#c62828,#ff9c9c)}
 .pbar.off i{background:#3a3a4d}
+.chbars{display:flex;align-items:flex-end;gap:3px;height:96px;margin-top:10px}
+.chcol{flex:1;min-width:0;text-align:center}
+.chval{font-size:9px;color:var(--mut,#9a9ab0);white-space:nowrap;overflow:hidden}
+.chbar{background:linear-gradient(180deg,#f5c542,#b8860b);border-radius:5px 5px 0 0;min-height:3px}
+.chbar.alt{background:linear-gradient(180deg,#57c98a,#2e8b57)}
+.chday{font-size:9px;color:var(--mut,#9a9ab0);margin-top:3px;white-space:nowrap;overflow:hidden}
+.hrow{display:flex;align-items:center;gap:8px;margin-top:7px}
+.hrow .hl{flex:0 0 34%;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hrow .htrack{flex:1;min-width:0;height:14px;border-radius:99px;background:#23232f;overflow:hidden}
+body.light .htrack{background:#e6e6ee}
+.hrow .hfill{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#b8860b,#f5c542)}
+.hrow .hv{flex:0 0 auto;font-size:13px}
 .stchip{display:inline-block;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:700;border:1px solid}
 .st-wait{color:#f0c35c;border-color:rgba(233,180,76,.5);background:rgba(233,180,76,.1)}
 .st-ok{color:#7ddfa5;border-color:rgba(76,201,120,.5);background:rgba(76,201,120,.1)}
@@ -380,6 +393,7 @@ body.light .ptile .pts{color:#0a7d3c}
  <div id="promoBanner"></div><div id="homeCards"></div>
  <div id="pinnedAnn"></div><button class="sec" id="giftTile" onclick="show('gifts')" style="width:100%;margin:2px 0 10px;border-color:rgba(233,180,76,.55)">🎁 Regala un abbonamento</button><div id="catTiles"></div><div class="row" id="sortRow" style="margin:2px 0 8px"><span class="mut" id="sortLbl">Ordina:</span><select id="catSort" onchange="renderGrid()" style="width:auto"><option value="rec">Consigliati</option><option value="priceAsc">Prezzo crescente</option><option value="priceDesc">Prezzo decrescente</option><option value="sales">Più venduti</option><option value="new">Novità</option></select><span class="mut" id="resCount"></span></div>
  <div class="grid" id="grid"><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div></div>
+<div id="homeReviews"></div>
  <div id="detail"></div>
 </section>
 <section id="profileView" class="hidden"><h2 class="sect" id="profileTitle">👤 Il mio profilo</h2><div id="profileBox"></div>
@@ -440,7 +454,7 @@ body.light .ptile .pts{color:#0a7d3c}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214do';sc.src='/static/shop.js?v=20261214do';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214dq';sc.src='/static/shop.js?v=20261214dq';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 <input type="file" id="proofFile" accept="image/*" style="display:none" onchange="if(this.files[0])uploadProof(this.files[0]); this.value='';">
 </body></html>

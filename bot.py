@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Polling bot for Rainbow Service Shop. Secrets only from env."""
-import html, os, sqlite3, threading, time
+import html, json, os, sqlite3, threading, time
 import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214do") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214dq") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -224,6 +224,18 @@ def segment_recipients(segment, strict=False):
             rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE (s.status='expired' OR s.expires_at<?) AND cu.telegram_id IS NOT NULL AND cu.telegram_id<>''", (now,)).fetchall()
         elif segment == "inactive":
             rows = c.execute("SELECT cu.telegram_id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' GROUP BY cu.id HAVING MAX(o.created_at)<?", (now - 30 * 86400,)).fetchall()
+        elif segment.startswith("tag:"):
+            _want = segment[4:].strip().lower()
+            rows_all = c.execute("SELECT telegram_id, tags FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'' AND blocked=0").fetchall()
+            keep = []
+            for r in rows_all:
+                try:
+                    _tags = json.loads(r["tags"] or "[]")
+                    if not isinstance(_tags, list): _tags = []
+                except Exception:
+                    _tags = [t.strip() for t in str(r["tags"] or "").split(",")]
+                if any(str(t).strip().lower() == _want for t in _tags): keep.append(r["telegram_id"])
+            c.close(); return keep
         elif segment in ("silver", "gold"):
             rows_all = c.execute("SELECT * FROM customers WHERE telegram_id IS NOT NULL AND blocked=0").fetchall()
             keep = []
