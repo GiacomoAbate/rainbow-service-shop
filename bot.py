@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214dm") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214dn") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -38,7 +38,9 @@ def api_call(method, payload):
                 time.sleep(min(int(_wait) + 1, 30)); continue
             return d
         except Exception:
-            if _att < 2:
+            # dn: niente retry rete sugli invii non idempotenti (sendMessage/
+            # sendPhoto): se la risposta si perde, il retry duplica.
+            if _att < 2 and method not in ("sendMessage", "sendPhoto", "sendDocument"):
                 time.sleep(0.4); continue
             return None
     return None
@@ -309,6 +311,12 @@ def _ocode(oid):
         return str(oid)
 
 def do_broadcast(chat_id, pending, mid=None, has_photo=False):
+    # dn: testo grezzo -> fmt_to_html una sola volta (come broadcast programmato).
+    try:
+        import app as _app_fmt
+        pending = dict(pending); pending["text"] = _app_fmt.fmt_to_html(pending.get("text", ""))
+    except Exception:
+        pending = dict(pending); pending["text"] = html.escape(pending.get("text", ""))
     targets = segment_recipients(pending.get("segment", "all"))
     ok = fail = 0
     _kb_bc = {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": SHOP_URL}}]]} if PUBLIC_URL else None
@@ -475,7 +483,7 @@ def welcome_caption(user):
         _st = settings()
         if _st.get("promo_enabled") == "1" and int(time.time()) <= int(_st.get("promo_until") or 0):
             _pct = int(_st.get("promo_pct") or 0)
-            maint += (f"\n\n🎄 <b>{_st.get('promo_name','Promo')} is on!</b>" + (f" <b>-{_pct}%</b> on streaming services (credits excluded)," if _pct else "") + " free bonus days on 3/6/12-month plans and free reseller credits. Open the shop!" if lang_of(user) == "en" else f"\n\n🎄 <b>{_st.get('promo_name','Promo')} attiva!</b>" + (f" <b>-{_pct}%</b> sui servizi streaming (crediti esclusi)," if _pct else "") + " giorni gratis sui piani 3/6/12 mesi e crediti reseller in omaggio. Apri il negozio!")
+            maint += (f"\n\n🎄 <b>{html.escape(_st.get('promo_name','Promo'))} is on!</b>" + (f" <b>-{_pct}%</b> on streaming services (credits excluded)," if _pct else "") + " free bonus days on 3/6/12-month plans and free reseller credits. Open the shop!" if lang_of(user) == "en" else f"\n\n🎄 <b>{html.escape(_st.get('promo_name','Promo'))} attiva!</b>" + (f" <b>-{_pct}%</b> sui servizi streaming (crediti esclusi)," if _pct else "") + " giorni gratis sui piani 3/6/12 mesi e crediti reseller in omaggio. Apri il negozio!")
     except Exception: pass
     try:
         _role = admin_role(user.get("id"))
@@ -697,7 +705,10 @@ def handle_callback(cq):
     mid = msg0.get("message_id")
     has_photo = bool(msg0.get("photo"))
     role = admin_role(user.get("id"))
-    api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
+    # dn: per i pulsanti ordine la risposta la danno i rami ord* (Telegram
+    # accetta una sola answerCallbackQuery: la seconda, con l'esito, si perdeva).
+    if not data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
+        api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
     if not chat: return
     threading.Thread(target=record_user, args=(user,), daemon=True).start()
     if data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
@@ -725,7 +736,7 @@ def handle_callback(cq):
                 _q = "❌ Annullare l'ordine #" + _ocode(_oid) + "? Se il cliente ha usato il saldo, gli verrà rimborsato."
             _kbq = {"inline_keyboard": [[{"text": "✅ Sì, continua", "callback_data": _act + "ok_" + _oid}, {"text": "⬅️ No, lascia così", "callback_data": "ordkeep_" + _oid}]]}
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
-            edit_msg(chat, mid, (msg0.get("text") or "") + "\n\n" + _q, _kbq, has_photo)
+            edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "") + "\n\n" + _q, _kbq, has_photo)
             return
         if _act == "ordkeep":
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Nessuna modifica"})
@@ -740,17 +751,17 @@ def handle_callback(cq):
                 _kb0 = {"inline_keyboard": [[{"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
             else:
                 _kb0 = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
-            edit_msg(chat, mid, (msg0.get("text") or "").split("\n\n🎉 Completare")[0].split("\n\n❌ Annullare")[0], _kb0, has_photo)
+            edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "").split("\n\n🎉 Completare")[0].split("\n\n❌ Annullare")[0], _kb0, has_photo)
             return
         _st = {"ordok": "Confermato", "orddoneok": "Completato", "ordcancok": "Annullato"}[_act]
         # Instant feedback: the message changes the moment the button is
         # tapped; the database work follows right behind it.
-        edit_msg(chat, mid, (msg0.get("text") or "") + "\n\n⏳ <b>Aggiorno l'ordine…</b>", None, has_photo)
+        edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "") + "\n\n⏳ <b>Aggiorno l'ordine…</b>", None, has_photo)
         try:
             import app as _app
             _app._db_retry(lambda: _app.apply_order_status(int(_oid), _st, "bot:" + str(user.get("id"))))
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": f"Ordine #{_ocode(_oid)} → {_st} ✅"})
-            _orig = (msg0.get("text") or "")
+            _orig = (msg0.get("text") or msg0.get("caption") or "")
             _kb2 = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
             _extra = ""
             if _st == "Confermato":
@@ -764,6 +775,9 @@ def handle_callback(cq):
         except Exception as e:
             _det = getattr(e, "detail", None) or str(e)
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⚠️ " + str(_det)[:180], "show_alert": True})
+            # dn: ripristina messaggio e pulsanti: mai un messaggio morto.
+            _kb_err = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
+            edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "") + "\n\n⚠️ <b>Non riuscito:</b> " + html.escape(str(_det)[:200]) + "\nRiprova con i pulsanti qui sotto.", _kb_err, has_photo)
         return
     if data == "orders":
         _en = lang_of(user) == "en"
@@ -804,13 +818,15 @@ def handle_callback(cq):
         edit_msg(chat, mid, "📣 <b>Nuovo broadcast</b>\n\nA chi vuoi inviarlo?", kb, has_photo)
     elif data.startswith("bcseg_") and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
         segment = data[6:]
-        PENDING_BROADCAST[chat] = {"step": "await_content", "segment": segment, "mid": mid, "photo": has_photo}
+        PENDING_BROADCAST[chat] = {"step": "await_content", "segment": segment, "mid": mid, "photo": has_photo, "at": int(time.time())}
         edit_msg(chat, mid, f"📣 Destinatari: <b>{len(segment_recipients(segment))}</b>\n\nInvia ora il messaggio: testo, oppure foto con didascalia.\n\nScrivi /annulla per annullare.", {"inline_keyboard": [[{"text": "❌ Annulla", "callback_data": "broadcast_cancel"}]]}, has_photo)
     elif data == "broadcast_confirm" and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
         pending = PENDING_BROADCAST.pop(chat, None)
         if pending and pending.get("step") == "await_confirm":
             edit_msg(chat, mid, "⏳ Invio in corso…", None, has_photo)
             do_broadcast(chat, pending, mid, has_photo)
+        else:
+            edit_msg(chat, mid, "⌛ <b>Broadcast scaduto</b>\n\nL'anteprima non è più valida (riavvio o troppo tempo): ricrea il broadcast da Impostazioni.", welcome_keyboard(role), has_photo)
     elif data in ("broadcast_sched_1h", "broadcast_sched_tom") and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
         pending = PENDING_BROADCAST.pop(chat, None)
         if pending and pending.get("step") == "await_confirm":
@@ -832,9 +848,9 @@ def handle_callback(cq):
     elif data == "broadcast_cancel" and (role == "owner" or "broadcast" in admin_perms(user.get("id"))):
         PENDING_BROADCAST.pop(chat, None)
         edit_msg(chat, mid, "❌ Broadcast annullato.", welcome_keyboard(role), has_photo)
-    elif data == "users" and role == "owner":
+    elif data == "users" and role == "owner" and (msg0.get("chat") or {}).get("type") == "private":
         edit_msg(chat, mid, users_text(), with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
-    elif data == "export" and role == "owner":
+    elif data == "export" and role == "owner" and (msg0.get("chat") or {}).get("type") == "private":
         edit_msg(chat, mid, "📋 <b>Esportazione in corso…</b>\n\nTi invio qui sotto i file con clienti e ordini.", with_back(settings_keyboard(role, admin_perms(user.get("id"))), "settings"), has_photo)
         export_csv(chat)
     elif data == "settings" and role in ("owner", "subadmin"):
@@ -885,7 +901,7 @@ def handle_callback(cq):
         edit_msg(chat, mid, referral_text(user), with_back({"inline_keyboard": _rows}, "account", lang_of(user)), has_photo)
     elif data == "annunci":
         try:
-            c = db(); _rows = c.execute("SELECT title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? ORDER BY pinned DESC, id DESC LIMIT 10", (int(time.time()),)).fetchall(); c.close()
+            c = db(); _rows = c.execute("SELECT title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? AND (COALESCE(ends_at,0)=0 OR ends_at>?) ORDER BY pinned DESC, id DESC LIMIT 10", (int(time.time()), int(time.time()))).fetchall(); c.close()
         except Exception:
             _rows = []
         _ena = lang_of(user) == "en"
@@ -958,14 +974,19 @@ def run_bot():
         except Exception as e:
             print("Menu button errore:", e)
     if PUBLIC_URL and PUBLIC_URL.startswith("https://"):
-        try:
-            _c = db(); _uids = [r[0] for r in _c.execute("SELECT telegram_id FROM bot_users LIMIT 500").fetchall()]; _c.close()
-            for _uid in _uids:
-                try: api_call("setChatMenuButton", {"chat_id": int(_uid), "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": SHOP_URL}}})
-                except Exception: pass
-            print("Menu button utenti aggiornati:", len(_uids))
-        except Exception as e:
-            print("Menu button utenti errore:", e)
+        # dn: aggiornamento menu per-utente in background: il polling non
+        # deve restare muto minuti dopo un riavvio.
+        def _menu_bg():
+            try:
+                _c = db(); _uids = [r[0] for r in _c.execute("SELECT telegram_id FROM bot_users ORDER BY last_seen DESC LIMIT 500").fetchall()]; _c.close()
+                for _uid in _uids:
+                    try: api_call("setChatMenuButton", {"chat_id": int(_uid), "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": SHOP_URL}}})
+                    except Exception: pass
+                    time.sleep(0.05)
+                print("Menu button utenti aggiornati:", len(_uids))
+            except Exception as e:
+                print("Menu button utenti errore:", e)
+        threading.Thread(target=_menu_bg, daemon=True).start()
     from concurrent.futures import ThreadPoolExecutor
     import threading as _th
     _pool = ThreadPoolExecutor(max_workers=8)
@@ -1022,8 +1043,12 @@ def run_bot():
                     surl = settings().get("support_url") or "https://t.me/embyrainbow_bot"
                     send(chat, "🆘 Per l'assistenza scrivici qui: " + surl)
                     return
+                if chat in PENDING_BROADCAST and int(time.time()) - int(PENDING_BROADCAST[chat].get("at") or 0) > 900 and PENDING_BROADCAST[chat].get("at"):
+                    PENDING_BROADCAST.pop(chat, None)
                 if chat in PENDING_BROADCAST and (admin_role(user.get("id")) == "owner" or "broadcast" in admin_perms(user.get("id"))):
-                    if text.startswith("/annulla"):
+                    if text.startswith("/") and not text.startswith("/annulla"):
+                        PENDING_BROADCAST.pop(chat, None)
+                    elif text.startswith("/annulla"):
                         PENDING_BROADCAST.pop(chat, None)
                         send(chat, "❌ Broadcast annullato.", welcome_keyboard("owner")); return
                     photo = (msg.get("photo") or [{}])[-1].get("file_id")
@@ -1031,7 +1056,7 @@ def run_bot():
                     if not content and not photo:
                         send(chat, "Invia un testo oppure una foto con didascalia, o /annulla."); return
                     prev = PENDING_BROADCAST[chat]
-                    PENDING_BROADCAST[chat] = {"step": "await_confirm", "text": html.escape(content), "photo": photo, "segment": prev.get("segment", "all")}
+                    PENDING_BROADCAST[chat] = {"step": "await_confirm", "text": content, "photo": photo, "segment": prev.get("segment", "all"), "at": int(time.time())}
                     kb = {"inline_keyboard": [[{"text": "✅ Invia ora", "callback_data": "broadcast_confirm"}, {"text": "❌ Annulla", "callback_data": "broadcast_cancel"}], [{"text": "🕐 Tra 1 ora", "callback_data": "broadcast_sched_1h"}, {"text": "🌅 Domani 10:00", "callback_data": "broadcast_sched_tom"}]]}
                     n = len(segment_recipients(prev.get("segment", "all")))
                     if photo:
@@ -1072,15 +1097,20 @@ def run_bot():
                             if _fp:
                                 import urllib.request as _ur
                                 with _ur.urlopen(f"https://api.telegram.org/file/bot{TOKEN}/{_fp}", timeout=20) as _r:
-                                    _raw = _r.read()
+                                    _raw = _r.read(3_100_000)
+                            if _raw and len(_raw) > 3_000_000:
+                                send(chat, ("⚠️ Photo too large: send a smaller one." if _en else "⚠️ Foto troppo grande: inviane una più piccola."))
+                                _c.close(); return
                             if _raw:
+                                _prev_proof = _c.execute("SELECT created_at FROM order_proofs WHERE order_id=?", (_o["id"],)).fetchone()
+                                _notify_owner = not _prev_proof or int(time.time()) - int(_prev_proof["created_at"] or 0) > 600
                                 _c.execute("INSERT INTO order_proofs(order_id,mime,data,created_at) VALUES(?,?,?,?) ON CONFLICT(order_id) DO UPDATE SET mime=excluded.mime, data=excluded.data, created_at=excluded.created_at", (_o["id"], "image/jpeg", _raw, int(time.time())))
                                 _c.execute("UPDATE orders SET status='Da verificare' WHERE id=? AND status='In attesa'", (_o["id"],))
                                 _c.commit()
                                 _orow = _c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
                                 _ochat = (_orow["chat_id"] or _orow["telegram_id"]) if _orow else None
                                 _amt = _c.execute("SELECT total_cents - COALESCE(balance_used_cents,0) due FROM orders WHERE id=?", (_o["id"],)).fetchone()
-                                if _ochat:
+                                if _ochat and _notify_owner:
                                     _kbp = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + str(_o["id"])}, {"text": "🎉 Completa", "callback_data": "orddone_" + str(_o["id"])}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + str(_o["id"])}]]}
                                     api_call("sendPhoto", {"chat_id": _ochat, "photo": _fid, "caption": f"📎 <b>Prova di pagamento</b> — ordine #{_ocode(_o['id'])} · da incassare {eur(_amt['due'] if _amt else 0)}", "parse_mode": "HTML", "reply_markup": _kbp})
                                 send(chat, ((f"✅ Updated payment proof for order #{_ocode(_o['id'])}. We will check it soon!" if _updated else f"✅ Payment proof received for order #{_ocode(_o['id'])}. We will check it soon!") if _en else (f"✅ Prova di pagamento aggiornata per l'ordine #{_ocode(_o['id'])}. La verifichiamo presto!" if _updated else f"✅ Prova di pagamento ricevuta per l'ordine #{_ocode(_o['id'])}. La verifichiamo presto!")))
