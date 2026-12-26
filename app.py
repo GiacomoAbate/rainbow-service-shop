@@ -3242,7 +3242,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ej", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ek", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -3297,7 +3297,7 @@ def _identity_bg(tg):
     try:
         _dl = _parse_deep_link((tg or {}).get("_start_param") or "")
         if _dl and _dl.get("channel"):
-            _record_provenance(tg.get("id"), _dl["channel"], _dl["kind"])
+            _record_provenance(tg.get("id"), _dl["channel"], _dl["kind"] + ((":" + str(_dl["product_id"])) if _dl.get("product_id") else ""))
     except Exception:
         pass
     try:
@@ -5838,7 +5838,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ej", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ek", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -5850,7 +5850,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ej"
+    out["version"] = "20261214ek"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -5988,7 +5988,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ej", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ek", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
@@ -6005,6 +6005,65 @@ def _dashboard_load_inner():
         "inactive": [dict(r) for r in inactive],
     }
     c.close(); return data
+
+@app.get("/api/admin/sources/users")
+def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    # ek: chi e arrivato da ogni link (nome, @username, ID, destinazione,
+    # quando, diventato cliente?). Solo proprietario: gli aiutanti vedono
+    # i conteggi in Dashboard, mai la lista delle persone.
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    ch = _clean_channel(channel) if channel and channel != "diretto" else ("diretto" if channel == "diretto" else "")
+    qq = str(q or "").strip().lower()[:60]
+    c = db()
+    try:
+        rows = c.execute(
+            "SELECT bu.telegram_id tid, bu.username uname, bu.first_name fname, "
+            "COALESCE(NULLIF(bu.source_channel,''),'diretto') ch, COALESCE(bu.source_target,'') target, "
+            "COALESCE(bu.source_at,0) source_at, COALESCE(bu.last_seen,0) last_seen, "
+            "(SELECT cu.name FROM customers cu WHERE cu.telegram_id=bu.telegram_id LIMIT 1) cname, "
+            "(SELECT COUNT(*) FROM customers cu JOIN orders o ON o.customer_id=cu.id WHERE cu.telegram_id=bu.telegram_id "
+            "AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') "
+            "AND COALESCE(o.payment_method,'')<>'prova') paid_orders "
+            "FROM bot_users bu ORDER BY COALESCE(NULLIF(bu.source_at,0), bu.last_seen, 0) DESC LIMIT 500").fetchall()
+        prod_names = {}
+        try:
+            for pr in c.execute("SELECT id, name FROM products").fetchall():
+                prod_names[int(pr["id"])] = pr["name"]
+        except Exception:
+            pass
+    finally:
+        c.close()
+    out = []
+    for r in rows:
+        if ch and r["ch"] != ch:
+            continue
+        name = (r["cname"] or r["fname"] or "").strip()
+        uname = (r["uname"] or "").strip()
+        if qq and qq not in (name + " " + uname + " " + str(r["tid"])).lower():
+            continue
+        target = str(r["target"] or "")
+        kind, _, pid = target.partition(":")
+        pname = prod_names.get(int(pid)) if pid.isdigit() else None
+        if kind == "trial":
+            label = "🎁 Prova gratuita" + ((" · " + pname) if pname else "")
+        elif kind == "product":
+            label = "🛍️ " + (pname or "Prodotto")
+        elif kind == "events":
+            label = "📅 Eventi"
+        elif kind == "referral":
+            label = "🎁 Referral"
+        elif r["ch"] == "diretto":
+            label = "🔗 Diretto (nessun link)"
+        else:
+            label = "🔗 Link"
+        out.append({"name": name, "username": uname, "telegram_id": str(r["tid"]),
+                    "channel": r["ch"], "target": label,
+                    "source_at": int(r["source_at"] or 0), "last_seen": int(r["last_seen"] or 0),
+                    "buyer": int(r["paid_orders"] or 0) > 0,
+                    "paid_orders": int(r["paid_orders"] or 0)})
+        if len(out) >= 200:
+            break
+    return {"users": out, "channel": ch, "q": qq}
 
 @app.get("/api/logs")
 def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
