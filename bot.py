@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214ei") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214ej") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -579,6 +579,34 @@ def send_welcome(chat_id, user, shop_url=None):
     else:
         send(chat_id, caption, kb)
 
+def send_dl(chat_id, user, dl):
+    """ej: messaggio dedicato link diretto. Prima send_welcome generico:
+    per chi aveva gia avviato il bot sembrava 'non fa altro' (foto uguale,
+    pulsante generico). Ora testo e pulsante dicono la destinazione."""
+    en = lang_of(user) == "en"
+    name = ""
+    if dl.get("product_id"):
+        try:
+            c = db(); r = c.execute("SELECT name FROM products WHERE id=?", (dl["product_id"],)).fetchone(); c.close()
+            name = (r["name"] if r else "") or ""
+        except Exception:
+            name = ""
+    if dl["kind"] == "trial":
+        txt = (f"🎁 <b>Free trial{(' · ' + html.escape(name)) if name else ''}</b>\nTap the button: the shop opens right on the product, then tap 🎁 Free trial." if en else f"🎁 <b>Prova gratuita{(' · ' + html.escape(name)) if name else ''}</b>\nTocca il pulsante: il negozio si apre già sul prodotto, poi tocca 🎁 Prova gratuita.")
+        btn = "🎁 Open the free trial" if en else "🎁 Apri la prova gratuita"
+    elif dl["kind"] == "events":
+        txt = "📅 <b>Events</b>\nTap the button to open the match calendar." if en else "📅 <b>Eventi</b>\nTocca il pulsante per aprire il calendario partite."
+        btn = "📅 Open Events" if en else "📅 Apri gli Eventi"
+    else:
+        txt = (f"🛍️ <b>{html.escape(name) if name else 'Product'}</b>\nTap the button: the shop opens right on this product." if en else f"🛍️ <b>{html.escape(name) if name else 'Prodotto'}</b>\nTocca il pulsante: il negozio si apre già su questo prodotto.")
+        btn = "🛍️ Open the product" if en else "🛍️ Apri il prodotto"
+    kb = None
+    if PUBLIC_URL:
+        url = PUBLIC_URL + "/?dl=" + dl["payload"] + ("&view=matches" if dl["kind"] == "events" else "&view=shop")
+        kb = {"inline_keyboard": [[{"text": btn, "web_app": {"url": url}}],
+                                  [{"text": "🛍️ Open the shop" if en else "🛍️ Apri il negozio", "web_app": {"url": SHOP_URL}}]]}
+    send(chat_id, txt, kb)
+
 def my_orders(telegram_id, lang="it"):
     try:
         c = db()
@@ -1053,12 +1081,12 @@ def run_bot():
                 text = (msg.get("text") or "").strip()
                 if not chat: return
                 if not flood_ok(user.get("id")): return
-                payload = text[7:].strip() if text.startswith("/start ") else ""
+                _sm = re.match(r"^/start(?:@\w+)?(?:\s+(\S+))?", text)
+                payload = (_sm.group(1) or "") if _sm else ""
                 threading.Thread(target=record_user, args=(user, payload), daemon=True).start()
                 _dl0 = _parse_dl(payload)
-                if _dl0 and PUBLIC_URL:
-                    _url = PUBLIC_URL + "/?dl=" + _dl0["payload"] + ("&view=matches" if _dl0["kind"] == "events" else "&view=shop")
-                    send_welcome(chat, user, _url)
+                if _dl0:
+                    send_dl(chat, user, _dl0)
                     return
                 if payload.startswith("prod_") and PUBLIC_URL:
                     _parts = payload[5:].strip().split("_")
