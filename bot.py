@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214ej") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214ek") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -130,7 +130,7 @@ def record_user(user, start_payload=""):
         if _src_ch:
             try:
                 c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=? WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
-                          (_src_ch, (_dl or {}).get("kind") or "referral", int(time.time()), tid))
+                          (_src_ch, (((_dl or {}).get("kind") or "referral") + ((":" + str(_dl["product_id"])) if (_dl or {}).get("product_id") else "")), int(time.time()), tid))
             except Exception:
                 pass
         if start_payload.startswith("ref_"):
