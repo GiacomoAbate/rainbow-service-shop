@@ -719,7 +719,7 @@ def init_db():
         if not c.execute("SELECT value FROM settings WHERE key='guide_v1'").fetchone():
             _guides = {
              "Emby": "1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza su TV, telefono o tablet.\n3) Accedi con le credenziali ricevute e scegli film o serie.\nProblemi? Scrivici in assistenza: ti aiutiamo noi.",
-             "JoyTV": "1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza su TV, telefono o tablet.\n3) Accedi con le credenziali ricevute e apri il canale della partita.\nProblemi? Scrivici in assistenza: ti aiutiamo noi.",
+             "JoyTV": "⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV.\n1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza sul tuo dispositivo.\n3) Accedi con le credenziali ricevute e apri il canale della partita.\nProblemi? Scrivici in assistenza: ti aiutiamo noi.",
              "NOWPTV": "1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza su TV, telefono o tablet.\n3) Accedi con le credenziali ricevute e apri il canale della partita.\nProblemi? Scrivici in assistenza: ti aiutiamo noi."}
             for _gn, _gt in _guides.items():
                 c.execute("UPDATE products SET guide_text=? WHERE name=? AND COALESCE(guide_text,'')=''", (_gt, _gn))
@@ -747,6 +747,29 @@ def init_db():
     _ocols3 = [r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
     if _ocols3 and "completed_at" not in _ocols3:
         _ddl_retry("ALTER TABLE orders ADD COLUMN completed_at INTEGER DEFAULT 0")
+    # em: regole servizi nei testi salvati (una volta, poi modificabili in Admin).
+    # Emby solo film/serie; JoyTV non su iOS ne Smart TV Samsung/LG.
+    try:
+        if not c.execute("SELECT value FROM settings WHERE key='em_texts_v1'").fetchone():
+            _em = [
+             ("UPDATE products SET description=description || ' ⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV.' WHERE name='JoyTV' AND description NOT LIKE '%iOS%'", ()),
+             ("UPDATE products SET description_en=description_en || ' ⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV.' WHERE name='JoyTV' AND COALESCE(description_en,'') NOT LIKE '%iOS%'", ()),
+             ("UPDATE products SET description=description || ' Solo film e serie TV: niente canali live, niente sport in diretta.' WHERE name='Emby' AND description NOT LIKE '%niente canali live%'", ()),
+             ("UPDATE products SET description_en=description_en || ' Movies and TV series only: no live channels, no live sport.' WHERE name='Emby' AND COALESCE(description_en,'') NOT LIKE '%no live channels%'", ()),
+             ("UPDATE products SET guide_text=? || guide_text WHERE name='JoyTV' AND COALESCE(guide_text,'')<>'' AND guide_text NOT LIKE '%iOS%'", ('⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV.\n',)),
+            ]
+            for _q, _a in _em:
+                try: c.execute(_q, _a)
+                except Exception: pass
+            for _k, _block in (
+             ("faq_text", "\n\n📺 Quale servizio fa per me?\nEmby è solo film e serie TV: niente canali live, niente sport in diretta. JoyTV e NOWPTV sono i canali live e lo sport. ⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV. Dubbi sul tuo dispositivo? Chiedici in assistenza prima di ordinare."),
+             ("faq_text_en", "\n\n📺 Which service is right for me?\nEmby is movies and TV series only: no live channels, no live sport. JoyTV and NOWPTV are the live channels and sport. ⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV. Not sure about your device? Ask us in support before ordering.")):
+                _r = c.execute("SELECT value FROM settings WHERE key=?", (_k,)).fetchone()
+                if _r and "JoyTV non funziona" not in (_r["value"] or "") and "JoyTV does not work" not in (_r["value"] or ""):
+                    c.execute("UPDATE settings SET value=? WHERE key=?", ((_r["value"] or "") + _block, _k))
+            c.execute("INSERT INTO settings(key,value) VALUES('em_texts_v1','1')")
+    except Exception:
+        pass
     if not c.execute("SELECT value FROM settings WHERE key='trial_v1'").fetchone():
         c.execute("UPDATE products SET trial_hours=24 WHERE name='Emby'")
         c.execute("UPDATE products SET trial_hours=1 WHERE name='JoyTV'")
@@ -774,10 +797,10 @@ def init_db():
                 "notify_expiry": "1",
                 "promo_enabled": "0", "promo_name": "🎄 Promo Natale", "promo_until": "1798325999", "promo_pct": "15",
                 "promo_d90": "15", "promo_d180": "30", "promo_d365": "60", "promo_cr_every": "30", "promo_cr_bonus": "5",
-                "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Scrivici in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming).\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%), Platinum da 500€ (15%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
+                "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Scrivici in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming).\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%), Platinum da 500€ (15%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n📺 Quale servizio fa per me?\nEmby è solo film e serie TV: niente canali live, niente sport in diretta. JoyTV e NOWPTV sono i canali live e lo sport. ⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV. Dubbi sul tuo dispositivo? Chiedici in assistenza prima di ordinare.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
                 "support_url": "https://t.me/RainbowServiceShopBot", "matches_auto_enabled": "1",
-                "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. Message us in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order (on streaming services).\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%), Platinum from €500 (15%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
+                "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. Message us in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order (on streaming services).\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%), Platinum from €500 (15%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n📺 Which service is right for me?\nEmby is movies and TV series only: no live channels, no live sport. JoyTV and NOWPTV are the live channels and sport. ⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV. Not sure about your device? Ask us in support before ordering.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
                 "payment_text_en": "Payment methods:\n• PayPal: via donation link (ask in support)\n• Bank transfer: ask for the IBAN in support\n• Amazon gift card: send the redemption code or link in support\n• Crypto: we accept almost all major coins (BTC, ETH, USDT, LTC...): support will give you the right address for coin and network\n\nAfter paying, message support with your proof of payment: we activate your service right away. Your shop balance grows with bonuses and referrals and can be used to pay for orders, even partially.",
                 "support_text_en": "Message us here on Telegram: we reply as soon as possible.",
                 "payment_text": "Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte."}
@@ -900,16 +923,16 @@ def init_db():
                 {"label": "6 mesi", "days": 180, "price_cents": 4000},
                 {"label": "12 mesi", "days": 365, "price_cents": 7000},
             ], "joytv-stream.jpg",
-             "Accesso al servizio JoyTV per la durata del piano scelto. Canali live e sport in alta qualità, 2 dispositivi in contemporanea. Dopo l'ordine ti diamo le credenziali in assistenza e ti aiutiamo con la configurazione.",
-             "Access to JoyTV for the duration of your chosen plan. Live channels and sports in high quality, 2 devices at a time. After your order we send your credentials in support and help you set everything up."),
+             "Accesso al servizio JoyTV per la durata del piano scelto. Canali live e sport in alta qualità, 2 dispositivi in contemporanea. ⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV. Dopo l'ordine ti diamo le credenziali in assistenza e ti aiutiamo con la configurazione.",
+             "Access to JoyTV for the duration of your chosen plan. Live channels and sports in high quality, 2 devices at a time. ⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV. After your order we send your credentials in support and help you set everything up."),
             ("Emby", "🍿 Cinema & Serie", [
                 {"label": "1 mese", "days": 30, "price_cents": 500},
                 {"label": "3 mesi", "days": 90, "price_cents": 1400},
                 {"label": "6 mesi", "days": 180, "price_cents": 2700},
                 {"label": "12 mesi", "days": 365, "price_cents": 5000},
             ], "emby-stream.jpg",
-             "Accesso al servizio Emby per la durata del piano scelto. Film e serie TV in alta qualità, 2 dispositivi in contemporanea. Dopo l'ordine ti diamo le credenziali in assistenza e ti aiutiamo con la configurazione.",
-             "Access to Emby for the duration of your chosen plan. Movies and TV series in high quality, 2 devices at a time. After your order we send your credentials in support and help you set everything up."),
+             "Accesso al servizio Emby per la durata del piano scelto. Solo film e serie TV in alta qualità (niente canali live, niente sport in diretta), 2 dispositivi in contemporanea. Dopo l'ordine ti diamo le credenziali in assistenza e ti aiutiamo con la configurazione.",
+             "Access to Emby for the duration of your chosen plan. Movies and TV series only in high quality (no live channels, no live sport), 2 devices at a time. After your order we send your credentials in support and help you set everything up."),
         ]
         for _nm, _cat, _plans, _img, _desc, _descen in _prodotti_veri:
             _ex = c.execute("SELECT id FROM products WHERE name=?", (_nm,)).fetchone()
@@ -2615,6 +2638,53 @@ class SettingsIn(BaseModel):
 # ---------- Routes ----------
 _health_cache = [0.0, True]
 _health_fails = [0]
+
+# em: file .ics nativo per il calendario del telefono / altre app (Outlook ecc.).
+# Nessun dato salvato: l'evento arriva dai parametri, con limiti stretti.
+def _ics_escape(v):
+    return (str(v or "").replace("\\", "\\\\").replace(";", "\\;")
+            .replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n"))
+
+def _ics_fold(line):
+    out, cur = [], ""
+    for ch in line:
+        if len((cur + ch).encode("utf-8")) > 73:
+            out.append(cur); cur = " " + ch
+        else:
+            cur += ch
+    out.append(cur)
+    return "\r\n".join(out)
+
+@app.get("/api/event.ics")
+def event_ics(ts: int = 0, teams: str = "", comp: str = "", lang: str = "it"):
+    from fastapi.responses import Response as _Resp
+    import datetime as _dt
+    now = int(time.time())
+    teams = " ".join(str(teams or "").split())[:120]
+    comp = " ".join(str(comp or "").split())[:120]
+    if not teams or ts < now - 86400 or ts > now + 366 * 86400:
+        raise HTTPException(400, "Evento non valido")
+    en = str(lang or "").lower().startswith("en")
+    fmt = lambda t: _dt.datetime.fromtimestamp(t, _dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    uid = hashlib.sha256(f"{ts}|{teams}".encode("utf-8")).hexdigest()[:24]
+    desc = (comp + "\n" if comp else "") + ("Rainbow Service Shop events: " if en else "Eventi Rainbow Service Shop: ") + "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario"
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Rainbow Service Shop//Eventi//IT",
+             "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",
+             f"UID:{uid}@rainbow-service-shop", f"DTSTAMP:{fmt(now)}",
+             f"DTSTART:{fmt(ts)}", f"DTEND:{fmt(ts + 2 * 3600)}",
+             "SUMMARY:" + _ics_escape("⚽ " + teams),
+             "DESCRIPTION:" + _ics_escape(desc),
+             "URL:https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario",
+             "BEGIN:VALARM", "TRIGGER:-PT15M", "ACTION:DISPLAY",
+             "DESCRIPTION:" + _ics_escape("⚽ " + teams), "END:VALARM",
+             "END:VEVENT", "END:VCALENDAR"]
+    body = "\r\n".join(_ics_fold(x) for x in lines) + "\r\n"
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", teams).strip("-").lower()[:48] or "partita"
+    return _Resp(content=body.encode("utf-8"),
+                 media_type="text/calendar; charset=utf-8",
+                 headers={"Content-Disposition": f'inline; filename="{slug}.ics"',
+                          "Cache-Control": "public, max-age=3600"})
+
 @app.get("/api/ping")
 def ping():
     # Solo processo sveglio, niente database: i keep-alive lo usano per
@@ -3262,7 +3332,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214el", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214em", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5858,7 +5928,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214el", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214em", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -5870,7 +5940,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214el"
+    out["version"] = "20261214em"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -6008,7 +6078,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214el", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214em", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
