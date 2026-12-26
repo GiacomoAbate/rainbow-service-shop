@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214eg"><link rel="preload" as="image" href="/welcome.jpg?v=20261213e" fetchpriority="high">
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214eh">
 <title>Rainbow Service Shop</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
@@ -16,7 +16,7 @@ header{background:rgba(10,10,14,.92);backdrop-filter:blur(10px);padding:14px 16p
 .hrow input{margin:0;flex:1}
 h1{font-size:19px;margin:0}h2{font-size:16px;margin:18px 0 8px;display:flex;align-items:center;gap:6px}.mut{color:var(--mut);font-size:14px}
 main{padding:12px 14px 150px;max-width:760px;margin:auto}
-.banner{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:16px;display:block;margin:4px 0 12px;border:1px solid var(--line);background:#14141c}
+.banner{width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;border-radius:16px;display:block;margin:4px 0 12px;border:1px solid var(--line);background:#14141c}
 input,select,textarea{width:100%;padding:11px;border:1px solid var(--line);border-radius:12px;margin:4px 0 8px;background:var(--card2);color:var(--txt);font-size:16px}
 input::placeholder,textarea::placeholder{color:#6d6d82}
 button{background:linear-gradient(135deg,#f0c35c,#d99a2b);color:#171205;border:0;border-radius:12px;padding:12px 14px;font-weight:700;cursor:pointer;font-size:14px}button:active{transform:scale(.98)}
@@ -213,7 +213,7 @@ main,header>*{max-width:760px;margin-left:auto;margin-right:auto}
 input,select,textarea{font-size:16px}
 .card{overflow-wrap:anywhere}
 code{word-break:break-all}
-img{max-width:100%}
+img{max-width:100%;height:auto}
 #msg{position:fixed;left:12px;right:12px;bottom:calc(146px + env(safe-area-inset-bottom));z-index:95;pointer-events:none}
 #msg .toast{box-shadow:0 14px 40px rgba(0,0,0,.65);text-align:center;font-size:17px;font-weight:700;padding:16px 14px;border-radius:16px;border:2px solid var(--gold);background:var(--card2)}
 #msg .toast-ok{border-color:#3ecf7a;background:#12301d;color:#d8ffe6}
@@ -420,7 +420,7 @@ body.light .ptile .pts{color:#0a7d3c}
 <div id="msg"></div>
 <section id="catalogView">
  <div id="maintBanner" class="toast hidden"></div>
- <img class="banner" src="/welcome.jpg?v=20261213e" width="800" height="450" alt="Rainbow Service" fetchpriority="high">
+ <img class="banner" src="/welcome.jpg?v=20261213e" width="800" height="450" alt="Rainbow Service" decoding="async" fetchpriority="low">
  <div id="promoBanner"></div><div id="homeCards"></div>
  <div id="pinnedAnn"></div><button class="sec" id="giftTile" onclick="show('gifts')" style="width:100%;margin:2px 0 10px;border-color:rgba(233,180,76,.55)">🎁 Regala un abbonamento</button><div id="catTiles"></div><div class="row" id="sortRow" style="margin:2px 0 8px"><span class="mut" id="sortLbl">Ordina:</span><select id="catSort" onchange="renderGrid()" style="width:auto"><option value="rec">Consigliati</option><option value="priceAsc">Prezzo crescente</option><option value="priceDesc">Prezzo decrescente</option><option value="sales">Più venduti</option><option value="new">Novità</option></select><span class="mut" id="resCount"></span></div>
  <div class="grid" id="grid"><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div></div>
@@ -487,7 +487,7 @@ body.light .ptile .pts{color:#0a7d3c}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214eg';sc.src='/static/shop.js?v=20261214eg';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214eh';sc.src='/static/shop.js?v=20261214eh';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 <input type="file" id="proofFile" accept="image/*" style="display:none" onchange="if(this.files[0])uploadProof(this.files[0]); this.value='';">
 </body></html>
