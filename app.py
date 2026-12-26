@@ -348,6 +348,8 @@ async def _guarded(request, call_next, ip):
         return _JR({"detail": "Troppi tentativi coupon: riprova tra poco"}, status_code=429)
     if path.endswith("/proof") and request.method == "POST" and not _rate_ok(f"proof:{ip}", 10):
         return _JR({"detail": "Troppi invii di prove: riprova tra poco"}, status_code=429)
+    if path == "/api/search-miss" and request.method == "POST" and not _rate_ok(f"searchmiss:{ip}", 30):
+        return _JR({"detail": "Troppe richieste: riprova tra poco"}, status_code=429)
     if path.endswith("/view") and request.method == "POST" and not _rate_ok(f"view:{ip}", 240):
         return _JR({"detail": "Troppe richieste: riprova tra poco"}, status_code=429)
     resp = await call_next(request)
@@ -1382,17 +1384,35 @@ def _eff_price(prod, cents, st=None, now=None):
     """Migliore tra promo globale e offerta a tempo, mai sommati.
     Poi sul totale vale best-single VIP/coupon (crediti esclusi)."""
     return min(promo_price(st or {}, cents), _offer_price(prod, cents, now))
-def _record_provenance(tg_id, channel, target=""):
-    """First-touch: la prima sorgente vince, mai sovrascritta."""
+def _source_tables(c):
+    c.execute("CREATE TABLE IF NOT EXISTS source_touches(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, channel TEXT NOT NULL, target TEXT DEFAULT '', at INTEGER NOT NULL DEFAULT 0, via TEXT DEFAULT '')")
+    c.execute("CREATE INDEX IF NOT EXISTS ix_source_touches_user ON source_touches(telegram_id, at DESC)")
+    for _col, _typ in (("last_source_channel", "TEXT DEFAULT ''"), ("last_source_target", "TEXT DEFAULT ''"), ("last_source_at", "INTEGER DEFAULT 0")):
+        try: c.execute(f"ALTER TABLE bot_users ADD COLUMN {_col} {_typ}")
+        except Exception: pass
+
+def _record_provenance(tg_id, channel, target="", via="miniapp"):
+    """Attribuzione principale first-touch (mai sovrascritta) + last-touch
+    e storico arrivi: ogni link successivo resta visibile in Dashboard."""
     ch = _clean_channel(channel)
     if not tg_id or not ch: return
+    tgt = str(target or "")[:40]; now = int(time.time())
     def _w():
         c = db()
         try:
+            _source_tables(c)
             c.execute("INSERT INTO bot_users(telegram_id,last_seen) VALUES(?,?) ON CONFLICT(telegram_id) DO NOTHING",
-                      (str(tg_id), int(time.time())))
+                      (str(tg_id), now))
             c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=? WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
-                      (ch, str(target or "")[:40], int(time.time()), str(tg_id)))
+                      (ch, tgt, now, str(tg_id)))
+            c.execute("UPDATE bot_users SET last_source_channel=?,last_source_target=?,last_source_at=? WHERE telegram_id=?",
+                      (ch, tgt, now, str(tg_id)))
+            # Stesso clic bot->mini app entro 2 minuti = un solo arrivo.
+            _dup = c.execute("SELECT id FROM source_touches WHERE telegram_id=? AND channel=? AND target=? AND at>? LIMIT 1",
+                             (str(tg_id), ch, tgt, now - 120)).fetchone()
+            if not _dup:
+                c.execute("INSERT INTO source_touches(telegram_id,channel,target,at,via) VALUES(?,?,?,?,?)",
+                          (str(tg_id), ch, tgt, now, str(via or "")[:20]))
             c.commit()
         finally:
             c.close()
@@ -3242,7 +3262,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ek", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214el", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -3283,7 +3303,7 @@ def _has_owner():
 
 _me_cache = {}
 def _me_core(admin, tg):
-    _mk = (str(tg.get("id")) if tg else "", admin["id"] if admin else 0)
+    _mk = (str(tg.get("id")) if tg else "", admin["id"] if admin else 0, str((tg or {}).get("_start_param") or ""))  # el: ogni link registra last-touch/storico, anche entro 10s
     _hit = _me_cache.get(_mk)
     if _hit and time.time() - _hit[0] < 10:
         return _hit[1]
@@ -5838,7 +5858,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ek", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214el", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -5850,7 +5870,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ek"
+    out["version"] = "20261214el"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -5988,7 +6008,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ek", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214el", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
@@ -6016,10 +6036,12 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
     qq = str(q or "").strip().lower()[:60]
     c = db()
     try:
+        _source_tables(c); c.commit()
         rows = c.execute(
             "SELECT bu.telegram_id tid, bu.username uname, bu.first_name fname, "
             "COALESCE(NULLIF(bu.source_channel,''),'diretto') ch, COALESCE(bu.source_target,'') target, "
             "COALESCE(bu.source_at,0) source_at, COALESCE(bu.last_seen,0) last_seen, "
+            "COALESCE(bu.last_source_channel,'') last_ch, COALESCE(bu.last_source_target,'') last_target, COALESCE(bu.last_source_at,0) last_at, "
             "(SELECT cu.name FROM customers cu WHERE cu.telegram_id=bu.telegram_id LIMIT 1) cname, "
             "(SELECT COUNT(*) FROM customers cu JOIN orders o ON o.customer_id=cu.id WHERE cu.telegram_id=bu.telegram_id "
             "AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') "
@@ -6031,6 +6053,12 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
                 prod_names[int(pr["id"])] = pr["name"]
         except Exception:
             pass
+        touches = {}
+        try:
+            for tr in c.execute("SELECT telegram_id,channel,target,at,via FROM source_touches ORDER BY at DESC LIMIT 1000").fetchall():
+                touches.setdefault(str(tr["telegram_id"]), []).append(dict(tr))
+        except Exception:
+            touches = {}
     finally:
         c.close()
     out = []
@@ -6041,29 +6069,126 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
         uname = (r["uname"] or "").strip()
         if qq and qq not in (name + " " + uname + " " + str(r["tid"])).lower():
             continue
-        target = str(r["target"] or "")
-        kind, _, pid = target.partition(":")
-        pname = prod_names.get(int(pid)) if pid.isdigit() else None
-        if kind == "trial":
-            label = "🎁 Prova gratuita" + ((" · " + pname) if pname else "")
-        elif kind == "product":
-            label = "🛍️ " + (pname or "Prodotto")
-        elif kind == "events":
-            label = "📅 Eventi"
-        elif kind == "referral":
-            label = "🎁 Referral"
-        elif r["ch"] == "diretto":
-            label = "🔗 Diretto (nessun link)"
-        else:
-            label = "🔗 Link"
+        def _tlabel(target, channel):
+            kind, _, pid = str(target or "").partition(":")
+            pname = prod_names.get(int(pid)) if pid.isdigit() else None
+            if kind == "trial": return "🎁 Prova gratuita" + ((" · " + pname) if pname else "")
+            if kind == "product": return "🛍️ " + (pname or "Prodotto")
+            if kind == "events": return "📅 Eventi"
+            if kind == "referral": return "🎁 Referral"
+            if channel == "diretto": return "🔗 Diretto (nessun link)"
+            return "🔗 Link"
+        label = _tlabel(r["target"], r["ch"])
+        _hist = [{"channel": h["channel"], "target": _tlabel(h["target"], h["channel"]),
+                  "at": int(h["at"] or 0), "via": h["via"] or ""} for h in touches.get(str(r["tid"]), [])[:20]]
         out.append({"name": name, "username": uname, "telegram_id": str(r["tid"]),
                     "channel": r["ch"], "target": label,
                     "source_at": int(r["source_at"] or 0), "last_seen": int(r["last_seen"] or 0),
+                    "last_channel": r["last_ch"] or "", "last_target": _tlabel(r["last_target"], r["last_ch"]) if r["last_ch"] else "",
+                    "last_at": int(r["last_at"] or 0), "touches": _hist,
                     "buyer": int(r["paid_orders"] or 0) > 0,
                     "paid_orders": int(r["paid_orders"] or 0)})
         if len(out) >= 200:
             break
     return {"users": out, "channel": ch, "q": qq}
+
+
+
+class SourceResetIn(BaseModel):
+    telegram_id: str = ""
+    mine: bool = False
+
+@app.post("/api/admin/sources/reset")
+def admin_sources_reset(body: SourceResetIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    # el: azzera provenienza (propria o di un utente) per ritestare i link.
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    tid = str(body.telegram_id or "").strip()
+    c = db()
+    try:
+        _source_tables(c)
+        if body.mine or not tid:
+            own = c.execute("SELECT telegram_id FROM admins WHERE id=?", (admin["id"],)).fetchone()
+            tid = str((own["telegram_id"] if own else "") or "")
+            if not tid:
+                raise HTTPException(400, "Il tuo account non ha un ID Telegram collegato")
+        if not tid.isdigit():
+            raise HTTPException(400, "ID Telegram non valido")
+        c.execute("UPDATE bot_users SET source_channel='',source_target='',source_at=0,last_source_channel='',last_source_target='',last_source_at=0 WHERE telegram_id=?", (tid,))
+        c.execute("DELETE FROM source_touches WHERE telegram_id=?", (tid,))
+        c.commit()
+    finally:
+        c.close()
+    try: _cache_bust("dashboard")
+    except Exception: pass
+    return {"ok": True, "telegram_id": tid}
+
+# el: ricerche senza risultato (domanda nascosta). Solo aggregato anonimo:
+# nessuna identita, nessun ID Telegram/IP salvato; proprietario soltanto in lettura.
+class SearchMissIn(BaseModel):
+    q: str = ""
+    kind: str = "product"
+    lang: str = "it"
+
+def _search_miss_table(c):
+    c.execute("CREATE TABLE IF NOT EXISTS search_misses(kind TEXT NOT NULL, query_norm TEXT NOT NULL, query TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'it', n INTEGER NOT NULL DEFAULT 0, first_at INTEGER NOT NULL DEFAULT 0, last_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kind, query_norm, lang))")
+
+def _search_norm(q):
+    import unicodedata as _ud
+    s = _ud.normalize("NFKD", str(q or "").strip().lower())
+    s = "".join(ch for ch in s if not _ud.combining(ch))
+    return re.sub(r"\s+", " ", s).strip()[:80]
+
+@app.post("/api/search-miss")
+def search_miss(body: SearchMissIn, x_telegram_init_data: Optional[str] = Header(None)):
+    q = re.sub(r"\s+", " ", str(body.q or "").strip())[:80]
+    kind = body.kind if body.kind in ("product", "event") else "product"
+    lang = "en" if str(body.lang or "").lower().startswith("en") else "it"
+    norm = _search_norm(q)
+    # Privacy/abuso: niente contatti, link o numeri lunghi nelle ricerche salvate.
+    if len(norm) < 2 or "@" in q or "http" in norm or len(re.sub(r"\D", "", q)) >= 7:
+        return {"ok": True, "skipped": True}
+    try:
+        tg = validate_init_data(x_telegram_init_data or "")
+        if tg and tg.get("id"):
+            c0 = db(); own = c0.execute("SELECT telegram_id FROM admins WHERE role='owner' AND active=1").fetchone(); c0.close()
+            if own and str(own["telegram_id"] or "") == str(tg["id"]):
+                return {"ok": True, "skipped": "owner"}
+    except Exception:
+        pass
+    now = int(time.time()); c = db()
+    try:
+        _search_miss_table(c)
+        c.execute("INSERT INTO search_misses(kind,query_norm,query,lang,n,first_at,last_at) VALUES(?,?,?,?,1,?,?) "
+                  "ON CONFLICT(kind,query_norm,lang) DO UPDATE SET n=n+1,last_at=excluded.last_at,query=excluded.query",
+                  (kind, norm, q, lang, now, now))
+        # Tetto righe: la tabella resta piccola anche sotto spam.
+        c.execute("DELETE FROM search_misses WHERE rowid IN (SELECT rowid FROM search_misses ORDER BY n ASC,last_at ASC LIMIT MAX(0,(SELECT COUNT(*) FROM search_misses)-500))")
+        c.commit()
+    finally:
+        c.close()
+    return {"ok": True}
+
+@app.get("/api/admin/search-misses")
+def admin_search_misses(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db()
+    try:
+        _search_miss_table(c)
+        rows = c.execute("SELECT kind,query,lang,n,first_at,last_at FROM search_misses ORDER BY n DESC,last_at DESC LIMIT 50").fetchall()
+        total = c.execute("SELECT COALESCE(SUM(n),0) s FROM search_misses").fetchone()["s"]
+    finally:
+        c.close()
+    return {"items": [dict(r) for r in rows], "total": int(total or 0)}
+
+@app.delete("/api/admin/search-misses")
+def admin_search_misses_clear(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db()
+    try:
+        _search_miss_table(c); c.execute("DELETE FROM search_misses"); c.commit()
+    finally:
+        c.close()
+    return {"ok": True}
 
 @app.get("/api/logs")
 def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):

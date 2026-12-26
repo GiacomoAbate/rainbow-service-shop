@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214ek") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214el") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -129,8 +129,21 @@ def record_user(user, start_payload=""):
         _src_ch = (_dl or {}).get("channel") or ("referral" if start_payload.startswith("ref_") else "")
         if _src_ch:
             try:
+                _tgt = (((_dl or {}).get("kind") or "referral") + (((":" + str(_dl["product_id"])) if (_dl or {}).get("product_id") else "")))
+                _now_s = int(time.time())
+                c.execute("CREATE TABLE IF NOT EXISTS source_touches(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, channel TEXT NOT NULL, target TEXT DEFAULT '', at INTEGER NOT NULL DEFAULT 0, via TEXT DEFAULT '')")
+                for _col, _typ in (("last_source_channel", "TEXT DEFAULT ''"), ("last_source_target", "TEXT DEFAULT ''"), ("last_source_at", "INTEGER DEFAULT 0")):
+                    try: c.execute(f"ALTER TABLE bot_users ADD COLUMN {_col} {_typ}")
+                    except Exception: pass
                 c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=? WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
-                          (_src_ch, (((_dl or {}).get("kind") or "referral") + ((":" + str(_dl["product_id"])) if (_dl or {}).get("product_id") else "")), int(time.time()), tid))
+                          (_src_ch, _tgt, _now_s, tid))
+                c.execute("UPDATE bot_users SET last_source_channel=?,last_source_target=?,last_source_at=? WHERE telegram_id=?",
+                          (_src_ch, _tgt, _now_s, tid))
+                _dup = c.execute("SELECT id FROM source_touches WHERE telegram_id=? AND channel=? AND target=? AND at>? LIMIT 1",
+                                 (tid, _src_ch, _tgt, _now_s - 120)).fetchone()
+                if not _dup:
+                    c.execute("INSERT INTO source_touches(telegram_id,channel,target,at,via) VALUES(?,?,?,?,?)",
+                              (tid, _src_ch, _tgt, _now_s, "bot"))
             except Exception:
                 pass
         if start_payload.startswith("ref_"):
