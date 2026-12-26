@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Polling bot for Rainbow Service Shop. Secrets only from env."""
-import html, json, os, sqlite3, threading, time
+import html, json, os, re, sqlite3, threading, time
 import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214eh") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214ei") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -59,6 +59,27 @@ PENDING_SUPPORT = {}
 _rec_tables_ready = {"v": False}
 _rec_seen = {}
 
+
+_DL_RE = re.compile(r"^dl_([pte])(?:_(\d{1,9}))?(?:_(\d{1,3}))?(?:_c-([a-z0-9][a-z0-9-]{0,23}))?$")
+def _parse_dl(payload):
+    """Link diretto ei: dl_p_<id>[_<plan>][_c-<canale>], dl_t_<id> prova,
+    dl_e eventi. Ricostruisce il payload canonico (niente input sporco)."""
+    try:
+        m = _DL_RE.match(str(payload or "").strip()[:64])
+        if not m: return None
+        kind = {"p": "product", "t": "trial", "e": "events"}[m.group(1)]
+        pid = int(m.group(2)) if m.group(2) else 0
+        plan = int(m.group(3)) if m.group(3) else -1
+        if kind in ("product", "trial") and pid <= 0: return None
+        ch = re.sub(r"[^a-z0-9-]", "", (m.group(4) or "").lower())[:24].strip("-")
+        canon = "dl_" + m.group(1)
+        if kind != "events": canon += "_" + str(pid)
+        if kind == "product" and plan >= 0: canon += "_" + str(plan)
+        if ch: canon += "_c-" + ch
+        return {"kind": kind, "product_id": pid, "plan": plan, "channel": ch, "payload": canon}
+    except Exception:
+        return None
+
 def record_user(user, start_payload=""):
     # Throttle: the same user tapping around does not need a database write
     # on every tap; identity changes are still recorded (checked when the
@@ -74,6 +95,9 @@ def record_user(user, start_payload=""):
         if not _rec_tables_ready["v"]:
             c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
             c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
+            for _sc, _st2 in (("source_channel", "TEXT DEFAULT ''"), ("source_target", "TEXT DEFAULT ''"), ("source_at", "INTEGER DEFAULT 0")):
+                try: c.execute(f"ALTER TABLE bot_users ADD COLUMN {_sc} {_st2}")
+                except Exception: pass
             _rec_tables_ready["v"] = True
         tid = str(user.get("id"))
         existing = c.execute("SELECT referral_code, username, first_name FROM bot_users WHERE telegram_id=?", (tid,)).fetchone()
@@ -101,6 +125,14 @@ def record_user(user, start_payload=""):
                 c.execute("UPDATE customers SET telegram_id=?, name=? WHERE (telegram_id IS NULL OR telegram_id='') AND lower(name)=lower(?)", (tid, _full2 or ("@" + user.get("username")), "@" + user.get("username")))
         except Exception:
             pass
+        _dl = _parse_dl(start_payload)
+        _src_ch = (_dl or {}).get("channel") or ("referral" if start_payload.startswith("ref_") else "")
+        if _src_ch:
+            try:
+                c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=? WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
+                          (_src_ch, (_dl or {}).get("kind") or "referral", int(time.time()), tid))
+            except Exception:
+                pass
         if start_payload.startswith("ref_"):
             ref_code = start_payload[4:]
             referrer = c.execute("SELECT telegram_id FROM bot_users WHERE referral_code=?", (ref_code,)).fetchone()
@@ -1023,6 +1055,11 @@ def run_bot():
                 if not flood_ok(user.get("id")): return
                 payload = text[7:].strip() if text.startswith("/start ") else ""
                 threading.Thread(target=record_user, args=(user, payload), daemon=True).start()
+                _dl0 = _parse_dl(payload)
+                if _dl0 and PUBLIC_URL:
+                    _url = PUBLIC_URL + "/?dl=" + _dl0["payload"] + ("&view=matches" if _dl0["kind"] == "events" else "&view=shop")
+                    send_welcome(chat, user, _url)
+                    return
                 if payload.startswith("prod_") and PUBLIC_URL:
                     _parts = payload[5:].strip().split("_")
                     if _parts and _parts[0].isdigit():
