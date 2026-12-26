@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website">
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214eg"><link rel="preload" as="image" href="/welcome.jpg?v=20261213e" fetchpriority="high">
 <title>Rainbow Service Shop</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:#0a0a0e;--card:#14141c;--card2:#1b1b26;--txt:#f5f5f8;--mut:#9b9bb0;--gold:#e9b44c;--line:#262635;--acc:#e9b44c;--border:#262635;--text:#f5f5f8;--muted:#9b9bb0}
+:root{--bg:#0a0a0e;--card:#14141c;--card2:#1b1b26;--txt:#f5f5f8;--mut:#b0b0c2;--gold:#e9b44c;--line:#262635;--acc:#e9b44c;--border:#262635;--text:#f5f5f8;--muted:#b0b0c2}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt)}
 header{background:rgba(10,10,14,.92);backdrop-filter:blur(10px);padding:14px 16px 10px;position:sticky;top:0;z-index:5;border-bottom:1px solid var(--line);max-width:760px;margin-left:auto;margin-right:auto}
 .greet{display:flex;align-items:center;gap:12px}
@@ -14,7 +14,7 @@ header{background:rgba(10,10,14,.92);backdrop-filter:blur(10px);padding:14px 16p
 .pill{margin-left:auto;display:flex;align-items:center;gap:7px;border:1px solid rgba(233,180,76,.55);background:rgba(233,180,76,.08);color:var(--gold);border-radius:99px;padding:9px 15px;font-weight:700;font-size:16px;cursor:pointer;flex:none}
 .hrow{display:flex;gap:8px;align-items:center;margin-top:12px}
 .hrow input{margin:0;flex:1}
-h1{font-size:19px;margin:0}h2{font-size:16px;margin:18px 0 8px;display:flex;align-items:center;gap:6px}.mut{color:var(--mut);font-size:13px}
+h1{font-size:19px;margin:0}h2{font-size:16px;margin:18px 0 8px;display:flex;align-items:center;gap:6px}.mut{color:var(--mut);font-size:14px}
 main{padding:12px 14px 150px;max-width:760px;margin:auto}
 .banner{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:16px;display:block;margin:4px 0 12px;border:1px solid var(--line);background:#14141c}
 input,select,textarea{width:100%;padding:11px;border:1px solid var(--line);border-radius:12px;margin:4px 0 8px;background:var(--card2);color:var(--txt);font-size:16px}
@@ -25,7 +25,7 @@ button.sec{background:var(--card2);color:var(--txt);border:1px solid var(--line)
 .card{background:linear-gradient(160deg,#17171f,#121218);border:1px solid var(--line);border-radius:16px;padding:12px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .card img{width:100%;height:115px;object-fit:cover;border-radius:12px;background:var(--card2)}
 .price{font-weight:800;color:var(--gold);font-size:16px}.old{text-decoration:line-through;color:var(--mut);font-weight:400;font-size:13px}
-.chips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 14px}.chip{background:var(--card2);border:1px solid var(--line);border-radius:99px;padding:8px 13px;font-size:13px;cursor:pointer;min-height:36px;display:inline-flex;align-items:center}.chip.on{background:var(--gold);color:#171205;border-color:var(--gold);font-weight:700}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 14px}.chip{background:var(--card2);border:1px solid var(--line);border-radius:99px;padding:10px 14px;font-size:14px;cursor:pointer;min-height:44px;display:inline-flex;align-items:center}.chip.on{background:var(--gold);color:#171205;border-color:var(--gold);font-weight:700}
 nav.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:10px 0 4px}nav.tabs button{background:var(--card2);color:var(--txt);border:1px solid var(--line);width:100%}nav.tabs button.on{background:linear-gradient(135deg,#f0c35c,#d99a2b);color:#171205;border-color:var(--gold)}
 .row{display:flex;gap:8px;align-items:center;justify-content:space-between}.hidden{display:none!important}
 .bar{position:fixed;bottom:0;left:0;right:0;background:rgba(16,16,23,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:10px 14px;display:flex;gap:8px;justify-content:space-between;align-items:center}
@@ -35,7 +35,7 @@ table{width:100%;border-collapse:collapse;background:var(--card);border:1px soli
 label{display:block;font-size:12px;color:var(--mut);margin:8px 0 2px;font-weight:600;letter-spacing:.02em}
 details summary{cursor:pointer;padding:6px 0}
 .bnav{position:fixed;left:0;right:0;bottom:0;z-index:40;background:#12121af2;backdrop-filter:blur(12px);border-top:1px solid var(--border);display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
-.bnav button{flex:1;background:none;border:none;color:var(--muted);font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;position:relative}
+.bnav button{flex:1;background:none;border:none;color:var(--muted);font-size:12px;min-height:44px;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;position:relative}
 .bnav button .ic{font-size:20px;line-height:1}
 .bnav button.on{color:var(--gold)}
 .bnav .bdg{position:absolute;top:0;right:calc(50% - 20px);background:var(--gold);color:#14141b;font-size:10px;font-weight:700;border-radius:999px;min-width:17px;height:17px;display:flex;align-items:center;justify-content:center;padding:0 4px}
@@ -313,7 +313,7 @@ header{background:#0d0d13!important}
 .searchwrap input{padding-right:44px}
 .dclose{position:sticky!important;top:0!important;float:right;margin:-8px -8px 6px 10px;z-index:3}
 .dimg{max-height:34vh;object-fit:cover}
-body.light{--bg:#faf7f0;--card:#ffffff;--card2:#f3eee1;--txt:#1d1a13;--mut:#71695a;--gold:#a87a1c;--line:#e4dbc6;--acc:#a87a1c;--border:#e4dbc6;--text:#1d1a13;--muted:#71695a}
+body.light{--bg:#faf7f0;--card:#ffffff;--card2:#f3eee1;--txt:#1d1a13;--mut:#5d5546;--gold:#a87a1c;--line:#e4dbc6;--acc:#a87a1c;--border:#e4dbc6;--text:#1d1a13;--muted:#5d5546}
 body.light header{background:rgba(250,247,240,.94)}
 body.light .card{background:linear-gradient(160deg,#ffffff,#fbf7ec);box-shadow:0 4px 14px rgba(120,95,40,.10)}
 body.light .bar{background:rgba(255,253,247,.97)}
@@ -377,7 +377,7 @@ input[type=date]{max-width:100%}
 .stchip{flex:none;white-space:nowrap}
 .card .acts button{overflow:hidden;text-overflow:ellipsis}
 .row>span{min-width:0}
-.logrow{display:flex;gap:12px;align-items:flex-start;padding:12px}.logico{font-size:22px;line-height:1.2}.logmain{flex:1;min-width:0}.logmain .small{font-size:12px}.logdet{padding:4px 12px;font-size:12px;border-radius:999px;margin-left:8px;vertical-align:middle}.logday{font-weight:700;margin:14px 2px 6px;text-transform:capitalize}.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}.chip{border:1px solid var(--border,#333);background:var(--surface,#1c1c22);color:inherit;border-radius:999px;padding:6px 12px;font-size:13px}.chip.on{background:#f5b301;color:#111;border-color:#f5b301;font-weight:700}
+.logrow{display:flex;gap:12px;align-items:flex-start;padding:12px}.logico{font-size:22px;line-height:1.2}.logmain{flex:1;min-width:0}.logmain .small{font-size:12px}.logdet{padding:4px 12px;font-size:12px;border-radius:999px;margin-left:8px;vertical-align:middle}.logday{font-weight:700;margin:14px 2px 6px;text-transform:capitalize}.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}.chip{border:1px solid var(--border,#333);background:var(--surface,#1c1c22);color:inherit;border-radius:999px;padding:10px 14px;font-size:14px;min-height:44px;display:inline-flex;align-items:center}.chip.on{background:#f5b301;color:#111;border-color:#f5b301;font-weight:700}
 button:active{transform:scale(.97);opacity:.85}button{transition:transform .06s ease,opacity .06s ease}
 #grid{align-items:stretch}
 #grid .card{height:100%}
@@ -420,7 +420,7 @@ body.light .ptile .pts{color:#0a7d3c}
 <div id="msg"></div>
 <section id="catalogView">
  <div id="maintBanner" class="toast hidden"></div>
- <img class="banner" src="/welcome.jpg?v=20261213e" alt="Rainbow Service" fetchpriority="high">
+ <img class="banner" src="/welcome.jpg?v=20261213e" width="800" height="450" alt="Rainbow Service" fetchpriority="high">
  <div id="promoBanner"></div><div id="homeCards"></div>
  <div id="pinnedAnn"></div><button class="sec" id="giftTile" onclick="show('gifts')" style="width:100%;margin:2px 0 10px;border-color:rgba(233,180,76,.55)">🎁 Regala un abbonamento</button><div id="catTiles"></div><div class="row" id="sortRow" style="margin:2px 0 8px"><span class="mut" id="sortLbl">Ordina:</span><select id="catSort" onchange="renderGrid()" style="width:auto"><option value="rec">Consigliati</option><option value="priceAsc">Prezzo crescente</option><option value="priceDesc">Prezzo decrescente</option><option value="sales">Più venduti</option><option value="new">Novità</option></select><span class="mut" id="resCount"></span></div>
  <div class="grid" id="grid"><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div></div>
@@ -432,7 +432,7 @@ body.light .ptile .pts{color:#0a7d3c}
 <section id="supportView" class="hidden"><h2 class="sect" id="supportTitle">🎧 Assistenza</h2>
  <div class="card" style="text-align:center;padding:22px"><div style="font-size:40px">🎧</div>
  <b id="supHelp">Hai bisogno di aiuto?</b><p class="mut" id="supSub">Contattaci e il nostro team ti risponderà il prima possibile.</p>
- <button id="supBtn" onclick="openSupport()" style="width:100%">💬 Scrivi all'assistenza</button><p class="mut" id="supNote">Per credenziali, rinnovi e domande: ti rispondiamo in chat.</p></div>
+ <button id="supBtn" onclick="openSupport()" style="width:100%">💬 Scrivi all'assistenza</button><p class="mut" id="supNote">Per credenziali, rinnovi e domande: ti rispondiamo in chat.</p><p class="mut hidden" id="supHours"></p></div>
  <button class="sec" id="supGuideBtn" onclick="openGuide()" style="width:100%;margin-bottom:6px">📺 Come si installa</button>
  <button class="sec" onclick="openAnnouncements()" style="width:100%;position:relative;margin-bottom:6px"><span data-i18n="anntitle">📢 Annunci</span><span id="bellBadge2" class="bdg" style="display:none"></span></button>
  <h2 id="faqTitle">❓ Domande frequenti</h2><div class="card" id="faqBox"><div class="skel" style="height:18px;margin:8px 0"></div><div class="skel" style="height:18px;margin:8px 0"></div><div class="skel" style="height:18px;margin:8px 0"></div></div>
@@ -487,7 +487,7 @@ body.light .ptile .pts{color:#0a7d3c}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214ef';sc.src='/static/shop.js?v=20261214ef';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214eg';sc.src='/static/shop.js?v=20261214eg';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 <input type="file" id="proofFile" accept="image/*" style="display:none" onchange="if(this.files[0])uploadProof(this.files[0]); this.value='';">
 </body></html>

@@ -1678,7 +1678,7 @@ def _fmt_dt_it(ts):
     except Exception:
         return fmt_date(ts)
 
-def notify_customer_status(order, status, old_status=None, auto_cancel=False):
+def notify_customer_status(order, status, old_status=None, auto_cancel=False, trial_auto_close=False):
     c = db(); cust = c.execute("SELECT telegram_id, lang FROM customers WHERE id=?", (order["customer_id"],)).fetchone()
     try: _is_trial = str(order["payment_method"] or "") == "prova"
     except Exception: _is_trial = False
@@ -1724,7 +1724,7 @@ def notify_customer_status(order, status, old_status=None, auto_cancel=False):
             if auto_cancel:
                 msg = f"❌ <b>Order #{_oc} cancelled automatically</b>\nWe did not receive your payment within {_ach} hours, so the order was cancelled.{_refund_en}\nIf you already paid or still want the service, message us in support and we will sort it out right away."
             elif _is_trial:
-                msg = f"❌ Your free trial request #{_oc} was cancelled. Message support if you want to try again."
+                msg = f"🎁 Your free trial request #{_oc} was closed because it stayed unconfirmed for 3 days. No problem: you can request the free trial again from the shop whenever you like, or message support." if trial_auto_close else f"❌ Your free trial request #{_oc} was cancelled. Message support if you want to try again."
             else:
                 msg = f"❌ Order #{_oc} cancelled.{_refund_en} Contact support for help."
         elif status == "Rifiutato":
@@ -1756,7 +1756,7 @@ def notify_customer_status(order, status, old_status=None, auto_cancel=False):
             if auto_cancel:
                 msg = f"❌ <b>Ordine #{_oc} annullato automaticamente</b>\nNon abbiamo ricevuto il pagamento entro {_ach} ore, quindi l'ordine è stato annullato.{_refund_it}\nSe hai già pagato o vuoi ancora il servizio, scrivici in assistenza e sistemiamo subito."
             elif _is_trial:
-                msg = f"❌ La tua richiesta di prova gratuita #{_oc} è stata annullata. Scrivici in assistenza se vuoi riprovare."
+                msg = f"🎁 La tua richiesta di prova gratuita #{_oc} è stata chiusa perché è rimasta senza conferma per 3 giorni. Nessun problema: puoi richiedere di nuovo la prova gratuita dal negozio quando vuoi, oppure scrivici in assistenza." if trial_auto_close else f"❌ La tua richiesta di prova gratuita #{_oc} è stata annullata. Scrivici in assistenza se vuoi riprovare."
             else:
                 msg = f"❌ Ordine #{_oc} annullato.{_refund_it} Per assistenza scrivici qui."
         elif status == "Rifiutato":
@@ -2017,6 +2017,16 @@ def expiry_job():
                             log_admin(c, "sistema", "auto_cancel", f"ordine #{_ao['id']} annullato in automatico dopo {_ach}h senza pagamento")
                         except Exception:
                             pass
+                # eg: chiusura automatica prove ignorate dopo 3 giorni:
+                # solo richieste prova ancora In attesa, mai ordini pagati;
+                # annullo atomico expected_status (Completa vince sempre),
+                # cliente avvisato e libero di richiedere di nuovo.
+                for _to in c.execute("SELECT o.id FROM orders o WHERE o.status='In attesa' AND COALESCE(o.payment_method,'')='prova' AND o.created_at<? AND NOT EXISTS (SELECT 1 FROM order_proofs pr WHERE pr.order_id=o.id) LIMIT 20", (now_ts2 - 3*86400,)).fetchall():
+                    try:
+                        apply_order_status(_to["id"], "Annullato", "sistema", expected_status="In attesa", trial_auto_close=True)
+                        log_admin(c, "sistema", "trial_auto_close", f"prova #{_to['id']} chiusa in automatico dopo 3 giorni senza conferma")
+                    except Exception:
+                        pass
                 for _o in c.execute("SELECT o.id, o.public_code, o.total_cents, COALESCE(o.balance_used_cents,0) bal_used, cu.telegram_id, cu.lang FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status='In attesa' AND COALESCE(o.reminded_at,0)=0 AND o.created_at<? AND cu.telegram_id IS NOT NULL AND COALESCE(o.payment_method,'')<>'prova' AND o.total_cents>0 AND NOT EXISTS (SELECT 1 FROM order_proofs pr WHERE pr.order_id=o.id)", (now_ts2 - 3*3600,)).fetchall():
                     _due = int(_o["total_cents"]) - int(_o["bal_used"] or 0)
                     if _due <= 0:
@@ -2465,7 +2475,7 @@ class SettingsIn(BaseModel):
     bonus_daily_enabled: Optional[str] = None; bonus_daily_cents: Optional[str] = None
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
     vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None; vip_platinum_cents: Optional[str] = None; vip_platinum_pct: Optional[str] = None
-    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; auto_cancel_hours: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None; cart_recovery_enabled: Optional[str] = None; matches_text: Optional[str] = None; matches_auto_enabled: Optional[str] = None; install_guides: Optional[str] = None
+    notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; auto_cancel_hours: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None; cart_recovery_enabled: Optional[str] = None; matches_text: Optional[str] = None; matches_auto_enabled: Optional[str] = None; install_guides: Optional[str] = None; support_hours: Optional[str] = None; support_hours_en: Optional[str] = None
 
 # ---------- Routes ----------
 _health_cache = [0.0, True]
@@ -3117,7 +3127,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ef", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214eg", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -3140,7 +3150,7 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
     def _save():
         c = db()
         for k, v in data.items():
-            if v != "" or k == "matches_text": set_setting(c, k, v)
+            if v != "" or k in ("matches_text","support_hours","support_hours_en"): set_setting(c, k, v)
         log_admin(c, admin["username"], "settings_update", ",".join(data.keys()))
         c.commit(); st = get_settings(c); c.close()
         return st
@@ -4352,7 +4362,7 @@ def _notify_restock(product_id):
     except Exception:
         pass
 
-def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None, expected_status=None):
+def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None, expected_status=None, trial_auto_close=False):
     _lk = _order_lock(int(oid))
     if not _lk.acquire(timeout=6):
         raise TimeoutError("order busy")
@@ -4485,7 +4495,7 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
     # instant, the message follows a moment later.
     def _notify_bg():
         try:
-            if status != old_status: notify_customer_status(r, status, old_status=old_status, auto_cancel=(str(actor) == "sistema"))
+            if status != old_status: notify_customer_status(r, status, old_status=old_status, auto_cancel=(str(actor) == "sistema"), trial_auto_close=trial_auto_close)
         except BaseException: pass
         try:
             if _gift_notify:
@@ -5679,7 +5689,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214ef", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "aov_cents": 0, "version": "20261214eg", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -5691,7 +5701,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ef"
+    out["version"] = "20261214eg"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -5824,7 +5834,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ef", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214eg", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
