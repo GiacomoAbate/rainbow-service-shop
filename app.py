@@ -338,6 +338,8 @@ async def _guarded(request, call_next, ip):
         return _JR({"detail": "Troppi tentativi di accesso: riprova tra poco"}, status_code=429)
     if path.endswith("/notify-me") and request.method == "POST" and not _rate_ok(f"notify:{ip}", 20):
         return _JR({"detail": "Troppe richieste, riprova tra poco"}, status_code=429)
+    if path == "/api/events/calendar-file" and request.method == "POST" and not _rate_ok(f"evcal:{ip}", 20):
+        return _JR({"detail": "Troppe richieste, riprova tra poco"}, status_code=429)
     if path == "/api/events/reminder" and request.method == "POST" and not _rate_ok(f"evrem:{ip}", 30):
         return _JR({"detail": "Troppe richieste, riprova tra poco"}, status_code=429)
     if path == "/api/trial" and request.method == "POST" and not _rate_ok(f"trial:{ip}", 10):
@@ -2655,16 +2657,13 @@ def _ics_fold(line):
     out.append(cur)
     return "\r\n".join(out)
 
-@app.get("/api/event.ics")
-def event_ics(ts: int = 0, teams: str = "", comp: str = "", lang: str = "it"):
-    from fastapi.responses import Response as _Resp
+_SPORT_ICON = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️"}
+
+def _ics_body(ts, teams, comp, lang="it", sport="calcio"):
     import datetime as _dt
     now = int(time.time())
-    teams = " ".join(str(teams or "").split())[:120]
-    comp = " ".join(str(comp or "").split())[:120]
-    if not teams or ts < now - 86400 or ts > now + 366 * 86400:
-        raise HTTPException(400, "Evento non valido")
     en = str(lang or "").lower().startswith("en")
+    icon = _SPORT_ICON.get(str(sport or "calcio"), "⚽")
     fmt = lambda t: _dt.datetime.fromtimestamp(t, _dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     uid = hashlib.sha256(f"{ts}|{teams}".encode("utf-8")).hexdigest()[:24]
     desc = (comp + "\n" if comp else "") + ("Rainbow Service Shop events: " if en else "Eventi Rainbow Service Shop: ") + "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario"
@@ -2672,17 +2671,73 @@ def event_ics(ts: int = 0, teams: str = "", comp: str = "", lang: str = "it"):
              "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",
              f"UID:{uid}@rainbow-service-shop", f"DTSTAMP:{fmt(now)}",
              f"DTSTART:{fmt(ts)}", f"DTEND:{fmt(ts + 2 * 3600)}",
-             "SUMMARY:" + _ics_escape("⚽ " + teams),
+             "SUMMARY:" + _ics_escape(icon + " " + teams),
              "DESCRIPTION:" + _ics_escape(desc),
              "URL:https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario",
              "BEGIN:VALARM", "TRIGGER:-PT15M", "ACTION:DISPLAY",
-             "DESCRIPTION:" + _ics_escape("⚽ " + teams), "END:VALARM",
+             "DESCRIPTION:" + _ics_escape(icon + " " + teams), "END:VALARM",
              "END:VEVENT", "END:VCALENDAR"]
-    body = "\r\n".join(_ics_fold(x) for x in lines) + "\r\n"
     slug = re.sub(r"[^A-Za-z0-9]+", "-", teams).strip("-").lower()[:48] or "partita"
+    return ("\r\n".join(_ics_fold(x) for x in lines) + "\r\n"), slug
+
+@app.get("/api/event.ics")
+def event_ics(ts: int = 0, teams: str = "", comp: str = "", lang: str = "it", sport: str = "calcio"):
+    from fastapi.responses import Response as _Resp
+    now = int(time.time())
+    teams = " ".join(str(teams or "").split())[:120]
+    comp = " ".join(str(comp or "").split())[:120]
+    if not teams or ts < now - 86400 or ts > now + 366 * 86400:
+        raise HTTPException(400, "Evento non valido")
+    body, slug = _ics_body(ts, teams, comp, lang, sport)
     return _Resp(content=body.encode("utf-8"),
                  media_type="text/calendar; charset=utf-8",
                  headers={"Content-Disposition": f'inline; filename="{slug}.ics"',
+                          "Cache-Control": "public, max-age=3600"})
+
+@app.get("/api/events.ics")
+def events_feed(lang: str = "it"):
+    """eo: feed iscrizione Calendario Rainbow (sola lettura).
+    Le app calendario lo ricaricano da sole: stessi eventi correnti
+    mostrati in Eventi (_matches_list), nome calendario, refresh 6h."""
+    from fastapi.responses import Response as _Resp
+    import datetime as _dt
+    en = str(lang or "").lower().startswith("en")
+    def _load():
+        c = db(); st = get_settings(c); c.close(); return st
+    try:
+        st = _cached_swr("settings", 60, _load)
+    except Exception:
+        st = {}
+    matches = _matches_list(st or {})
+    now = int(time.time())
+    fmt = lambda t: _dt.datetime.fromtimestamp(t, _dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    name = "Rainbow Events" if en else "Eventi Rainbow"
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
+             "PRODID:-//Rainbow Service Shop//Eventi//IT", "CALSCALE:GREGORIAN",
+             "METHOD:PUBLISH", "X-WR-CALNAME:" + _ics_escape(name),
+             "X-WR-TIMEZONE:Europe/Rome", "REFRESH-INTERVAL;VALUE=DURATION:PT6H",
+             "X-PUBLISHED-TTL:PT6H"]
+    for m in matches:
+        ts = int(m.get("ts") or 0); teams = str(m.get("teams") or "")[:120]
+        if not ts or not teams:
+            continue
+        comp = str(m.get("comp") or "")[:120]
+        icon = _SPORT_ICON.get(str(m.get("sport") or "calcio"), "⚽")
+        uid = hashlib.sha256(f"{ts}|{teams}".encode("utf-8")).hexdigest()[:24]
+        desc = (comp + "\n" if comp else "") + ("Rainbow Service Shop events: " if en else "Eventi Rainbow Service Shop: ") + "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario"
+        lines += ["BEGIN:VEVENT", f"UID:{uid}@rainbow-service-shop",
+                  f"DTSTAMP:{fmt(now)}", f"DTSTART:{fmt(ts)}", f"DTEND:{fmt(ts + 2 * 3600)}",
+                  "SUMMARY:" + _ics_escape(icon + " " + teams),
+                  "DESCRIPTION:" + _ics_escape(desc),
+                  "URL:https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario",
+                  "BEGIN:VALARM", "TRIGGER:-PT15M", "ACTION:DISPLAY",
+                  "DESCRIPTION:" + _ics_escape(icon + " " + teams), "END:VALARM",
+                  "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    body = "\r\n".join(_ics_fold(x) for x in lines) + "\r\n"
+    return _Resp(content=body.encode("utf-8"),
+                 media_type="text/calendar; charset=utf-8",
+                 headers={"Content-Disposition": 'inline; filename="rainbow-eventi.ics"',
                           "Cache-Control": "public, max-age=3600"})
 
 @app.get("/api/ping")
@@ -3332,7 +3387,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214en", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214eo", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -3655,6 +3710,50 @@ class EventReminderIn(BaseModel):
     teams: str
     comp: str = ""
     sport: str = "calcio"
+
+class EventCalendarIn(BaseModel):
+    ts: int
+    teams: str
+    comp: str = ""
+    sport: str = "calcio"
+    lang: str = "it"
+
+@app.post("/api/events/calendar-file")
+def event_calendar_file(body: EventCalendarIn, x_telegram_init_data: Optional[str] = Header(None)):
+    # eo: il foglio di condivisione iOS non mostra Calendario per gli .ics:
+    # il bot manda il file in chat, l'utente lo tocca e iOS aggiunge l'evento.
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
+    if cust["blocked"]: raise HTTPException(403, "Non puoi usare questa funzione. Contatta il proprietario del negozio.")
+    now = int(time.time()); ts = int(body.ts or 0)
+    teams = " ".join(str(body.teams or "").split())[:120]
+    comp = " ".join(str(body.comp or "").split())[:120]
+    sport = str(body.sport or "calcio").strip()[:12] or "calcio"
+    if sport not in _SPORT_ICON: sport = "calcio"
+    if not teams or ts < now - 86400 or ts > now + 366 * 86400:
+        raise HTTPException(400, "Evento non valido")
+    if not _rate_ok(f"evcaluser:{cust['telegram_id']}", 10):
+        raise HTTPException(429, "Troppe richieste, riprova tra poco")
+    if not BOT_TOKEN: raise HTTPException(503, "Bot non disponibile")
+    en = str(body.lang or "").lower().startswith("en")
+    ics, slug = _ics_body(ts, teams, comp, body.lang, sport)
+    icon = _SPORT_ICON[sport]
+    caption = (f"📅 {icon} {teams}" + (f" · {comp}" if comp else "") + "\n" +
+               ("Tap the file to add the match to your phone calendar. Reminder 15 minutes before."
+                if en else "Tocca il file per aggiungere la partita al calendario del telefono. Promemoria 15 minuti prima."))
+    try:
+        import httpx
+        r = httpx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument",
+                       data={"chat_id": str(cust["telegram_id"]), "caption": caption},
+                       files={"document": (f"{slug}.ics", ics.encode("utf-8"), "text/calendar")},
+                       timeout=15)
+        if r.status_code != 200:
+            raise HTTPException(502, "Invio non riuscito")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(502, "Invio non riuscito")
+    return {"ok": True}
 
 @app.post("/api/events/reminder")
 def event_reminder_toggle(body: EventReminderIn, x_telegram_init_data: Optional[str] = Header(None)):
@@ -5928,7 +6027,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214en", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214eo", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -5940,7 +6039,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214en"
+    out["version"] = "20261214eo"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -6078,7 +6177,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214en", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214eo", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
