@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214el") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214em") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -604,14 +604,21 @@ def send_dl(chat_id, user, dl):
             name = (r["name"] if r else "") or ""
         except Exception:
             name = ""
+    _note = ""
+    if name == "JoyTV":
+        _note = ("\n\n⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV." if en else "\n\n⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV.")
+    elif name == "Emby":
+        _note = ("\n\n🍿 Emby is movies and TV series only: no live channels, no live sport." if en else "\n\n🍿 Emby è solo film e serie TV: niente canali live, niente sport in diretta.")
     if dl["kind"] == "trial":
         txt = (f"🎁 <b>Free trial{(' · ' + html.escape(name)) if name else ''}</b>\nTap the button: the shop opens right on the product, then tap 🎁 Free trial." if en else f"🎁 <b>Prova gratuita{(' · ' + html.escape(name)) if name else ''}</b>\nTocca il pulsante: il negozio si apre già sul prodotto, poi tocca 🎁 Prova gratuita.")
+        txt += _note
         btn = "🎁 Open the free trial" if en else "🎁 Apri la prova gratuita"
     elif dl["kind"] == "events":
         txt = "📅 <b>Events</b>\nTap the button to open the match calendar." if en else "📅 <b>Eventi</b>\nTocca il pulsante per aprire il calendario partite."
         btn = "📅 Open Events" if en else "📅 Apri gli Eventi"
     else:
         txt = (f"🛍️ <b>{html.escape(name) if name else 'Product'}</b>\nTap the button: the shop opens right on this product." if en else f"🛍️ <b>{html.escape(name) if name else 'Prodotto'}</b>\nTocca il pulsante: il negozio si apre già su questo prodotto.")
+        txt += _note
         btn = "🛍️ Open the product" if en else "🛍️ Apri il prodotto"
     kb = None
     if PUBLIC_URL:
