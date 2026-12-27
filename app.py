@@ -426,6 +426,7 @@ def init_db():
     if "views" not in [r[1] for r in c.execute("PRAGMA table_info(products)").fetchall()]:
         c.execute("ALTER TABLE products ADD COLUMN views INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS restock_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS price_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, base_cents INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
     c.execute("CREATE TABLE IF NOT EXISTS product_photos(product_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, updated_at INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS order_proofs(order_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, created_at INTEGER)")
     try:
@@ -1276,6 +1277,7 @@ def ensure_identity_tables(c):
         "CREATE INDEX IF NOT EXISTS ix_admins_tg ON admins(telegram_id)",
         "CREATE INDEX IF NOT EXISTS ix_referrals_ref ON referrals(referrer_telegram_id)",
         "CREATE INDEX IF NOT EXISTS ix_restock_prod ON restock_alerts(product_id, notified)",
+        "CREATE INDEX IF NOT EXISTS ix_price_alerts_prod ON price_alerts(product_id, notified)",
         "CREATE INDEX IF NOT EXISTS ix_logs_time ON admin_logs(created_at)",
         "CREATE INDEX IF NOT EXISTS ix_cart_updated ON cart_state(updated_at)",
     ]:
@@ -3387,7 +3389,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ep", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214eq", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -3580,6 +3582,8 @@ def _products_load(admin):
     sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT oi.product_id, COUNT(DISTINCT oi.order_id) q FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id").fetchall()}
     try: alerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM restock_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
     except Exception: alerts = {}
+    try: palerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM price_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
+    except Exception: palerts = {}
     try: _raw = {r["product_id"]: (float(r["a"] or 0), int(r["n"] or 0)) for r in c.execute("SELECT product_id, AVG(stars) a, COUNT(*) n FROM reviews WHERE visible=1 GROUP BY product_id").fetchall()}
     except Exception: _raw = {}
     ratings = {}
@@ -3590,7 +3594,7 @@ def _products_load(admin):
         _tot = _sc + _n
         ratings[r["id"]] = (round((_ss * _sc + _a * _n) / _tot, 1) if _tot else 0, _tot)
     c.close()
-    out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0) + (int(r["seed_sales"] or 0) if "seed_sales" in r.keys() else 0), "alerts": alerts.get(r["id"], 0), "rating_avg": ratings.get(r["id"], (0, 0))[0], "rating_count": ratings.get(r["id"], (0, 0))[1]} for r in rows]}
+    out = {"products": [dict(r) | {"visible": bool(r["visible"]), "plans": parse_plans(r), "credit_tiers": parse_tiers(r), "sales": sales.get(r["id"], 0) + (int(r["seed_sales"] or 0) if "seed_sales" in r.keys() else 0), "alerts": alerts.get(r["id"], 0), "price_alerts": palerts.get(r["id"], 0), "rating_avg": ratings.get(r["id"], (0, 0))[0], "rating_count": ratings.get(r["id"], (0, 0))[1]} for r in rows]}
     return out
 
 def translate_it_en(text):
@@ -3704,6 +3708,57 @@ def notify_me(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
     if not ex:
         c.execute("INSERT INTO restock_alerts(product_id,customer_id,telegram_id,created_at) VALUES(?,?,?,?)", (pid, cust["id"], tid, int(time.time())))
     c.commit(); c.close(); return {"ok": True, "already": bool(ex)}
+
+def _prod_min_eff_cents(pr, st=None):
+    """Prezzo effettivo minimo (piani o prezzo fisso, offerta inclusa); crediti esclusi."""
+    try:
+        plans = json.loads(pr["plans"] or "[]") if "plans" in pr.keys() else []
+    except Exception:
+        plans = []
+    prices = [int(pl.get("price_cents") or 0) for pl in plans if int(pl.get("price_cents") or 0) > 0]
+    base = min(prices) if prices else int(pr["price_cents"] or 0)
+    if base <= 0: return 0
+    try:
+        return int(_eff_price(dict(pr), base, st or {}))
+    except Exception:
+        return base
+
+@app.post("/api/products/{pid}/price-alert")
+def price_alert(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
+    c = db()
+    try:
+        c.execute("CREATE TABLE IF NOT EXISTS price_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, base_cents INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
+        pr = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone()
+        if not pr: raise HTTPException(404, "Prodotto non trovato")
+        try:
+            if json.loads(pr["credit_tiers"] or "[]"): raise HTTPException(400, "Avviso prezzo non disponibile per i crediti")
+        except HTTPException: raise
+        except Exception: pass
+        base = _prod_min_eff_cents(pr)
+        tid = str(cust["telegram_id"])
+        ex = c.execute("SELECT id FROM price_alerts WHERE product_id=? AND telegram_id=? AND notified=0", (pid, tid)).fetchone()
+        if ex:
+            c.execute("UPDATE price_alerts SET base_cents=? WHERE id=?", (base, ex["id"]))
+        else:
+            c.execute("INSERT INTO price_alerts(product_id,customer_id,telegram_id,base_cents,created_at) VALUES(?,?,?,?,?)", (pid, cust["id"], tid, base, int(time.time())))
+        c.commit(); return {"ok": True, "already": bool(ex), "base_cents": base}
+    finally:
+        c.close()
+
+@app.delete("/api/products/{pid}/price-alert")
+def price_alert_off(pid: int, x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
+    c = db()
+    try:
+        c.execute("DELETE FROM price_alerts WHERE product_id=? AND telegram_id=? AND notified=0", (pid, str(cust["telegram_id"])))
+        c.commit(); return {"ok": True}
+    except Exception:
+        return {"ok": True}
+    finally:
+        c.close()
 
 class EventReminderIn(BaseModel):
     ts: int
@@ -3914,7 +3969,7 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
     price = min(pl["price_cents"] for pl in plans) if plans else ((credit_total(tiers, body.credit_mode, tiers[0]["min"]) or tiers[0]["unit_cents"] * tiers[0]["min"]) if tiers else body.price_cents)
     dur = plans[0]["days"] if plans else body.duration_days
     stock = -1 if tiers else body.stock
-    _old = c.execute("SELECT stock FROM products WHERE id=?", (pid,)).fetchone()
+    _old = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone()
     _cat = _normalize_category(c, body.category)
     _seed = (max(0.0, min(5.0, float(body.seed_stars or 0))), max(0, int(body.seed_count or 0)), max(0, int(body.seed_sales or 0)), int(body.trial_hours or 0))
     _ok, _ov, _oe = _validate_offer(body, tiers)
@@ -3937,6 +3992,18 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
                 notify_telegram(a["telegram_id"], (f"🔔 <b>Back in stock!</b>\n\n<b>{esc_html(body.name)}</b> is available again in the shop." if _en else f"🔔 <b>Di nuovo disponibile!</b>\n\n<b>{esc_html(body.name)}</b> è tornato disponibile nel negozio."), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?add=" + str(pid)}}]]} if PUBLIC_URL else None)
             c.execute("DELETE FROM restock_alerts WHERE product_id=? AND notified=0", (pid,))
         except Exception: pass
+    # eq: avviso calo prezzo (prezzo effettivo minimo sceso sotto la base registrata)
+    try:
+        c.execute("CREATE TABLE IF NOT EXISTS price_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, base_cents INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
+        _newrow = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone()
+        _newmin = _prod_min_eff_cents(_newrow) if _newrow else 0
+        if _newmin > 0:
+            for a in c.execute("SELECT pa.*, cu.lang clang FROM price_alerts pa LEFT JOIN customers cu ON cu.id=pa.customer_id WHERE pa.product_id=? AND pa.notified=0 AND pa.base_cents>?", (pid, _newmin)).fetchall():
+                _en = (a["clang"] or "it") == "en"
+                _sent = notify_telegram(a["telegram_id"], (f"🔔 <b>Price drop!</b>\n\n<b>{esc_html(body.name)}</b> now starts at <b>{eur_fmt(_newmin)}</b> (was {eur_fmt(int(a['base_cents']))})." if _en else f"🔔 <b>Prezzo calato!</b>\n\n<b>{esc_html(body.name)}</b> ora parte da <b>{eur_fmt(_newmin)}</b> (prima {eur_fmt(int(a['base_cents']))})."), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?dl=dl_p_" + str(pid) + "_c-prezzo"}}]]} if PUBLIC_URL else None)
+                if _sent: c.execute("DELETE FROM price_alerts WHERE id=?", (a["id"],))
+                else: c.execute("UPDATE price_alerts SET base_cents=? WHERE id=?", (_newmin, a["id"]))
+    except Exception: pass
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone(); c.close()
     _cache_bust("categories_list")
     if not r: raise HTTPException(404, "Prodotto non trovato")
@@ -4936,6 +5003,7 @@ def announcements_create(body: AnnouncementIn, authorization: Optional[str] = He
     _text_en = translate_it_en(_text)
     _pub = int(body.publish_at or 0)
     if _pub and _pub <= int(time.time()): _pub = 0
+    if int(body.ends_at or 0) and _pub and int(body.ends_at) <= _pub: raise HTTPException(400, "La scadenza deve essere dopo la pubblicazione")
     c = db(); cur = c.execute("INSERT INTO announcements(title,text,title_en,text_en,pinned,active,created_by,created_at,publish_at,ends_at) VALUES(?,?,?,?,?,1,?,?,?,?)", (_title, _text, _title_en or "", _text_en or "", 1 if body.pinned else 0, admin["username"], int(time.time()), _pub, int(body.ends_at or 0)))
     log_admin(c, admin["username"], "announcement", f"#{cur.lastrowid}")
     c.commit(); c.close(); _cache_bust("announcements", "ann_admin"); _bust_lists()
@@ -4948,6 +5016,11 @@ def announcements_patch(aid: int, body: dict, authorization: Optional[str] = Hea
     if not c.execute("SELECT id FROM announcements WHERE id=?", (aid,)).fetchone(): c.close(); raise HTTPException(404, "Annuncio non trovato")
     if "active" in body: c.execute("UPDATE announcements SET active=? WHERE id=?", (1 if body["active"] else 0, aid))
     if "pinned" in body: c.execute("UPDATE announcements SET pinned=? WHERE id=?", (1 if body["pinned"] else 0, aid))
+    if "publish_at" in body:
+        _np = int(body["publish_at"] or 0)
+        if _np and _np <= int(time.time()): _np = 0
+        c.execute("UPDATE announcements SET publish_at=? WHERE id=?", (_np, aid))
+    if "ends_at" in body: c.execute("UPDATE announcements SET ends_at=? WHERE id=?", (int(body["ends_at"] or 0), aid))
     log_admin(c, admin["username"], "announcement_patch", f"#{aid}")
     c.commit(); c.close(); _cache_bust("announcements", "ann_admin"); _bust_lists()
     return {"ok": True, "id": aid}
@@ -6027,7 +6100,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ep", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214eq", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -6039,7 +6112,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ep"
+    out["version"] = "20261214eq"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -6177,7 +6250,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ep", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214eq", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
