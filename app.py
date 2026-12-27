@@ -427,6 +427,14 @@ def init_db():
         c.execute("ALTER TABLE products ADD COLUMN views INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS restock_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
     c.execute("CREATE TABLE IF NOT EXISTS price_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, base_cents INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
+    # er: Q&A prodotto, avvisi nuovi prodotti, richiamami (privacy: telefono solo owner)
+    c.execute("CREATE TABLE IF NOT EXISTS product_qa(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT DEFAULT '', name TEXT DEFAULT '', question TEXT NOT NULL, answer TEXT DEFAULT '', visible INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, answered_at INTEGER DEFAULT 0, answered_by TEXT DEFAULT '')")
+    c.execute("CREATE TABLE IF NOT EXISTS new_product_alerts(telegram_id TEXT PRIMARY KEY, customer_id INTEGER, lang TEXT DEFAULT 'it', created_at INTEGER NOT NULL, last_product_id INTEGER DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS callback_requests(id INTEGER PRIMARY KEY, customer_id INTEGER, telegram_id TEXT DEFAULT '', name TEXT DEFAULT '', phone TEXT NOT NULL, note TEXT DEFAULT '', consent INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'nuova', created_at INTEGER NOT NULL, handled_at INTEGER DEFAULT 0, handled_by TEXT DEFAULT '')")
+    try:
+        c.execute("CREATE INDEX IF NOT EXISTS ix_qa_product ON product_qa(product_id, visible, answered_at)")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_callback_status ON callback_requests(status, created_at)")
+    except Exception: pass
     c.execute("CREATE TABLE IF NOT EXISTS product_photos(product_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, updated_at INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS order_proofs(order_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, created_at INTEGER)")
     try:
@@ -722,8 +730,8 @@ def init_db():
         if not c.execute("SELECT value FROM settings WHERE key='guide_v1'").fetchone():
             _guides = {
              "Emby": "1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza su TV, telefono o tablet.\n3) Accedi con le credenziali ricevute e scegli film o serie.\nProblemi? Scrivici in assistenza: ti aiutiamo noi.",
-             "JoyTV": "⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV.\n1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza sul tuo dispositivo.\n3) Accedi con le credenziali ricevute e apri il canale della partita.\nProblemi? Scrivici in assistenza: ti aiutiamo noi.",
-             "NOWPTV": "1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza su TV, telefono o tablet.\n3) Accedi con le credenziali ricevute e apri il canale della partita.\nProblemi? Scrivici in assistenza: ti aiutiamo noi."}
+             "JoyTV": "⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV.\n1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza sul tuo dispositivo.\n3) Accedi con le credenziali ricevute e scegli canale live, film o serie TV.\nProblemi? Scrivici in assistenza: ti aiutiamo noi.",
+             "NOWPTV": "1) Dopo l'ordine ti scriviamo in assistenza con le credenziali e l'app da usare.\n2) Installa l'app che ti indichiamo in assistenza su TV, telefono o tablet.\n3) Accedi con le credenziali ricevute e scegli canale live, film o serie TV.\nProblemi? Scrivici in assistenza: ti aiutiamo noi."}
             for _gn, _gt in _guides.items():
                 c.execute("UPDATE products SET guide_text=? WHERE name=? AND COALESCE(guide_text,'')=''", (_gt, _gn))
             c.execute("INSERT INTO settings(key,value) VALUES('guide_v1','1')")
@@ -765,12 +773,30 @@ def init_db():
                 try: c.execute(_q, _a)
                 except Exception: pass
             for _k, _block in (
-             ("faq_text", "\n\n📺 Quale servizio fa per me?\nEmby è solo film e serie TV: niente canali live, niente sport in diretta. JoyTV e NOWPTV sono i canali live e lo sport. ⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV. Dubbi sul tuo dispositivo? Chiedici in assistenza prima di ordinare."),
-             ("faq_text_en", "\n\n📺 Which service is right for me?\nEmby is movies and TV series only: no live channels, no live sport. JoyTV and NOWPTV are the live channels and sport. ⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV. Not sure about your device? Ask us in support before ordering.")):
+             ("faq_text", "\n\n📺 Quale servizio fa per me?\nEmby è solo film e serie TV: niente canali live, niente sport in diretta. JoyTV ha canali live, sport, film e serie TV. NOWPTV è l'alternativa live. ⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV. Dubbi sul tuo dispositivo? Chiedici in assistenza prima di ordinare."),
+             ("faq_text_en", "\n\n📺 Which service is right for me?\nEmby is movies and TV series only: no live channels, no live sport. JoyTV has live channels, sport, movies and TV series. NOWPTV is the live alternative. ⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV. Not sure about your device? Ask us in support before ordering.")):
                 _r = c.execute("SELECT value FROM settings WHERE key=?", (_k,)).fetchone()
                 if _r and "JoyTV non funziona" not in (_r["value"] or "") and "JoyTV does not work" not in (_r["value"] or ""):
                     c.execute("UPDATE settings SET value=? WHERE key=?", ((_r["value"] or "") + _block, _k))
             c.execute("INSERT INTO settings(key,value) VALUES('em_texts_v1','1')")
+    except Exception:
+        pass
+    # er: JoyTV ha anche film/serie TV (correzione Giacomo 2026-12-27).
+    try:
+        if not c.execute("SELECT value FROM settings WHERE key='er_texts_v1'").fetchone():
+            _er = [
+             ("UPDATE settings SET value=replace(value, 'JoyTV e NOWPTV sono i canali live e lo sport.', 'JoyTV ha canali live, sport, film e serie TV. NOWPTV è l''alternativa live.') WHERE key='faq_text'", ()),
+             ("UPDATE settings SET value=replace(value, 'JoyTV and NOWPTV are the live channels and sport.', 'JoyTV has live channels, sport, movies and TV series. NOWPTV is the live alternative.') WHERE key='faq_text_en'", ()),
+             ("UPDATE settings SET value=replace(value, '🍿 Per film e serie TV c''è Emby.', '🍿 Con JoyTV hai già live, film e serie TV.') WHERE key='daily_post_template'", ()),
+             ("UPDATE products SET description=replace(description, 'Canali live e sport in alta qualità', 'Canali live, sport, film e serie TV in alta qualità') WHERE name='JoyTV'", ()),
+             ("UPDATE products SET description_en=replace(description_en, 'Live channels and sports in high quality', 'Live channels, sports, movies and TV series in high quality') WHERE name='JoyTV'", ()),
+             ("UPDATE products SET description=description || ' Include anche film e serie TV.' WHERE name='JoyTV' AND description NOT LIKE '%film e serie%'", ()),
+             ("UPDATE products SET description_en=description_en || ' Movies and TV series are included too.' WHERE name='JoyTV' AND COALESCE(description_en,'') NOT LIKE '%Movies and TV series%'", ()),
+            ]
+            for _q,_a in _er:
+                try: c.execute(_q,_a)
+                except Exception: pass
+            c.execute("INSERT INTO settings(key,value) VALUES('er_texts_v1','1')")
     except Exception:
         pass
     if not c.execute("SELECT value FROM settings WHERE key='trial_v1'").fetchone():
@@ -800,10 +826,12 @@ def init_db():
                 "notify_expiry": "1",
                 "promo_enabled": "0", "promo_name": "🎄 Promo Natale", "promo_until": "1798325999", "promo_pct": "15",
                 "promo_d90": "15", "promo_d180": "30", "promo_d365": "60", "promo_cr_every": "30", "promo_cr_bonus": "5",
-                "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Scrivici in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming).\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%), Platinum da 500€ (15%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n📺 Quale servizio fa per me?\nEmby è solo film e serie TV: niente canali live, niente sport in diretta. JoyTV e NOWPTV sono i canali live e lo sport. ⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV. Dubbi sul tuo dispositivo? Chiedici in assistenza prima di ordinare.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
+                "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Scrivici in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming).\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%), Platinum da 500€ (15%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n📺 Quale servizio fa per me?\nEmby è solo film e serie TV: niente canali live, niente sport in diretta. JoyTV ha canali live, sport, film e serie TV. NOWPTV è l'alternativa live. ⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV. Dubbi sul tuo dispositivo? Chiedici in assistenza prima di ordinare.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
                 "support_url": "https://t.me/RainbowServiceShopBot", "matches_auto_enabled": "1",
-                "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. Message us in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order (on streaming services).\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%), Platinum from €500 (15%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n📺 Which service is right for me?\nEmby is movies and TV series only: no live channels, no live sport. JoyTV and NOWPTV are the live channels and sport. ⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV. Not sure about your device? Ask us in support before ordering.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
+                "daily_post_enabled": "0", "daily_post_channel": "", "daily_post_hour": "9", "daily_post_style": "neon", "daily_post_last_date": "", "daily_post_template": "📅 Eventi di oggi — {data}\n\n{partite}\n\n🔁 Hai JoyTV in scadenza? Rinnova dal negozio in un tocco, i giorni residui restano.\n🍿 Con JoyTV hai già live, film e serie TV. ⚽ Per il live anche su iPhone/iPad e Smart TV Samsung/LG c'è NOWPTV.\n\n👉 Negozio ed Eventi: {link}",
+                "contest_enabled": "0", "contest_title": "", "contest_title_en": "", "contest_prize": "", "contest_prize_en": "", "contest_ends_at": "0",
+                "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. Message us in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order (on streaming services).\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%), Platinum from €500 (15%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n📺 Which service is right for me?\nEmby is movies and TV series only: no live channels, no live sport. JoyTV has live channels, sport, movies and TV series. NOWPTV is the live alternative. ⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV. Not sure about your device? Ask us in support before ordering.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
                 "payment_text_en": "Payment methods:\n• PayPal: via donation link (ask in support)\n• Bank transfer: ask for the IBAN in support\n• Amazon gift card: send the redemption code or link in support\n• Crypto: we accept almost all major coins (BTC, ETH, USDT, LTC...): support will give you the right address for coin and network\n\nAfter paying, message support with your proof of payment: we activate your service right away. Your shop balance grows with bonuses and referrals and can be used to pay for orders, even partially.",
                 "support_text_en": "Message us here on Telegram: we reply as soon as possible.",
                 "payment_text": "Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte."}
@@ -926,8 +954,8 @@ def init_db():
                 {"label": "6 mesi", "days": 180, "price_cents": 4000},
                 {"label": "12 mesi", "days": 365, "price_cents": 7000},
             ], "joytv-stream.jpg",
-             "Accesso al servizio JoyTV per la durata del piano scelto. Canali live e sport in alta qualità, 2 dispositivi in contemporanea. ⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV. Dopo l'ordine ti diamo le credenziali in assistenza e ti aiutiamo con la configurazione.",
-             "Access to JoyTV for the duration of your chosen plan. Live channels and sports in high quality, 2 devices at a time. ⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV. After your order we send your credentials in support and help you set everything up."),
+             "Accesso al servizio JoyTV per la durata del piano scelto. Canali live, sport, film e serie TV in alta qualità, 2 dispositivi in contemporanea. ⚠️ JoyTV non funziona su iPhone/iPad (iOS) né su Smart TV Samsung/LG: su quei dispositivi scegli NOWPTV. Dopo l'ordine ti diamo le credenziali in assistenza e ti aiutiamo con la configurazione.",
+             "Access to JoyTV for the duration of your chosen plan. Live channels, sports, movies and TV series in high quality, 2 devices at a time. ⚠️ JoyTV does not work on iPhone/iPad (iOS) or Samsung/LG Smart TVs: on those devices choose NOWPTV. After your order we send your credentials in support and help you set everything up."),
             ("Emby", "🍿 Cinema & Serie", [
                 {"label": "1 mese", "days": 30, "price_cents": 500},
                 {"label": "3 mesi", "days": 90, "price_cents": 1400},
@@ -2329,6 +2357,7 @@ def _start_expiry_job():
     threading.Thread(target=health_watchdog, daemon=True).start()
     threading.Thread(target=_matches_auto_loop, daemon=True).start()
     threading.Thread(target=_event_reminder_loop, daemon=True).start()
+    threading.Thread(target=_daily_post_loop, daemon=True).start()
 threading.Thread(target=broadcast_job, daemon=True).start()
 def _translate_backfill():
     try:
@@ -2638,6 +2667,8 @@ class SettingsIn(BaseModel):
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
     vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None; vip_platinum_cents: Optional[str] = None; vip_platinum_pct: Optional[str] = None
     notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; auto_cancel_hours: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None; cart_recovery_enabled: Optional[str] = None; matches_text: Optional[str] = None; matches_auto_enabled: Optional[str] = None; install_guides: Optional[str] = None; support_hours: Optional[str] = None; support_hours_en: Optional[str] = None
+    daily_post_enabled: Optional[str] = None; daily_post_channel: Optional[str] = None; daily_post_hour: Optional[str] = None; daily_post_template: Optional[str] = None; daily_post_style: Optional[str] = None
+    contest_enabled: Optional[str] = None; contest_title: Optional[str] = None; contest_title_en: Optional[str] = None; contest_prize: Optional[str] = None; contest_prize_en: Optional[str] = None; contest_ends_at: Optional[str] = None
 
 # ---------- Routes ----------
 _health_cache = [0.0, True]
@@ -2840,13 +2871,21 @@ def _public_settings(st):
     out = dict(st or {})
     out.pop("matches_auto_json", None)
     out.pop("matches_auto_schema", None)
+    out.pop("daily_post_channel", None); out.pop("daily_post_last_date", None); out.pop("daily_post_template", None); out.pop("daily_post_style", None)
     return out
 
 @app.get("/api/settings")
-def settings():
+def settings(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     def _load():
         c = db(); s = get_settings(c); c.close(); return s
-    return _public_settings(_cached_swr("settings", 60, _load))
+    _full = _cached_swr("settings", 60, _load)
+    try:
+        _admin, _tg = current_admin(authorization, x_telegram_init_data)
+    except Exception:
+        _admin = None
+    if _admin and _admin["role"] == "owner":
+        return _full
+    return _public_settings(_full)
 
 # ds: calendario partite automatico (TheSportsDB, chiave test gratuita).
 # Ogni id e stato verificato dal vivo il 2026-12-25 (strLeague atteso);
@@ -3389,7 +3428,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214eq", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214er", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -3409,10 +3448,36 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
     _cache_bust("settings")
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     data = body.model_dump(exclude_none=True)
+    # er: validazioni post giornaliero / contest (default spenti, termini owner)
+    if "daily_post_channel" in data:
+        _ch = str(data["daily_post_channel"] or "").strip()
+        if _ch and not (_ch.startswith("@") and len(_ch) >= 5 and all(ch.isalnum() or ch == "_" for ch in _ch[1:]) or (_ch.lstrip("-").isdigit() and len(_ch) >= 6)):
+            raise HTTPException(400, "Canale non valido: usa @username oppure ID numerico del canale/gruppo")
+        data["daily_post_channel"] = _ch
+    if "daily_post_template" in data:
+        _tpl = str(data["daily_post_template"] or "").strip()[:2000]
+        if _tpl and "{partite}" not in _tpl: raise HTTPException(400, "Nel modello post deve restare {partite}: viene sostituito con gli eventi del giorno")
+        data["daily_post_template"] = _tpl
+    if "daily_post_style" in data:
+        data["daily_post_style"] = "elegant" if str(data["daily_post_style"] or "") == "elegant" else "neon"
+    if "daily_post_hour" in data:
+        try: _h = int(data["daily_post_hour"])
+        except Exception: raise HTTPException(400, "Ora post giornaliero non valida")
+        if not (0 <= _h <= 23): raise HTTPException(400, "Ora post giornaliero: usa 0-23")
+        data["daily_post_hour"] = str(_h)
+    if str(data.get("daily_post_enabled") or "") == "1" and not str(data.get("daily_post_channel") or "").strip():
+        # canale gia salvato? controlla DB prima di rifiutare
+        _c0 = db(); _saved = get_settings(_c0).get("daily_post_channel", ""); _c0.close()
+        if not str(_saved or "").strip(): raise HTTPException(400, "Per attivare il post giornaliero inserisci prima il canale/gruppo e rendi il bot admin")
+    if str(data.get("contest_enabled") or "") == "1":
+        _c0 = db(); _st0 = get_settings(_c0); _c0.close()
+        _title = str(data.get("contest_title", _st0.get("contest_title", "")) or "").strip()
+        _prize = str(data.get("contest_prize", _st0.get("contest_prize", "")) or "").strip()
+        if not _title or not _prize: raise HTTPException(400, "Per attivare il contest inserisci titolo e premio decisi da te")
     def _save():
         c = db()
         for k, v in data.items():
-            if v != "" or k in ("matches_text","support_hours","support_hours_en"): set_setting(c, k, v)
+            if v != "" or k in ("matches_text","support_hours","support_hours_en","daily_post_channel","daily_post_template","contest_title","contest_title_en","contest_prize","contest_prize_en"): set_setting(c, k, v)
         log_admin(c, admin["username"], "settings_update", ",".join(data.keys()))
         c.commit(); st = get_settings(c); c.close()
         return st
@@ -3662,6 +3727,8 @@ def create_product(body: ProductIn, authorization: Optional[str] = Header(None),
             if _ok: c.close(); raise HTTPException(503, "Offerta non salvata: riprova tra qualche secondo")
     log_admin(c, admin["username"], "product_create", body.name)
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
+    if r and int(r["visible"] or 0):
+        threading.Thread(target=_notify_new_product, args=(int(r["id"]), str(r["name"])), daemon=True).start()
     _cache_bust("categories_list")
     return dict(r) | {"visible": bool(r["visible"])}
 
@@ -5033,6 +5100,664 @@ def announcements_delete(aid: int, authorization: Optional[str] = Header(None), 
     c.execute("DELETE FROM announcements WHERE id=?", (aid,)); c.commit(); c.close(); _cache_bust("announcements", "ann_admin"); _bust_lists()
     return {"ok": True}
 
+
+# ---------- er: compatibilita/Q&A/avvisi/richiamami/contest/post giornaliero ----------
+class QaIn(BaseModel):
+    question: str = ""
+class QaAnswerIn(BaseModel):
+    answer: str = ""; visible: bool = True
+class CallbackIn(BaseModel):
+    phone: str = ""; note: str = ""; consent: bool = False; lang: str = "it"
+
+def _er_tables(c):
+    c.execute("CREATE TABLE IF NOT EXISTS product_qa(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT DEFAULT '', name TEXT DEFAULT '', question TEXT NOT NULL, answer TEXT DEFAULT '', visible INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, answered_at INTEGER DEFAULT 0, answered_by TEXT DEFAULT '')")
+    c.execute("CREATE TABLE IF NOT EXISTS new_product_alerts(telegram_id TEXT PRIMARY KEY, customer_id INTEGER, lang TEXT DEFAULT 'it', created_at INTEGER NOT NULL, last_product_id INTEGER DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS callback_requests(id INTEGER PRIMARY KEY, customer_id INTEGER, telegram_id TEXT DEFAULT '', name TEXT DEFAULT '', phone TEXT NOT NULL, note TEXT DEFAULT '', consent INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'nuova', created_at INTEGER NOT NULL, handled_at INTEGER DEFAULT 0, handled_by TEXT DEFAULT '')")
+
+def _notify_new_product(pid, name):
+    try:
+        c = db(); _er_tables(c)
+        rows = c.execute("SELECT telegram_id, lang FROM new_product_alerts WHERE COALESCE(last_product_id,0)<>?", (int(pid),)).fetchall()
+        for r in rows:
+            _en = (r["lang"] or "it") == "en"
+            _kb = {"inline_keyboard": [[{"text": "🛍️ View product" if _en else "🛍️ Vedi prodotto", "web_app": {"url": PUBLIC_URL + "/?dl=dl_p_" + str(pid) + "_c-novita"}}]]} if PUBLIC_URL else None
+            _ok = notify_telegram(r["telegram_id"], (f"🆕 <b>New in the shop!</b>\n\n<b>{esc_html(name)}</b> is now available." if _en else f"🆕 <b>Novità nel negozio!</b>\n\n<b>{esc_html(name)}</b> è ora disponibile."), _kb)
+            if _ok:
+                c.execute("UPDATE new_product_alerts SET last_product_id=? WHERE telegram_id=?", (int(pid), r["telegram_id"])); c.commit()
+        c.close()
+    except Exception:
+        pass
+
+@app.get("/api/products/{pid}/qa")
+def product_qa_list(pid: int):
+    c = db()
+    try:
+        _er_tables(c)
+        rows = c.execute("SELECT id, name, question, answer, created_at, answered_at FROM product_qa WHERE product_id=? AND visible=1 AND COALESCE(answer,'')<>'' ORDER BY answered_at DESC, id DESC LIMIT 30", (pid,)).fetchall()
+        return {"items": [dict(r) for r in rows]}
+    finally: c.close()
+
+@app.post("/api/products/{pid}/qa")
+def product_qa_ask(pid: int, body: QaIn, x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram per fare una domanda")
+    if cust["blocked"]: raise HTTPException(403, "Non puoi usare questa funzione. Contatta il proprietario del negozio.")
+    q = " ".join(str(body.question or "").split())[:500]
+    if len(q) < 5: raise HTTPException(400, "Scrivi una domanda un po' più completa")
+    c = db()
+    try:
+        _er_tables(c)
+        prod = c.execute("SELECT id, name FROM products WHERE id=? AND visible=1", (pid,)).fetchone()
+        if not prod: raise HTTPException(404, "Prodotto non trovato")
+        _recent = c.execute("SELECT COUNT(*) n FROM product_qa WHERE telegram_id=? AND created_at>?", (str(cust["telegram_id"]), int(time.time()) - 86400)).fetchone()["n"]
+        if _recent >= 5: raise HTTPException(429, "Hai già fatto 5 domande oggi: riprova domani o scrivici in assistenza")
+        cur = c.execute("INSERT INTO product_qa(product_id,customer_id,telegram_id,name,question,created_at) VALUES(?,?,?,?,?,?)", (pid, cust["id"], str(cust["telegram_id"]), str(cust["name"] or "")[:80], q, int(time.time())))
+        c.commit(); qid = cur.lastrowid
+        oc = _owner_chat_id(c)
+    finally: c.close()
+    if oc: notify_telegram(oc, f"❓ <b>Nuova domanda prodotto</b>\n<b>{esc_html(prod['name'])}</b>\n{esc_html(q)}\n\nRispondi da Admin → Negozio → Domande prodotto.")
+    return {"ok": True, "id": qid, "pending": True}
+
+@app.get("/api/admin/qa")
+def admin_qa_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db()
+    try:
+        _er_tables(c)
+        rows = c.execute("SELECT q.*, p.name product_name FROM product_qa q LEFT JOIN products p ON p.id=q.product_id ORDER BY (COALESCE(q.answer,'')='') DESC, q.id DESC LIMIT 100").fetchall()
+        return {"items": [dict(r) for r in rows]}
+    finally: c.close()
+
+@app.patch("/api/admin/qa/{qid}")
+def admin_qa_answer(qid: int, body: QaAnswerIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    ans = " ".join(str(body.answer or "").split())[:1000]
+    c = db()
+    try:
+        _er_tables(c)
+        row = c.execute("SELECT q.*, p.name product_name FROM product_qa q LEFT JOIN products p ON p.id=q.product_id WHERE q.id=?", (qid,)).fetchone()
+        if not row: raise HTTPException(404, "Domanda non trovata")
+        c.execute("UPDATE product_qa SET answer=?, visible=?, answered_at=?, answered_by=? WHERE id=?", (ans, 1 if body.visible else 0, int(time.time()) if ans else 0, admin["username"], qid))
+        log_admin(c, admin["username"], "qa_answer", f"#{qid}")
+        c.commit(); tid = row["telegram_id"]; pname = row["product_name"] or ""
+    finally: c.close()
+    if ans and tid: notify_telegram(tid, f"❓ <b>Risposta alla tua domanda</b>\n<b>{esc_html(pname)}</b>\n{esc_html(ans)}")
+    return {"ok": True}
+
+@app.delete("/api/admin/qa/{qid}")
+def admin_qa_delete(qid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db()
+    try:
+        _er_tables(c); c.execute("DELETE FROM product_qa WHERE id=?", (qid,)); log_admin(c, admin["username"], "qa_delete", f"#{qid}"); c.commit(); return {"ok": True}
+    finally: c.close()
+
+@app.get("/api/new-product-alert")
+def new_product_alert_status(x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=False)
+    if not cust: return {"on": False, "guest": True}
+    c = db()
+    try:
+        _er_tables(c); r = c.execute("SELECT telegram_id FROM new_product_alerts WHERE telegram_id=?", (str(cust["telegram_id"]),)).fetchone(); return {"on": bool(r)}
+    finally: c.close()
+
+@app.post("/api/new-product-alert")
+def new_product_alert_on(body: dict = None, x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
+    if cust["blocked"]: raise HTTPException(403, "Non puoi usare questa funzione. Contatta il proprietario del negozio.")
+    lang = "en" if str((body or {}).get("lang") or "") == "en" else "it"
+    c = db()
+    try:
+        _er_tables(c)
+        c.execute("INSERT INTO new_product_alerts(telegram_id,customer_id,lang,created_at) VALUES(?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET customer_id=excluded.customer_id, lang=excluded.lang", (str(cust["telegram_id"]), cust["id"], lang, int(time.time())))
+        c.commit(); return {"ok": True, "on": True}
+    finally: c.close()
+
+@app.delete("/api/new-product-alert")
+def new_product_alert_off(x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram")
+    c = db()
+    try:
+        _er_tables(c); c.execute("DELETE FROM new_product_alerts WHERE telegram_id=?", (str(cust["telegram_id"]),)); c.commit(); return {"ok": True, "on": False}
+    finally: c.close()
+
+@app.post("/api/callback-request")
+def callback_request_create(body: CallbackIn, x_telegram_init_data: Optional[str] = Header(None)):
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust: raise HTTPException(401, "Apri il negozio da Telegram per chiedere di essere richiamato")
+    if cust["blocked"]: raise HTTPException(403, "Non puoi usare questa funzione. Contatta il proprietario del negozio.")
+    if not body.consent: raise HTTPException(400, "Serve il tuo consenso per usare il numero solo per richiamarti")
+    phone = "".join(ch for ch in str(body.phone or "") if ch.isdigit() or ch == "+")[:20]
+    if len([ch for ch in phone if ch.isdigit()]) < 8: raise HTTPException(400, "Inserisci un numero di telefono valido")
+    note = " ".join(str(body.note or "").split())[:300]
+    c = db()
+    try:
+        _er_tables(c)
+        _recent = c.execute("SELECT COUNT(*) n FROM callback_requests WHERE telegram_id=? AND created_at>?", (str(cust["telegram_id"]), int(time.time()) - 86400)).fetchone()["n"]
+        if _recent >= 3: raise HTTPException(429, "Hai già chiesto 3 richiami oggi: scrivici in assistenza")
+        cur = c.execute("INSERT INTO callback_requests(customer_id,telegram_id,name,phone,note,consent,created_at) VALUES(?,?,?,?,?,1,?)", (cust["id"], str(cust["telegram_id"]), str(cust["name"] or "")[:80], phone, note, int(time.time())))
+        c.commit(); rid = cur.lastrowid; oc = _owner_chat_id(c)
+    finally: c.close()
+    if oc: notify_telegram(oc, f"📞 <b>Richiesta di richiamo</b>\n{esc_html(cust['name'] or '')}\nNumero: <code>{esc_html(phone)}</code>" + (f"\nNota: {esc_html(note)}" if note else "") + "\n\nIl numero va usato solo per richiamarlo (consenso dato). Gestisci da Admin → Negozio → Richiami.")
+    return {"ok": True, "id": rid}
+
+@app.get("/api/admin/callback-requests")
+def admin_callback_list(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db()
+    try:
+        _er_tables(c)
+        rows = c.execute("SELECT * FROM callback_requests ORDER BY (status='nuova') DESC, id DESC LIMIT 100").fetchall()
+        return {"items": [dict(r) for r in rows]}
+    finally: c.close()
+
+@app.patch("/api/admin/callback-requests/{rid}")
+def admin_callback_patch(rid: int, body: dict, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    status = str((body or {}).get("status") or "")
+    if status not in ("nuova", "fatta", "annullata"): raise HTTPException(400, "Stato non valido")
+    c = db()
+    try:
+        _er_tables(c)
+        if not c.execute("SELECT id FROM callback_requests WHERE id=?", (rid,)).fetchone(): raise HTTPException(404, "Richiesta non trovata")
+        # privacy: a richiesta chiusa il numero viene cancellato
+        if status in ("fatta", "annullata"):
+            c.execute("UPDATE callback_requests SET status=?, phone='', handled_at=?, handled_by=? WHERE id=?", (status, int(time.time()), admin["username"], rid))
+        else:
+            c.execute("UPDATE callback_requests SET status=? WHERE id=?", (status, rid))
+        log_admin(c, admin["username"], "callback_patch", f"#{rid} {status}"); c.commit(); return {"ok": True}
+    finally: c.close()
+
+@app.get("/api/contest")
+def contest_public():
+    c = db()
+    try:
+        st = get_settings(c)
+        if str(st.get("contest_enabled") or "0") != "1": return {"enabled": False, "items": []}
+        rows = c.execute("SELECT r.referrer_telegram_id tid, COUNT(*) valid, COALESCE(bu.first_name,'') name, COALESCE(bu.username,'') username FROM referrals r LEFT JOIN bot_users bu ON bu.telegram_id=r.referrer_telegram_id WHERE r.bonus_paid=1 GROUP BY r.referrer_telegram_id, bu.first_name, bu.username ORDER BY valid DESC LIMIT 10").fetchall()
+        items = []
+        for i, r in enumerate(rows):
+            nm = (r["name"] or "").strip() or (("@" + r["username"]) if r["username"] else "Cliente")
+            items.append({"rank": i + 1, "name": nm[:40], "valid": int(r["valid"] or 0)})
+        return {"enabled": True, "title": st.get("contest_title", ""), "title_en": st.get("contest_title_en", ""), "prize": st.get("contest_prize", ""), "prize_en": st.get("contest_prize_en", ""), "ends_at": int(float(st.get("contest_ends_at") or 0)), "items": items}
+    finally: c.close()
+
+def _daily_events(st):
+    """Eventi di oggi (Europe/Rome) per post gruppo: tutti gli sport."""
+    import datetime as _dt
+    try:
+        from zoneinfo import ZoneInfo; tz = ZoneInfo("Europe/Rome")
+    except Exception:
+        tz = _dt.timezone.utc
+    now = _dt.datetime.now(tz); start = now.replace(hour=0, minute=0, second=0, microsecond=0); end = start + _dt.timedelta(days=1)
+    ms = [m for m in _matches_list(st or {}) if start.timestamp() <= int(m.get("ts") or 0) < end.timestamp()]
+    ms.sort(key=lambda m: int(m.get("ts") or 0))
+    return ms, now, tz
+
+def _daily_post_text(st, template_override=None):
+    import datetime as _dt
+    ms, now, tz = _daily_events(st)
+    if ms:
+        _lines = []
+        for m in ms[:20]:
+            _t = _dt.datetime.fromtimestamp(int(m["ts"]), tz).strftime("%H:%M")
+            _lines.append(f"{_SPORT_ICON.get(m.get('sport') or 'calcio','⚽')} {_t} {m.get('teams') or ''}" + (f" · {m.get('comp')}" if m.get("comp") else ""))
+        partite = "\n".join(_lines)
+    else:
+        partite = "Nessun evento in programma oggi."
+    tpl = str(template_override if template_override is not None else ((st or {}).get("daily_post_template") or "")).strip()
+    if not tpl:
+        tpl = "📅 Eventi di oggi — {data}\n\n{partite}\n\n🔁 Hai JoyTV in scadenza? Rinnova dal negozio in un tocco, i giorni residui restano.\n🍿 Con JoyTV hai già live, film e serie TV. ⚽ Per il live anche su iPhone/iPad e Smart TV Samsung/LG c'è NOWPTV.\n\n👉 Negozio ed Eventi: {link}"
+    link = "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-gruppo-joytv"
+    text = tpl.replace("{data}", now.strftime("%d/%m/%Y")).replace("{partite}", partite).replace("{link}", link).replace("{ora}", now.strftime("%H:%M"))
+    # testo owner in HTML Telegram: escape tutto, poi grassetto prima riga
+    text = esc_html(text)
+    _first, _sep, _rest = text.partition("\n")
+    if _first: text = f"<b>{_first}</b>" + (_sep + _rest if _sep else "")
+    return text, len(ms)
+
+
+# er (emendamento collage, Giacomo "bello" 2026-12-27): foto unica del
+# post gruppo = poster neon JoyTV di TUTTI gli sport del giorno, sezioni
+# per competizione/sport, loghi originali fonte (hb/ab squadre, lb header),
+# orari e nomi. Logo mancante/rotto -> cerchio con iniziali; generazione
+# fallita -> si invia solo il testo (mai post perso per la foto).
+_DAILY_SPORT_LABEL = {"calcio": "CALCIO", "basket": "BASKET", "tennis": "TENNIS", "motori": "MOTORI"}
+_DAILY_LOGO_CACHE = {}
+
+def _daily_logo(url):
+    url = str(url or "").strip()
+    if not url.startswith("https://"):
+        return None
+    if url in _DAILY_LOGO_CACHE:
+        return _DAILY_LOGO_CACHE[url]
+    out = None
+    try:
+        import httpx as _hx
+        with _hx.Client(timeout=4, follow_redirects=True, trust_env=False) as _cl, _cl.stream("GET", url) as _r:
+            if _r.status_code == 200:
+                _buf = b""
+                for _chunk in _r.iter_bytes(65536):
+                    _buf += _chunk
+                    if len(_buf) > 512 * 1024:
+                        _buf = b""; break
+                if _buf:
+                    from PIL import Image as _Im
+                    import io as _io
+                    _im = _Im.open(_io.BytesIO(_buf)); _im.load()
+                    out = _im.convert("RGBA")
+    except Exception:
+        out = None
+    if len(_DAILY_LOGO_CACHE) > 200:
+        _DAILY_LOGO_CACHE.clear()
+    _DAILY_LOGO_CACHE[url] = out
+    return out
+
+_DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Champions League", "Europa League", "Conference League", "NBA", "Eurolega", "ATP", "WTA", "Formula 1", "MotoGP"]
+_DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Supercoppa Italiana": "IT", "Premier League": "EN", "FA Cup": "EN", "La Liga": "ES", "Copa del Rey": "ES", "Bundesliga": "DE", "DFB-Pokal": "DE", "Ligue 1": "FR", "Coupe de France": "FR", "Champions League": "EU", "Europa League": "EU", "Conference League": "EU", "NBA": "US", "Eurolega": "EU", "ATP": "EU", "WTA": "EU", "Formula 1": "EU", "MotoGP": "EU"}
+
+def _daily_collage_png(st, style=None):
+    """PNG poster eventi di oggi o None (fallback testo).
+
+    Basi fedeli alle prove approvate da Giacomo (2026-12-27 sera):
+    - neon: stadio notturno con riflettori, logo JoyTV con fiamma,
+      banner «Eventi in programma per oggi» + data, righe neon con
+      competizione a sinistra, orario in pillola, loghi squadre grandi
+      sopra i nomi e VS colorato;
+    - elegante: cornice premium scura, «EVENTI DI OGGI» serif con
+      arcobaleno, data in pillola, stesse righe sobrie.
+    Footer entrambe: arcobaleno + «Rainbow Service Shop». Sezioni per competizione/sport solo con eventi quel giorno,
+    logo competizione originale lb, loghi squadre hb/ab; mancanti ->
+    bandiera/iniziali. Nessun canale TV inventato. Max 16 righe."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont, ImageFilter
+        import io as _io, datetime as _dt, math as _math
+        ms, now, tz = _daily_events(st)
+        if not ms:
+            return None
+        elegant = (str(style or (st or {}).get("daily_post_style") or "neon") == "elegant")
+        def comp_of(m):
+            return str(m.get("comp") or _DAILY_SPORT_LABEL.get(str(m.get("sport") or "calcio"), "Eventi")).strip() or "Eventi"
+        def prio(m):
+            c = comp_of(m)
+            return (_DAILY_COMP_ORDER.index(c) if c in _DAILY_COMP_ORDER else 99, int(m.get("ts") or 0))
+        shown = sorted(ms, key=prio)[:16]; extra = len(ms) - len(shown)
+        sections = []
+        for c in _DAILY_COMP_ORDER + sorted({comp_of(m) for m in shown} - set(_DAILY_COMP_ORDER)):
+            rows = sorted([m for m in shown if comp_of(m) == c], key=lambda m: int(m.get("ts") or 0))
+            if rows:
+                sections.append((c, rows))
+        W = 1080; HEAD = 402 if elegant else 392; ROW = 152; GAP = 14; FOOT = 168
+        H = HEAD + sum(ROW * len(r) + GAP for _, r in sections) + (44 if extra else 0) + FOOT
+        img = Image.new("RGB", (W, H), (4, 6, 26))
+        dr = ImageDraw.Draw(img, "RGBA")
+        # --- sfondo: gradiente + stadio (riflettori, spalti, strisce) ---
+        for y in range(H):
+            t = y / max(1, H)
+            if elegant:
+                dr.line([(0, y), (W, y)], fill=(int(6 + 8 * t), int(6 + 6 * t), int(18 + 16 * t)))
+            else:
+                dr.line([(0, y), (W, y)], fill=(int(4 + 14 * t), int(6 + 8 * t), int(34 + 26 * t)))
+        _rb = [(239, 68, 68), (249, 115, 22), (234, 179, 8), (34, 197, 94), (59, 130, 246), (168, 85, 247)]
+        if elegant:
+            # archi arcobaleno angoli + cornice premium
+            for i, col in enumerate(_rb):
+                dr.arc([W - 300 + i * 9, -360 + i * 9, W + 320 - i * 9, 260 - i * 9], 90, 200, fill=col + (150,), width=5)
+                dr.arc([-330 + i * 9, H - 330 + i * 9, 290 - i * 9, H + 290 - i * 9], 270, 20, fill=col + (130,), width=5)
+            dr.rounded_rectangle([18, 18, W - 18, H - 18], radius=34, outline=(190, 180, 220, 170), width=2)
+            dr.rounded_rectangle([26, 26, W - 26, H - 26], radius=28, outline=(120, 110, 170, 90), width=1)
+        else:
+            # spalti laterali + folla (punti deterministici)
+            for side in (0, 1):
+                for k in range(7):
+                    x0 = -260 + k * 26 if side == 0 else W + 260 - k * 26
+                    dr.arc([x0 - 330, 120 + k * 30, x0 + 330, 760 + k * 30], 300 if side == 0 else 120, 60 if side == 0 else 240,
+                           fill=(90, 130, 255, 60), width=3)
+                for i in range(420):
+                    px = (i * 173 + side * 61) % 150; py = 300 + (i * 271) % max(200, H - 520)
+                    x = px if side == 0 else W - px
+                    col = [(255, 210, 120), (140, 200, 255), (255, 150, 210), (220, 230, 255)][i % 4]
+                    dr.ellipse([x, py, x + 3, py + 3], fill=col + (90,))
+            # riflettori: fasci + cluster luci angoli alti
+            for side in (0, 1):
+                cx = 46 if side == 0 else W - 46
+                for k in range(9):
+                    tx = 240 + k * 62 if side == 0 else W - 240 - k * 62
+                    dr.line([(cx, 210), (tx, 470)], fill=(150, 210, 255, 26), width=7)
+                for r in range(4):
+                    for cix in range(6):
+                        x = cx + (cix - 2.5) * 17 * (1 if side == 0 else -1); y = 168 + r * 17
+                        dr.ellipse([x - 6, y - 6, x + 6, y + 6], fill=(235, 248, 255, 235))
+                        dr.ellipse([x - 13, y - 13, x + 13, y + 13], fill=(160, 220, 255, 46))
+            # strisce neon diagonali
+            for i, col in enumerate([(255, 0, 128), (0, 190, 255), (140, 60, 255), (255, 140, 0)]):
+                for k in range(16):
+                    a = max(0, 86 - k * 6)
+                    dr.line([(-80 + i * 46, 300 - k * 2), (300 + i * 44, -30 - k * 2)], fill=col + (a,), width=3)
+                    dr.line([(W + 80 - i * 46, 320 - k * 2), (780 - i * 44, -20 - k * 2)], fill=col + (a,), width=3)
+            # prato in basso
+            for y in range(H - 92, H):
+                t = (y - (H - 92)) / 92
+                dr.line([(0, y), (W, y)], fill=(int(4 + 6 * t), int(10 + 12 * t), int(34 + 20 * t)))
+            for i in range(9):
+                if i % 2 == 0:
+                    dr.polygon([(i * W // 9, H), ((i + 1) * W // 9, H), (W // 2 + (i + 1 - 4.5) * 46, H - 92), (W // 2 + (i - 4.5) * 46, H - 92)], fill=(255, 255, 255, 16))
+        _FONTS = {
+            (True, True, False): ["/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf", "/usr/share/fonts/truetype/noto/NotoSans-BoldItalic.ttf"],
+            (True, False, False): ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"],
+            (False, True, False): ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf"],
+            (False, False, False): ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"],
+            (True, False, True): ["/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"],
+            (True, True, True): ["/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"],
+            (False, False, True): ["/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"],
+            (False, True, True): ["/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"],
+        }
+        def font(sz, bold=False, italic=False, serif=False):
+            for p in _FONTS.get((bold, italic, serif), []):
+                try: return ImageFont.truetype(p, sz)
+                except Exception: pass
+            try: return ImageFont.load_default(size=sz)
+            except Exception: return ImageFont.load_default()
+        def fit(text, sz, maxw, bold=False, italic=False, serif=False):
+            text = str(text or "")
+            while sz > 13 and dr.textlength(text, font=font(sz, bold, italic, serif)) > maxw:
+                sz -= 2
+            fnt = font(sz, bold, italic, serif)
+            if dr.textlength(text, font=fnt) > maxw:
+                while text and dr.textlength(text + "…", font=fnt) > maxw: text = text[:-1].rstrip()
+                text = (text + "…") if text else "…"
+            return text, fnt
+        def grad_box(x0, y0, x1, y1, c1, c2, radius=18, outline=None, width=2):
+            _w, _h = int(x1 - x0), int(y1 - y0)
+            _strip = Image.new("RGB", (_w, 1))
+            for x in range(_w):
+                t = x / max(1, _w - 1)
+                _strip.putpixel((x, 0), tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3)))
+            _mask = Image.new("L", (_w, _h), 0)
+            ImageDraw.Draw(_mask).rounded_rectangle([0, 0, _w - 1, _h - 1], radius=radius, fill=255)
+            img.paste(_strip.resize((_w, _h)), (int(x0), int(y0)), _mask)
+            if outline: dr.rounded_rectangle([x0, y0, x1, y1], radius=radius, outline=outline, width=width)
+        def glow_text(xy, text, fnt, fill, anchor=None, stroke=0):
+            ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            ImageDraw.Draw(ov).text(xy, text, font=fnt, fill=fill + (255,), anchor=anchor, stroke_width=stroke, stroke_fill=(10, 0, 40, 255))
+            img.paste(Image.alpha_composite(img.convert("RGBA"), ov.filter(ImageFilter.GaussianBlur(7))).convert("RGB"), (0, 0))
+            dr.text(xy, text, font=fnt, fill=fill, anchor=anchor, stroke_width=stroke, stroke_fill=(12, 2, 46))
+        def badge(url, name, cx, cy, sz=84):
+            im = _daily_logo(url)
+            if im is not None:
+                im = im.copy(); im.thumbnail((sz, sz))
+                img.paste(im, (int(cx - im.width / 2), int(cy - im.height / 2)), im); return True
+            ini = "".join(w[0] for w in str(name or "?").split()[:2]).upper() or "?"
+            dr.ellipse([cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2], fill=(255, 255, 255, 30), outline=(255, 255, 255, 120), width=2)
+            fnt = font(30, True); dr.text((cx, cy), ini, font=fnt, fill=(235, 238, 255), anchor="mm"); return False
+        def flag(code, x, y, w=76, h=52):
+            dr.rounded_rectangle([x, y, x + w, y + h], radius=9, fill=(255, 255, 255, 255))
+            if code in ("IT", "FR"):
+                cols = [(0, 146, 70), (255, 255, 255), (206, 43, 55)] if code == "IT" else [(0, 85, 164), (255, 255, 255), (239, 65, 53)]
+                for i, col in enumerate(cols): dr.rectangle([x + i * w // 3, y + 2, x + (i + 1) * w // 3, y + h - 2], fill=col)
+            elif code == "ES":
+                dr.rectangle([x + 2, y + 2, x + w - 2, y + h - 2], fill=(170, 21, 27)); dr.rectangle([x + 2, y + h // 4, x + w - 2, y + 3 * h // 4], fill=(241, 191, 0))
+            elif code == "DE":
+                for i, col in enumerate([(0, 0, 0), (221, 0, 0), (255, 206, 0)]): dr.rectangle([x + 2, y + 2 + i * (h - 4) // 3, x + w - 2, y + 2 + (i + 1) * (h - 4) // 3], fill=col)
+            elif code == "EN":
+                dr.rectangle([x + w // 2 - 6, y + 2, x + w // 2 + 6, y + h - 2], fill=(206, 17, 38)); dr.rectangle([x + 2, y + h // 2 - 6, x + w - 2, y + h // 2 + 6], fill=(206, 17, 38))
+            elif code == "US":
+                for i in range(5): dr.rectangle([x + 2, y + 2 + i * (h - 4) // 5, x + w - 2, y + 2 + (i + 1) * (h - 4) // 5], fill=(179, 34, 52) if i % 2 == 0 else (255, 255, 255))
+                dr.rectangle([x + 2, y + 2, x + w // 2, y + h // 2], fill=(10, 49, 97))
+            else:
+                dr.rectangle([x + 2, y + 2, x + w - 2, y + h - 2], fill=(0, 51, 153))
+                for i in range(8):
+                    cx = x + w / 2 + 18 * _math.cos(i * _math.pi / 4); cy = y + h / 2 + 14 * _math.sin(i * _math.pi / 4)
+                    dr.ellipse([cx - 3, cy - 3, cx + 3, cy + 3], fill=(255, 204, 0))
+            dr.rounded_rectangle([x, y, x + w, y + h], radius=9, outline=(255, 255, 255, 180), width=2)
+        def calendar_icon(cx, cy, col=(255, 255, 255)):
+            dr.rounded_rectangle([cx - 24, cy - 20, cx + 24, cy + 24], radius=7, outline=col, width=4)
+            dr.line([(cx - 24, cy - 6), (cx + 24, cy - 6)], fill=col, width=4)
+            dr.line([(cx - 12, cy - 28), (cx - 12, cy - 14)], fill=col, width=5)
+            dr.line([(cx + 12, cy - 28), (cx + 12, cy - 14)], fill=col, width=5)
+            for r in range(2):
+                for cix in range(3):
+                    dr.ellipse([cx - 14 + cix * 12, cy + 2 + r * 11, cx - 8 + cix * 12, cy + 8 + r * 11], fill=col)
+        _giorni = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"]
+        _mesi = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"]
+        if elegant:
+            dr.text((W / 2, 52), "—  P R O G R A M M A  —", font=font(25), fill=(205, 200, 225), anchor="ma")
+            dr.text((W / 2, 92), "EVENTI", font=font(104, True, False, True), fill=(248, 248, 252), anchor="ma")
+            _f = font(104, True, False, True); _di = font(52, True, True, True)
+            _tw = dr.textlength("DI ", font=_di) + dr.textlength("OGGI", font=_f); _x = (W - _tw) / 2
+            dr.text((_x, 238), "DI ", font=_di, fill=(150, 140, 255)); _x += dr.textlength("DI ", font=_di)
+            for ch, col in zip("OGGI", [(59, 130, 246), (168, 85, 247), (236, 72, 153), (249, 115, 22)]):
+                dr.text((_x, 196), ch, font=_f, fill=col); _x += dr.textlength(ch, font=_f)
+            grad_box(216, 316, W - 216, 374, (16, 16, 34), (30, 22, 52), 29, outline=(200, 190, 230, 160))
+            calendar_icon(272, 345)
+            dr.text((W / 2 + 34, 330), f"{_giorni[now.weekday()]} {now.day} {_mesi[now.month - 1]}  •  LIVE", font=font(31, True), fill=(245, 245, 250), anchor="ma")
+        else:
+            # fiamma sopra JoyTV
+            for i, col in enumerate([(255, 60, 0, 150), (255, 140, 0, 170), (255, 205, 0, 190), (255, 0, 150, 120)]):
+                _pts = []
+                for k in range(25):
+                    t = k / 24; x = 300 + t * 500
+                    y = 96 - 58 * _math.sin(t * _math.pi) - i * 7 + 16 * _math.sin(t * 9 + i)
+                    _pts.append((x, y))
+                dr.line(_pts, fill=col, width=15 - i * 3)
+            # pulsante play + JoyTV gradiente con contorno
+            for i, col in enumerate([(0, 190, 255), (170, 60, 255), (255, 0, 150)]):
+                dr.arc([238, 128 + i * 8, 842, 268 + i * 8], 15, 165, fill=col + (220,), width=7)
+            _word = "JoyTV"; _cols = [(255, 205, 0), (255, 110, 0), (255, 0, 140), (0, 190, 255), (140, 80, 255)]
+            _f = font(150, True, True); _x = (W - sum(dr.textlength(ch, font=_f) for ch in _word)) / 2
+            for ch, col in zip(_word, _cols):
+                glow_text((_x, 74), ch, _f, col, stroke=3); _x += dr.textlength(ch, font=_f)
+            dr.text((W / 2 + 70, 232), "T E L E G R A M", font=font(40, True, True), fill=(245, 245, 255), anchor="ma")
+            for sx in (W / 2 - 150, W / 2 + 292):
+                dr.polygon([(sx, 252), (sx + 40, 238), (sx + 14, 264), (sx + 8, 250)], fill=(235, 240, 255))
+            # banner eventi + data
+            dr.rounded_rectangle([44, 288, W - 44, 378], radius=26, fill=(8, 8, 44, 238), outline=(255, 0, 180), width=3)
+            dr.rounded_rectangle([48, 292, W - 48, 374], radius=22, outline=(0, 200, 255, 150), width=2)
+            calendar_icon(104, 334)
+            dr.text((148, 300), "Eventi in programma", font=font(43, True, True), fill=(255, 255, 255))
+            dr.text((330, 342), "per oggi", font=font(36, True, True), fill=(255, 214, 0))
+            grad_box(692, 300, W - 62, 366, (90, 0, 160), (200, 0, 150), 18, outline=(255, 120, 230), width=3)
+            dr.text(((692 + W - 62) / 2, 309), now.strftime("%d/%m/%Y"), font=font(44, True, True), fill=(255, 255, 255), anchor="ma")
+        _pal = [((16, 20, 44), (30, 26, 58))] * 8 if elegant else [((0, 90, 60), (0, 140, 90)), ((150, 0, 60), (210, 0, 90)), ((90, 0, 170), (150, 0, 220)), ((0, 80, 180), (0, 150, 230)), ((180, 70, 0), (230, 110, 0)), ((0, 110, 160), (0, 170, 200)), ((170, 0, 0), (220, 30, 30)), ((150, 60, 0), (210, 100, 0))]
+        _acc = [(190, 190, 215)] * 8 if elegant else [(0, 230, 140), (255, 40, 140), (190, 90, 255), (0, 200, 255), (255, 140, 0), (0, 220, 200), (255, 60, 60), (255, 170, 0)]
+        y = HEAD
+        for si, (comp, rows) in enumerate(sections):
+            c1, c2 = _pal[si % len(_pal)]; acc = _acc[si % len(_acc)]
+            sec_h = ROW * len(rows)
+            # card sezione unica: competizione a sinistra, eventi a destra
+            dr.rounded_rectangle([40, y, W - 40, y + sec_h - 8], radius=24, fill=(7, 10, 40, 238), outline=acc + (235,), width=3)
+            # rail competizione con bordo destro inclinato
+            _rail = Image.new("RGBA", (292, sec_h - 8), (0, 0, 0, 0))
+            _rd = ImageDraw.Draw(_rail)
+            for x in range(292):
+                t = x / 291
+                _rd.line([(x, 0), (x, sec_h - 8)], fill=tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3)) + (255,))
+            _mask = Image.new("L", (292, sec_h - 8), 0)
+            ImageDraw.Draw(_mask).polygon([(0, 0), (292, 0), (292 if elegant else 252, sec_h - 8), (0, sec_h - 8)], fill=255)
+            _rail.putalpha(_mask); img.paste(_rail, (40, y), _rail)
+            dr.line([(332, y + 4), (332 if elegant else 292, y + sec_h - 12)], fill=acc + (255,), width=3)
+            lb = next((m.get("lb") for m in rows if m.get("lb")), "")
+            _cy = y + (sec_h - 8) / 2
+            _logo_ok = False
+            if lb:
+                _im = _daily_logo(lb)
+                if _im is not None:
+                    _px = _im.convert("RGBA").resize((24, 24)); _lum = [0.3 * r + 0.59 * g + 0.11 * b for r, g, b, a in _px.getdata() if a > 40]
+                    _chip = (18, 18, 40, 245) if _lum and sum(_lum) / len(_lum) > 205 else (255, 255, 255, 245)
+                    dr.rounded_rectangle([54, _cy - 50, 148, _cy + 50], radius=18, fill=_chip)
+                    _im = _im.copy(); _im.thumbnail((84, 84)); img.paste(_im, (int(101 - _im.width / 2), int(_cy - _im.height / 2)), _im); _logo_ok = True
+            if not _logo_ok:
+                flag(_DAILY_COMP_FLAG.get(comp, "EU"), 58, int(_cy - 26), 86, 52)
+            _words = comp.split(); _lines = [comp]
+            if dr.textlength(comp, font=font(33, True)) > 158 and len(_words) > 1:
+                _lines = [" ".join(_words[:-1]), _words[-1]]
+            for li, ln in enumerate(_lines):
+                _t, _fnt = fit(ln, 33, 142, True)
+                dr.text((160, _cy + (li - (len(_lines) - 1) / 2) * 40), _t, font=_fnt, fill=(255, 255, 255), anchor="lm")
+            for ri, m in enumerate(rows):
+                ry = y + ri * ROW
+                if ri:
+                    dr.line([(348, ry), (W - 64, ry)], fill=(140, 160, 255, 70), width=2)
+                _t = _dt.datetime.fromtimestamp(int(m["ts"]), tz).strftime("%H:%M")
+                dr.rounded_rectangle([356, ry + 48, 528, ry + 106], radius=18, fill=(10, 10, 44, 235), outline=acc + (255,), width=3)
+                dr.ellipse([372, ry + 64, 404, ry + 96], outline=(255, 255, 255), width=4)
+                dr.line([(388, ry + 80), (388, ry + 69)], fill=(255, 255, 255), width=4)
+                dr.line([(388, ry + 80), (397, ry + 85)], fill=(255, 255, 255), width=4)
+                dr.text((472, ry + 61), _t, font=font(35, True, not elegant), fill=(255, 255, 255), anchor="ma")
+                teams = str(m.get("teams") or ""); parts = [x.strip() for x in teams.split(" - ", 1)] if (" - " in teams and str(m.get("sport") or "calcio") != "motori") else [teams]
+                if len(parts) == 2:
+                    for cx, nm, url in ((622, parts[0], m.get("hb")), (930, parts[1], m.get("ab"))):
+                        badge(url, nm, cx, ry + 54, 86)
+                        _t2, _f2 = fit(nm, 28, 218, True)
+                        dr.text((cx, ry + 104), _t2, font=_f2, fill=(248, 249, 255), anchor="ma")
+                    dr.text((776, ry + 56), "VS", font=font(32, True), fill=(240, 242, 252), anchor="ma")
+                else:
+                    _t2, _f2 = fit(parts[0], 42, 470, True, not elegant)
+                    dr.text((776, ry + 34), _t2, font=_f2, fill=(248, 249, 255), anchor="ma")
+                    dr.text((776, ry + 92), "LIVE", font=font(26, True, True), fill=acc, anchor="ma")
+            y += sec_h + GAP
+        if extra:
+            dr.text((W / 2, y - 6), f"+ {extra} altri eventi nel negozio", font=font(28, True), fill=(215, 222, 248), anchor="ma"); y += 44
+        # --- footer: arcobaleno + Rainbow Service Shop (ref. Giacomo) ---
+        fy = H - FOOT + 16
+        if elegant:
+            dr.rounded_rectangle([40, fy, W - 40, fy + 118], radius=24, fill=(8, 8, 24, 240), outline=(200, 190, 230, 150), width=2)
+            for i, col in enumerate(_rb):
+                dr.arc([86 + i * 8, fy + 34 + i * 8, 286 - i * 8, fy + 134 - i * 8], 180, 360, fill=col, width=8)
+            dr.text((312, fy + 18), "Rainbow", font=font(54, True, True, True), fill=(255, 255, 255))
+            dr.text((318, fy + 80), "Service Shop", font=font(27), fill=(220, 222, 238))
+            for i, (lab, cx) in enumerate((("Telegram", 742), ("Shop", 856), ("Premium", 968))):
+                if i == 0:
+                    dr.polygon([(cx - 22, fy + 44), (cx + 24, fy + 24), (cx + 6, fy + 58), (cx - 2, fy + 44)], outline=(240, 242, 252), width=3)
+                elif i == 1:
+                    dr.rounded_rectangle([cx - 20, fy + 30, cx + 20, fy + 56], radius=5, outline=(240, 242, 252), width=3)
+                    dr.arc([cx - 11, fy + 16, cx + 11, fy + 40], 180, 360, fill=(240, 242, 252), width=3)
+                else:
+                    dr.polygon([(cx - 24, fy + 54), (cx - 24, fy + 30), (cx - 8, fy + 44), (cx, fy + 24), (cx + 8, fy + 44), (cx + 24, fy + 30), (cx + 24, fy + 54)], outline=(240, 242, 252), width=3)
+                dr.text((cx, fy + 66), lab, font=font(22), fill=(220, 222, 238), anchor="ma")
+        else:
+            for i, col in enumerate(_rb):
+                dr.arc([W / 2 - 104 + i * 9, fy - 6 + i * 9, W / 2 + 104 - i * 9, fy + 102 - i * 9], 180, 360, fill=col, width=9)
+            dr.text((W / 2, fy + 58), "Rainbow Service Shop", font=font(44, False, False, True), fill=(255, 255, 255), anchor="ma")
+            dr.line([(150, fy + 126), (W / 2 - 60, fy + 126)], fill=(220, 228, 255, 150), width=2)
+            dr.line([(W / 2 + 60, fy + 126), (W - 150, fy + 126)], fill=(220, 228, 255, 150), width=2)
+            dr.polygon([(W / 2, fy + 118), (W / 2 + 9, fy + 126), (W / 2, fy + 134), (W / 2 - 9, fy + 126)], outline=(235, 240, 255), width=2)
+            for i, col in enumerate([(255, 0, 150), (0, 190, 255)]):
+                _pts = [(x, H - 26 + 18 * _math.sin(x / 130 + i * 2)) for x in range(0, W + 1, 24)]
+                dr.line(_pts, fill=col + (170,), width=5)
+        buf = _io.BytesIO(); img.save(buf, "PNG", optimize=True); data = buf.getvalue()
+        return data if 0 < len(data) < 9 * 1024 * 1024 else None
+    except Exception:
+        return None
+
+def _send_daily_photo(channel, png, caption, reply_markup=None):
+    """sendPhoto collage; caption HTML <=1024. False -> fallback testo."""
+    if not BOT_TOKEN or not channel or not png or len(caption or "") > 1024:
+        return False
+    import httpx as _hx
+    for _try in range(2):
+        try:
+            data = {"chat_id": str(channel), "caption": caption, "parse_mode": "HTML"}
+            if reply_markup:
+                data["reply_markup"] = json.dumps(reply_markup)
+            _r = _hx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto", data=data,
+                          files={"photo": ("eventi-oggi.png", png, "image/png")}, timeout=30)
+            if _r.status_code == 200:
+                return True
+            if _r.status_code == 429 and _try == 0:
+                try:
+                    _wait = min(10, int((_r.json().get("parameters") or {}).get("retry_after") or 2))
+                except Exception:
+                    _wait = 2
+                time.sleep(_wait); continue
+            return False
+        except Exception:
+            return False
+    return False
+
+def _send_daily_post(force=False):
+    c = db()
+    try:
+        st = get_settings(c)
+        if str(st.get("daily_post_enabled") or "0") != "1" and not force: return {"ok": False, "skipped": "off"}
+        channel = str(st.get("daily_post_channel") or "").strip()
+        if not channel: return {"ok": False, "error": "channel_missing"}
+        import datetime as _dt
+        try:
+            from zoneinfo import ZoneInfo; tz = ZoneInfo("Europe/Rome")
+        except Exception:
+            tz = _dt.timezone.utc
+        today = _dt.datetime.now(tz).strftime("%Y-%m-%d")
+        if not force and str(st.get("daily_post_last_date") or "") == today: return {"ok": False, "skipped": "already"}
+        # claim atomico del giorno prima dell'invio (niente doppioni tra istanze)
+        if not force:
+            _claim = c.execute("UPDATE settings SET value=? WHERE key='daily_post_last_date' AND value<>? RETURNING key", (today, today)).fetchone()
+            if not _claim:
+                try: c.execute("INSERT INTO settings(key,value) VALUES('daily_post_last_date',?)", (today,)); _claim = True
+                except Exception: _claim = False
+            c.commit()
+            if not _claim: return {"ok": False, "skipped": "claimed"}
+        text, n = _daily_post_text(st)
+    finally: c.close()
+    _kb = {"inline_keyboard": [[{"text": "📅 Apri Eventi", "url": "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-canale"}]]}
+    # foto collage tutti gli sport + didascalia modello esistente;
+    # qualsiasi problema foto -> post solo testo, mai perso
+    _png = _daily_collage_png(st)
+    _ok = _send_daily_photo(channel, _png, text, _kb) if _png else False
+    if not _ok:
+        _ok = notify_telegram(channel, text, _kb)
+    if not _ok and not force:
+        # invio fallito: libera il giorno per riprovare al prossimo giro
+        try:
+            c = db(); c.execute("UPDATE settings SET value='' WHERE key='daily_post_last_date' AND value=?", (today,)); c.commit(); c.close()
+        except Exception: pass
+    return {"ok": bool(_ok), "events": n, "channel": channel}
+
+@app.post("/api/admin/daily-post/preview")
+def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    tpl = str((body or {}).get("template") or "")[:2000]
+    if tpl and "{partite}" not in tpl: raise HTTPException(400, "Nel modello deve restare {partite}")
+    c = db(); st = get_settings(c); c.close()
+    text, n = _daily_post_text(st, template_override=tpl or None)
+    # anteprima in testo semplice per Admin (niente tag)
+    import re as _re
+    plain = _re.sub(r"</?b>", "", text)
+    import base64 as _b64
+    _imgs = {}
+    for _sty in ("neon", "elegant"):
+        _png = _daily_collage_png(st, style=_sty)
+        if _png: _imgs[_sty] = "data:image/png;base64," + _b64.b64encode(_png).decode()
+    return {"ok": True, "events": n, "text": plain, "photo": bool(_imgs), "images": _imgs, "style": str(st.get("daily_post_style") or "neon")}
+
+@app.post("/api/admin/daily-post/test")
+def admin_daily_post_test(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    out = _send_daily_post(force=True)
+    if not out.get("ok"): raise HTTPException(400, "Invio non riuscito: controlla canale e che il bot sia admin del canale/gruppo")
+    return out
+
+def _daily_post_loop():
+    while True:
+        try:
+            c = db(); st = get_settings(c); c.close()
+            if str(st.get("daily_post_enabled") or "0") == "1" and str(st.get("daily_post_channel") or "").strip():
+                import datetime as _dt
+                try:
+                    from zoneinfo import ZoneInfo; tz = ZoneInfo("Europe/Rome")
+                except Exception:
+                    tz = _dt.timezone.utc
+                now = _dt.datetime.now(tz)
+                try: hour = int(st.get("daily_post_hour") or 9)
+                except Exception: hour = 9
+                if now.hour >= hour:
+                    _send_daily_post(force=False)
+        except Exception:
+            pass
+        time.sleep(1800)
+
 @app.get("/api/broadcast/segments")
 def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
@@ -6100,7 +6825,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214eq", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214er", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -6112,7 +6837,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214eq"
+    out["version"] = "20261214er"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -6250,7 +6975,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214eq", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214er", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
