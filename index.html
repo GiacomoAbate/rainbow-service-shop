@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214es">
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214et">
 <title>Rainbow Service Shop</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
@@ -162,10 +162,10 @@ nav.tabs button.on .ic{background:rgba(23,18,5,.16);border-color:rgba(23,18,5,.2
 .pbar.off i{background:#3a3a4d}
 .chbars{display:flex;align-items:flex-end;gap:3px;height:96px;margin-top:10px}
 .chcol{flex:1;min-width:0;text-align:center}
-.chval{font-size:9px;color:var(--mut,#9a9ab0);white-space:nowrap;overflow:hidden}
+.chval{font-size:11px;color:var(--mut,#9a9ab0);white-space:nowrap;overflow:hidden}
 .chbar{background:linear-gradient(180deg,#f5c542,#b8860b);border-radius:5px 5px 0 0;min-height:3px}
 .chbar.alt{background:linear-gradient(180deg,#57c98a,#2e8b57)}
-.chday{font-size:9px;color:var(--mut,#9a9ab0);margin-top:3px;white-space:nowrap;overflow:hidden}
+.chday{font-size:11px;color:var(--mut,#9a9ab0);margin-top:3px;white-space:nowrap;overflow:hidden}
 .hrow{display:flex;align-items:center;gap:8px;margin-top:7px}
 .hrow .hl{flex:0 0 34%;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hrow .htrack{flex:1;min-width:0;height:14px;border-radius:99px;background:#23232f;overflow:hidden}
@@ -437,14 +437,14 @@ mark.hl{background:#f5c542;color:#111;border-radius:4px;padding:0 2px}
 img{height:auto}
 /* es: screenshot fixes phone both themes */
 .banner{aspect-ratio:1200/678;object-fit:cover;object-position:center}
-#sortRow{display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px}
-#sortRow select{width:100%!important;min-width:0;margin:0;padding:9px 6px}
+#sortRow{display:flex;align-items:center;gap:8px}
+#sortRow select{width:auto;max-width:190px;margin:0;padding:9px 8px}#resCount{margin-left:auto;white-space:nowrap}
 #resCount{text-align:right;white-space:nowrap}
 .grid{align-items:start}
 .card .sp{display:none}
 .card.row{flex-direction:row;align-items:center;gap:10px}
-.card .acts .shb{position:static;flex:0 0 44px;width:44px;height:44px;min-height:44px}
-@media(max-width:390px){#sortRow{grid-template-columns:auto minmax(0,1fr) auto}}
+
+.evbell{flex:0 0 44px!important;width:44px!important;max-width:44px;height:44px!important;min-height:44px}.mchip{min-height:44px}.dclose{width:44px;height:44px}.sclear{width:44px;height:44px}
 </style></head><body><script>try{var _t=localStorage.getItem('shop_theme'); if(!_t&&window.Telegram&&Telegram.WebApp)_t=Telegram.WebApp.colorScheme; if(_t==='light')document.body.classList.add('light');}catch(e){}</script>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);color:#f5f5f8;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -477,11 +477,8 @@ img{height:auto}
  <div class="card" style="text-align:center;padding:22px"><div style="font-size:40px">🎧</div>
  <b id="supHelp">Hai bisogno di aiuto?</b><p class="mut" id="supSub">Contattaci e il nostro team ti risponderà il prima possibile.</p>
  <button id="supBtn" onclick="openSupport()" style="width:100%">💬 Scrivi all'assistenza</button><p class="mut" id="supNote">Per credenziali, rinnovi e domande: ti rispondiamo in chat.</p><p class="mut hidden" id="supHours"></p></div>
- <button class="sec" id="supChoiceBtn" onclick="openChoice()" style="width:100%;margin-bottom:6px;min-height:48px">🧭 Quale servizio fa per me?</button>
  <button class="sec" id="supGuideBtn" onclick="openGuide()" style="width:100%;margin-bottom:6px;min-height:48px">📺 Come si installa</button>
-  <button class="sec" id="supCompareBtn" onclick="openCompare()" style="width:100%;margin-bottom:6px;min-height:48px">⚖️ Confronta i servizi</button>
   <button class="sec" id="supNewBtn" onclick="toggleNewAlert(this)" style="width:100%;margin-bottom:6px;min-height:48px">🔔 Avvisami dei nuovi prodotti</button>
- <button class="sec" id="bigTextBtn" onclick="toggleBigText()" aria-pressed="false" style="width:100%;margin-bottom:6px;min-height:48px">🔠 Testo grande</button>
  <button class="sec" onclick="openAnnouncements()" style="width:100%;position:relative;margin-bottom:6px"><span data-i18n="anntitle">📢 Annunci</span><span id="bellBadge2" class="bdg" style="display:none"></span></button>
  <h2 id="faqTitle">❓ Domande frequenti</h2><div class="card" id="faqBox"><div class="skel" style="height:18px;margin:8px 0"></div><div class="skel" style="height:18px;margin:8px 0"></div><div class="skel" style="height:18px;margin:8px 0"></div></div>
  <button class="sec" onclick="show('catalog')" style="width:100%;margin-top:6px" data-i18n="backshop">Torna al negozio</button></section>
@@ -535,7 +532,7 @@ img{height:auto}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214es';sc.src='/static/shop.js?v=20261214es';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214et';sc.src='/static/shop.js?v=20261214et';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 <input type="file" id="proofFile" accept="image/*" style="display:none" onchange="if(this.files[0])uploadProof(this.files[0]); this.value='';">
 </body></html>
