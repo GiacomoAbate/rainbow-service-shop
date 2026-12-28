@@ -1184,6 +1184,7 @@ def _init_db_background():
         try:
             init_db()
             _repair_owner_provenance_once()
+            _repair_direct_provenance_once()
             try:
                 import dbconn as _dbc_mig
                 _dbc_mig.migrate_to_pg()
@@ -1924,13 +1925,6 @@ def _record_provenance(tg_id, channel, target="", via="miniapp"):
             # link, cosi il primo link tracciato (es. gruppo-joytv del
             # proprietario) diventava Primo e cancellava la storia.
             _row = c.execute("SELECT COALESCE(source_channel,'') sc, COALESCE(provenance_reset_at,0) reset_at FROM bot_users WHERE telegram_id=?", (str(tg_id),)).fetchone()
-            _preexisting = bool(_row)
-            if not _preexisting:
-                try: _preexisting = bool(c.execute("SELECT 1 FROM customers WHERE telegram_id=? LIMIT 1", (str(tg_id),)).fetchone())
-                except Exception: pass
-            if not _preexisting:
-                try: _preexisting = bool(c.execute("SELECT 1 FROM admins WHERE telegram_id=? LIMIT 1", (str(tg_id),)).fetchone())
-                except Exception: pass
             c.execute("INSERT INTO bot_users(telegram_id,last_seen) VALUES(?,?) ON CONFLICT(telegram_id) DO NOTHING",
                       (str(tg_id), now))
             if ch == "diretto":
@@ -1938,15 +1932,13 @@ def _record_provenance(tg_id, channel, target="", via="miniapp"):
                           (now, str(tg_id)))
                 c.commit(); return
             if _row is None or not str(_row["sc"] or ""):
-                if _preexisting and not int((_row["reset_at"] if _row else 0) or 0):
-                    # Gia conosciuto prima di questo link: primo arrivo
-                    # diretto (data ignota = 0, nessuna data inventata),
-                    # il link resta Ultimo + storico.
-                    c.execute("UPDATE bot_users SET source_channel='diretto',source_target='diretto',source_at=0,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
-                              (str(tg_id),))
-                else:
-                    c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=?,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
-                              (ch, tgt, now, str(tg_id)))
+                # fi: una riga bot_users/customers gia esistente NON prova
+                # un arrivo diretto precedente (puo nascere da identita
+                # gruppo/backfill): se nessun Primo e registrato, il primo
+                # link tracciato E il Primo (es. gruppo-joytv). Il Diretto
+                # vero viene registrato all'apertura senza link qui sopra.
+                c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=?,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
+                          (ch, tgt, now, str(tg_id)))
             c.execute("UPDATE bot_users SET last_source_channel=?,last_source_target=?,last_source_at=? WHERE telegram_id=?",
                       (ch, tgt, now, str(tg_id)))
             # Stesso clic bot->mini app entro 2 minuti = un solo arrivo.
@@ -1985,6 +1977,42 @@ def _repair_owner_provenance_once():
                 c.execute("UPDATE bot_users SET source_channel='diretto',source_target='diretto',source_at=0 WHERE telegram_id=?", (_tid,))
                 log_admin(c, "sistema", "provenance_repair", f"proprietario {_tid}: primo canale ripristinato Diretto")
             c.execute("INSERT INTO settings(key,value) VALUES('ff_owner_direct_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+            c.commit()
+        finally:
+            c.close()
+    try: _db_retry(_w)
+    except Exception: pass
+def _repair_direct_provenance_once():
+    """fi una tantum: Primo=Diretto con source_at=0 era sintetico (ff:
+    'gia conosciuto' dedotto da una riga esistente, anche da identita
+    gruppo). Se lo storico ha arrivi tracciati, il Primo vero e il piu
+    vecchio (es. gruppo-joytv). Proprietario escluso: il suo Diretto e
+    reale. Diretto con data vera (source_at>0) mai toccato."""
+    def _w():
+        c = db()
+        try:
+            _source_tables(c)
+            if c.execute("SELECT value FROM settings WHERE key='fi_direct_repair_v1'").fetchone():
+                return
+            _owners = set()
+            if str(OWNER_TELEGRAM_ID or "").strip(): _owners.add(str(OWNER_TELEGRAM_ID).strip())
+            try:
+                for _r in c.execute("SELECT telegram_id FROM admins WHERE role='owner' AND telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
+                    _owners.add(str(_r["telegram_id"]))
+            except Exception: pass
+            _fixed = 0
+            _rows = c.execute("SELECT telegram_id FROM bot_users WHERE COALESCE(source_channel,'')='diretto' AND COALESCE(source_at,0)=0 AND COALESCE(provenance_reset_at,0)=0").fetchall()
+            for _r in _rows:
+                _tid = str(_r["telegram_id"])
+                if _tid in _owners: continue
+                _first = c.execute("SELECT channel,target,at FROM source_touches WHERE telegram_id=? AND COALESCE(channel,'') NOT IN ('','diretto') ORDER BY at ASC, id ASC LIMIT 1", (_tid,)).fetchone()
+                if not _first: continue
+                c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=? WHERE telegram_id=? AND COALESCE(source_channel,'')='diretto' AND COALESCE(source_at,0)=0",
+                          (_first["channel"], _first["target"] or "", int(_first["at"] or 0), _tid))
+                _fixed += 1
+            if _fixed:
+                log_admin(c, "sistema", "provenance_repair", f"primo canale corretto dallo storico per {_fixed} utenti (Diretto sintetico -> primo link)")
+            c.execute("INSERT INTO settings(key,value) VALUES('fi_direct_repair_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
             c.commit()
         finally:
             c.close()
@@ -3666,7 +3694,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fh"
+_REF_CARD_VERSION = "20261214fi"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -3817,6 +3845,102 @@ def referral_send(body: dict = None, x_telegram_init_data: Optional[str] = Heade
     _log_event("customer:" + _tid, "referral_card_sent", "immagine invito + messaggio con link inviati in chat")
     return {"ok": True, "deduped": False, "code": code, "link": link}
 
+
+def _utf16_len(_s):
+    return len(str(_s).encode("utf-16-le")) // 2
+
+def _send_contact_mention(recipient, tid, name):
+    """fi: profilo cliente con entity text_mention esplicita (tappabile
+    anche per chi il bot non conosce), fallback HTML tg://user."""
+    _name = str(name or "Cliente")[:64]
+    _head = "💬 Profilo cliente\n"
+    _text = (_head + _name + "\n"
+             f"ID {tid} · nessun username Telegram\n"
+             "Tocca il nome per aprire il profilo e scrivergli.")
+    _entities = [
+        {"type": "bold", "offset": _utf16_len("💬 "), "length": _utf16_len("Profilo cliente")},
+        {"type": "text_mention", "offset": _utf16_len(_head),
+         "length": _utf16_len(_name),
+         "user": {"id": int(tid), "is_bot": False, "first_name": _name}},
+    ]
+    try:
+        import httpx as _hx
+        _r = _hx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+                      json={"chat_id": recipient, "text": _text, "entities": _entities},
+                      timeout=10)
+        if _r.status_code == 200:
+            return True
+        print("CONTACT MENTION entities failed:", _r.status_code, _r.text[:200], flush=True)
+    except Exception as _e:
+        print("CONTACT MENTION entities error:", repr(_e), flush=True)
+    _html = ("💬 <b>Profilo cliente</b>\n"
+             f'<a href="tg://user?id={tid}">{esc_html(_name)}</a>\n'
+             f"ID {tid} · nessun username Telegram\n"
+             "Tocca il nome per aprire il profilo e scrivergli.")
+    return notify_telegram(recipient, _html)
+
+def _lookup_username_live(tid):
+    """fi: username dal vivo via getChatMember nei gruppi noti e
+    getChat(id). Se trovato lo salva (bot_users + group_identities)
+    cosi' la scheda si completa subito. Ritorna (username, nome)."""
+    if not BOT_TOKEN:
+        return "", ""
+    try:
+        import httpx as _hx
+        _chats = []
+        try:
+            _c = db(); _st = get_settings(_c); _c.close()
+            _ch = str(_st.get("daily_post_channel") or "").strip()
+            if _ch:
+                _chats.append(_ch)
+            try:
+                _known = json.loads(_st.get("daily_post_known_chats") or "[]")
+            except Exception:
+                _known = []
+            for _x in _known if isinstance(_known, list) else []:
+                if isinstance(_x, dict) and str(_x.get("type") or "") in ("group", "supergroup"):
+                    _xid = str(_x.get("id") or "").strip()
+                    if _xid and _xid not in _chats:
+                        _chats.append(_xid)
+        except Exception:
+            pass
+        _found_name = ""
+        _calls = [("getChatMember", {"chat_id": int(_ch) if re.fullmatch(r"-?\d+", _ch) else _ch,
+                                     "user_id": int(tid)}) for _ch in _chats]
+        _calls.append(("getChat", {"chat_id": int(tid)}))
+        for _method, _payload in _calls:
+            try:
+                _r = _hx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{_method}",
+                              json=_payload, timeout=8)
+                _d = _r.json() if _r.status_code == 200 else {}
+            except Exception:
+                continue
+            _res = (_d or {}).get("result") or {}
+            _u = (_res.get("user") or _res) if isinstance(_res, dict) else {}
+            if not isinstance(_u, dict):
+                continue
+            _uname = str(_u.get("username") or "").strip().lstrip("@")
+            _nm = " ".join(x for x in [(str(_u.get("first_name") or "")).strip(),
+                                       (str(_u.get("last_name") or "")).strip()] if x)
+            _found_name = _found_name or _nm
+            if _uname and re.fullmatch(r"[A-Za-z0-9_]{3,64}", _uname):
+                try:
+                    _c = db()
+                    ensure_identity_tables(_c)
+                    _c.execute("INSERT INTO group_identities(telegram_id,username,first_name,chat_id,updated_at) VALUES(?,?,?,?,?) "
+                               "ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, "
+                               "first_name=COALESCE(NULLIF(excluded.first_name,''),group_identities.first_name), updated_at=excluded.updated_at",
+                               (str(tid), _uname, _nm or None, "", int(time.time())))
+                    _c.execute("UPDATE bot_users SET username=? WHERE telegram_id=?", (_uname, str(tid)))
+                    _c.commit(); _c.close()
+                    _cache_bust("customers_list", "customers_list_helper", "dashboard")
+                except Exception:
+                    pass
+                return _uname, _nm
+        return "", _found_name
+    except Exception:
+        return "", ""
+
 _CONTACT_LINK_LAST = {}
 _CONTACT_LINK_LOCK = threading.Lock()
 
@@ -3866,12 +3990,19 @@ def admin_customer_contact_link(body: dict = None, authorization: Optional[str] 
         if time.time() - _last < 10:
             return {"ok": True, "bot_sent": True, "deduped": True,
                     "url": "https://t.me/RainbowServiceShopBot"}
-    _label = esc_html(_name or "Cliente")
-    _text = ("💬 <b>Profilo cliente</b>\n"
-             f'<a href="tg://user?id={_tid}">{_label}</a>\n'
-             f"ID {_tid} · nessun @username\n"
-             "Tocca il nome per aprire il profilo e scrivergli.")
-    if not notify_telegram(_recipient, _text):
+    # fi: prima di dire "nessun username", ricerca dal vivo (gruppi noti
+    # + getChat): Giacomo segnala che dovrebbero averlo tutti, e il
+    # backfill in background puo' non averli ancora raggiunti.
+    _live_uname, _live_name = _lookup_username_live(_tid)
+    if _live_uname:
+        return {"ok": True, "username": _live_uname, "url": "https://t.me/" + _live_uname}
+    _name = _name or _live_name
+    # fi: menzione con entities text_mention esplicite. Il link HTML
+    # tg://user?id=... viene scartato in silenzio da Telegram per chi
+    # non ha mai contattato il bot / non e' conosciuto (caso maxxxxy
+    # abc: nome non tappabile, gli altri si'). Niente "@username" nel
+    # testo: Telegram lo linkava all'account @username.
+    if not _send_contact_mention(_recipient, _tid, _name or "Cliente"):
         raise HTTPException(502, "Non sono riuscito a mandarti il profilo nella chat del bot: riprova")
     with _CONTACT_LINK_LOCK:
         if len(_CONTACT_LINK_LAST) > 500:
@@ -4613,7 +4744,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fh", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fi", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -27794,7 +27925,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fh", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fi", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -27806,7 +27937,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fh"
+    out["version"] = "20261214fi"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -27949,7 +28080,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fh", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fi", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
@@ -28004,11 +28135,19 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
         except Exception:
             touches = {}
         _canon_tids = {p["telegram_id"] for p in _canonical_people(c) if p["telegram_id"]}
+        # fi: il proprietario compare in provenienza (Giacomo: "io non
+        # compaio piu") ma resta fuori dai conteggi Utenti/canali.
+        _owner_tids = set()
+        if str(OWNER_TELEGRAM_ID or "").strip(): _owner_tids.add(str(OWNER_TELEGRAM_ID).strip())
+        try:
+            for _or in c.execute("SELECT telegram_id FROM admins WHERE role='owner' AND telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
+                _owner_tids.add(str(_or["telegram_id"]))
+        except Exception: pass
     finally:
         c.close()
     out = []
     for r in rows:
-        if str(r["tid"]) not in _canon_tids:
+        if str(r["tid"]) not in _canon_tids and str(r["tid"]) not in _owner_tids:
             continue
         if ch and r["ch"] != ch:
             continue
@@ -28034,6 +28173,7 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
                     "source_at": int(r["source_at"] or 0), "last_seen": int(r["last_seen"] or 0),
                     "last_channel": r["last_ch"] or "", "last_target": _tlabel(r["last_target"], r["last_ch"]) if r["last_ch"] else "",
                     "last_at": int(r["last_at"] or 0), "touches": _hist,
+                    "is_owner": str(r["tid"]) in _owner_tids,
                     "buyer": int(r["paid_orders"] or 0) > 0,
                     "paid_orders": int(r["paid_orders"] or 0)})
         if len(out) >= 200:
