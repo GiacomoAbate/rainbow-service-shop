@@ -2778,6 +2778,212 @@ def event_ics(ts: int = 0, teams: str = "", comp: str = "", lang: str = "it", sp
 # dentro (testo, importo, QR personale e link scritto). Niente immagine
 # + testo separati nella condivisione. QR generato sul server per il
 # codice personale: inquadrandolo il referral viene riconosciuto.
+# ez: font incorporato (subset DejaVu Sans, licenza libera) con glifo euro:
+# sul server slim non ci sono font di sistema e il default Pillow mostrava
+# un quadratino al posto di €. Bytes decompressi una sola volta in cache.
+_FONT_B64 = {
+    False: (
+    "eNqNWglcVEfS7+r33gzIfUlco4AjYGKU6Ih4IZoYQwxGEhUVL4bbA1DQGETFGw1BVA4jIhIFQ5CwBF0X0LgqUUA0q2FJQtD1YL2N"
+    "sq4bEeb1fNVvBsTE328/hp73uru6uqq6+l/Vbx4BQogNWUsEsuTdCe9MJA/gPUI8NmJrv3cDp0yd8HHAcqwXYd313anT3/Is8KvG"
+    "ei3WsyePn+afHH4hixDPEELo9ilTvYYuYDZ/JQQ+wf6gsBjdkndT3wslRGjFekGULmEJUeOHePB+y6jFiZH7iz4cRYiE/F0PRkfo"
+    "wj1nBUzBPj2W4dHYYLVP/QT5DcN6/+iYZZ8kBkxXYf0iztd3cVyYLsYrYikhYia22cfoPllCaoVTeD+Tyxuri4kgSI3zBeKXaklc"
+    "wjJDMwnGutJPuO50XoVu05qF823G/Je4mHFicq390sjO69Mf9QHWs8wvY9WMUGL8w3HqGNaHEGv29Mf2D61nKZy6/6UoLVuEaWQg"
+    "iSaWv+s3IyIB0Rq2Ewl110q7kWVf41X4iURSexTLQiUIZiKl4lps5HJ2Dg6MfCecjCOuriUqR+YIOeoYaDHKxP/ECzg+FYd4g7dQ"
+    "Ss6ojpA8yZkUq3PIUpUvWUe15IzgQsqwFIiE+GJ/E9Ln0RYSjtdmWo4SOZMULNexZGPJxRKOhfNJx1KEJRXLOqRtxZLHeXQW0Y9k"
+    "oBVTpERiK60mdVI2SVC9hldrUifmkDqVFusiqaNzeDFkS37YvhzbbyONHq8BJEFsMF6ldGxzJClii6FdaiblnKf6LpkgJRFfbNPj"
+    "dQ7XhcuM1xplfmJ4gHoVi7dJEo6tEiPJUrwuFR+QpfQS8eL3kj2poiPJKTrS0CzuN96r60kVbxdvKvRVnE6YhPWBJE7QEB/sKxWP"
+    "o71SSRBeR/N7UUtmSs5AaDmI/GqcHxIU3a2NOqOeoxVdUH4uE5dDkWWkoUaZC/ny+VHmcLQbX4NysQK0aF90ElL2YqFpf2x73q4i"
+    "9AC6e5Hx2v2e4P6SE2RLxUW4J3GPcsRvUK4i2a7sB1c+JVlDTpI6cp78QJrINXKXPCCPyTNXR9derv1cSwwGhfIkqe2iuGOicOik"
+    "MFw3fGHIMXxuyDCkGVIMaw1rDImGhGuzr824NuXq2T/slZf9OeFnIPEjSaQGnCAMlsI2KIaLcBeeURW1p640kEbRXbSBtgquwnwh"
+    "XqgS2kRz0UUcJr4rzhYzJXPJXZojfSYdkc5L11WvqN5U+aqmqmJVa1S5qiOqO2oLtb86UX1UXae+b0bMXM38zILMYsySzbaZ5Zsd"
+    "Nas2azC3MB9tHmW+y7zO/G6PAT0m9ZjTY0WPHT3yevzQ4z8WLhZTLJIt8iyaLNot+1oOtZxiGWe5zbLQ8ifLm1bOVu9aTbfSWcVY"
+    "JVptstphtdeqyOqI1Umr81Y/Wd2wemxlsLa07mM9zHqtda71V9ZnrK9bP7KxsOltM8BmpM0kmxk2UTbrbL62qbVptGm1fdV2uO0E"
+    "26nKqkWybDFSKsBVQwR1sHOzc3ezc4sUiT5B6K2/ybLV1m2P43GvUfDm5FIjUpoT4q510thp7QSNAN719fWO+50YkxrlpWwPRCDZ"
+    "GaGY3lVokSvYaZCvxg7iimn/YqRqpAN5Qbo8BFBn6QTSuSCdm+BmAW4OWsHNyU0pGgeleLspRXRmV6aB+4Ro6L8gPwpGsC8+grFs"
+    "T3R+FGuO+iKanYGQaewELIgUNrFyIYXpYB/T5bDy3SwU8njZDR/kwD7up8WsQYxRORI3MoB44cwaYTB4evcFZ7vB4D1suI+31gkr"
+    "Ttho1xecHFVqwc4arz2d7cZivwc9Eg4LflgYeSnuSt0v58Pnlk6d+uc5LT+2/Bi+bOXS68nrklgDDKKDBh0ZNx6gtn9J9oHj1vfv"
+    "iC69//z6YJFN1xzJ/araBvdJjtXCmUEhjWyKXWzwzGjE7aWGFvVrUiuxIM5EQzyJFmXrp8KJtUOH47yeQ3uiMJp+Hihj93Z3LWgc"
+    "uvVJl2aEhc2YHhY2Pa/q2N78qmP6XUFhoTNmhIULQ/L1wfkueceP7dtXWUV3ZG5cn5W1fkNW8uVjx5qbjx1vprqs9RszMzeuy05+"
+    "9h+VVfOxb39pPl51GddqnaFFYiibOXkTpVLMgbP7mMNY8NGqqBo0ntag6Ue4/RQraof25CbUKILC49nT/5E//+B7LAn0o99SVVlG"
+    "zwVnfXr0vzb8m32/efObQ/9ZMbVw+oy8CQs2jBY0H34xc+dpv3E0XW6bVR+/kbE1rCVj1gxw+Gnt9TC/1WP2n+nf/6jXkLiZ2ige"
+    "pdDfIE7xN8Xb0NOMbsb7ythjmqSyJ1ZYUVEnR3tnjQf1HmbvQ5M2r9+wKT87K3OXyv4WG3v7Nht98z6cvXYVvnvARxbgyDjjSAdt"
+    "T3snR6rWDLf3HkYLcFBWdv6mDRtU9g/YmKvX2Kj7N+HM7dtwmo/zpZOEarSUHVasQO2OEkmeg8BHwh3jLlSz3RA1ipXFs7JREMV2"
+    "j4LAeAgUr56uDq1nKZBYH1p9OqweEllKPfJqwsjZLInoEagZ7gm+l7zd7IRSOkhuKJIb6CBJlBuK+U0xHcRnzzPYQzVhPAvw0Trh"
+    "/mltKFj3ESthJ2Ec7w+HqzSZbuC2ckCG4bS3fJNuKMCeZuwuxZGCMlLT3NDAmJIDGN6i5SbroqdRs2K5DQ38LAa9IsXQIqabPBZ9"
+    "ldrZ2muH2tvZUs+hxM6WoD/gN03N3bsX//fu7QBz9rSjgz0FcymQXWDnsVxAploYBtp8lsA2sxSWAGmQCCshDee+jhErGOfugTK5"
+    "2Une7lpuBQaT0IoR52CSvqBYTPCv8G9vLEbqbKSehNK8igiFZN7DiY+yYdEH1d5jQTtU5JtZRWArPaUPwHm0uslfbp7f8MnKf8y8"
+    "A47vzO7FnhQXF6+AHaNidr23Ivutt88PGXrn9JzCJX3YfeSfi9omIP8BPLfCHSC69fPguGHchgPB23jzwnSC344D7CK7M69m4bTa"
+    "mBM1lYWlR7PyDnw+9UR8Qt2sW2C5TXB3+W77lcfu7tVDhmanb8w6uGJJQlJ/jyOurpfKVx3isBuOehWgFSj3RXMESq0dB2DuC4KK"
+    "UWDerLGxTp4nuetbhAt6bRHLh5Bqoze0iOE4so9xte24VMQJka+74FzeK0IvOf+NmW+0Q3/2D/ZoXnV08MlFX5879/WHX0yTGovZ"
+    "Thsb9vDev9l/XV3rh7x5NDf3aH8PlCcd+Wcr69//RawCZetToXNCjSv3BLehPWnBln37tmAB84A9AbUNNqPLF10HibXeYDJ7CIHQ"
+    "O2CPMLpq/xfHjn2xv4omVvT3YI/Zoxlz2aP7t9g9xTdCobAv1w4zEDEatVMp2oEG3IqEk/KNBmCyVmoMal8nDUSvTUUZUxUZNQra"
+    "d0dOjlT9tQp2qpUV1fTrj9jl0EmApqGp2wsLt28/WMgK1+8ghn9eZTvW7TzAnj59yp4W+O/YsD4jY/2GHfRMTkpKzp7NKTlBruVr"
+    "D1+8eHhtuWu/s+lNd+40pZ8F3bL165dhIUYkFVNQnle4zXyUVbB3MGEn0Rrt1M8DOudHYa8H5L6PlhpVvvga6wDbGyCAHfuG3QzI"
+    "hbEma7qgnRBt7IPmgM39W9BT2Uv72Oy+dFenLfnceGaCalFjjMw+ShR30rQ2NPC9LmoYj8kcPxQKc457CoWCIg0cR5BGburCkiYy"
+    "T2oWD3L7m1Mn8AapuaNNNGtnEhVa2Q6WcRQuHYRLyLUJQqRmYb8pz0BP5J8miXLSdibsL2otfpGfgzdwhgqJqBJajzKvg8zrKMRw"
+    "LTIwiJehBQVuQZ6LOGhw0fzgxc3OF9UGI5UagxWk1Nef+duI4OCR2g2LpxzWzTsVVXHVP3iml6eZSsUY7MiJWB80y3vekFmxE98+"
+    "PnLE6X0BW4OCvLx7OY0ZxmdMYbnqpdJ+9KEAVLybdwBfOA9TuPPWGhMET4/+XApjuOkp8jjprOKu5WkMPcPR5URn9DdbgvptW5WU"
+    "tn1lYjp1G7MnquSnnw9F5Y5O31noNy6aNZYl3QjZ+01CzAJw3LvuWXTwatb0eSWrWLt285Y16+Cjb/8Bi5Len8JOszu0V/qBgm2f"
+    "FRYw/8nvPautbX8/YIPs2vPqN4uOB25IHT8ukv3l1D52b2F0zIwP43RRG1avhve+PQqTVienlOaH3kpiz9hFTOyJLUacaAVreihY"
+    "wyFfwDyMHmcPqTtLuklH/rBFnr+lUbKWewml7QMhma3DlajDvfgAx5lh3HNVopXRRF037m7dt5kbZMCEA3v3HmDHYWDmjh2ZzIKK"
+    "t9vXrsoqZK0d8h1aJ19JSf1sE41kY+Pily45ePKbrfsdXes/r/2Fe14CZiOe6AG9sMKRxoQuw32crLsqPSXPyNvrDYS1gi2Q9bcj"
+    "F/66kX3NVsJmmLr5Vym0cf48VsN+Zk2sZt78Bn9/2AdREA373kXdURupzKQN6mLale5uyvU1gIwn6Jwu7DqrZ2/huHLIZtEskOkk"
+    "r44V8AoMhjfA+SDbxdZi5pKN8nLrpCI/CxMOm0qdUCb/idbII2mbfiyH2YnFckuxiV6D9Obd6DV1QrC8hAbKZec4qX+x7GOyBEc3"
+    "RHh3JTdARzMZQHTubhqxmh2l9svZrXy2ny2HVJi3E9RxS/Sp7CH7FRzAflFRI+w4KCdPnQ67IQZiYbf/xJ/mh7Dv2SX2A/venRjl"
+    "kkab9MBQjBmNktzXnaP/PHdO7oeCybk0vH0g18lEDxnG3AHpkQ4p2nleZshmkUqPkZOtyhQ9685daJnstzkWyTLY4yfF2adNsy40"
+    "ZgFIC27cLZVJ80CUewt/Yr/JWj71VrpC9te30L/LQ0w25KMko6xo7XP0J/185IzJgrFf5YL9ltzGyJJnjhrOFwbBakiGQWdYcj1L"
+    "/k5q1JsJbe0DJRc9nmXbr3faQdu5PugfdopAYEuzv2Ot8kIc0+EiXm8fKF7vcOH4wVep6XmexJdEq2RInsblUb4Fz8tMBuHyZQBm"
+    "uAyj4BO2hZ1lZ3haKAWwCnaT3WIV4A9/gt7gX8BmszwO8VCAARFDIjH6rZim+K2D4rddWw9TEXEgyggZLC0nJ42NgNoOPk0HOyd5"
+    "yX/fmbJ558GW5is35CIuLWszSdvnRWkdjFn+c5npCzL7QY8nV9w0tkaRYTRX4dIfJW//O7vyiFIoBB2XW9FDz7aZ5Jcw30DpX1Vy"
+    "LGcHfjYbqJwhXTl8dOkkpI1PGnuh6W+TUj+5fA5qgeg3yFvZzqysnfR4z+1rWDQkZ4fKW6XGH39Oq6JT5IcpGzZswpXjGet+1M3T"
+    "hBxKgHV5STrnBZ3JgeifcH5+4eEVB1fe+IldYbcXPlqb9CD+6+MpOUk3zoHzfxf8IhWc8Rm+9uOwCJdeA5uONl170+viOxO3rIld"
+    "5fLKoJOHzv7Lg3t8O64NPxVjBBRMqbxKfCQ/rJcf4n5ub5SU80o5esprSGWneK0x0qB/Ge1dXl9afbq0nl1Fc95kV9Ezl2NgbhVS"
+    "9XPYZfYjvA48DevCcIyjiN/mCOF0kny2AZrglx/kGvRNZ/GusgvJBELUB017gBNyWo05aCacx7Ub2cK/LrCtDBf0NB7wO+zFh7zg"
+    "XrBtb1XOOt3xQBnPR8O6JkiA5U3MFSM/m8Nm/UKdTAd/rb6NJsmbBO5YBj1a5LbirURQpkabiE2QB3ua5NZ6HJFDI/WPER1r+Fxz"
+    "cC6XLkwEnuCDW4KYpQ8Uajp8hTJ9lNSY0xFXnCPuMJ37ZuIZ35hv8CzGrQyKWlsZNqY/06f/7mSDng3FytGGn2xUGdhbo5z/HI3P"
+    "MNwwtmu8aRyb+eiRyrHtn+kqMZ1nLEIRns8US5tUF45Tlzrmz/zrKAorN0AqW66czAwPWB/RkZUo5yiUXXTs+JmVpHMuxWIr3aqK"
+    "5D2cBcTBn3azKlUk+xQ+5rsiCX12kJiE+OfeLX/1BR8UqSv/cHsh96Enrpasi9tdWVHhd3xLSb3cAfTLXSFHp0WcCP5PK9VGJoUm"
+    "NB15LUBeVxypO7X/25P2yamDBxd7eur5fFU4XwFqbqHsws4sFKcEJZ3HbY9zenKjCje/3LnzS17kbaO+STpPDIbzSd+MqqykXvW3"
+    "b9djoR+F69hx1oaf47rwIuQK/DmHcBv16dV9D2pN0bufKXoLtz/YG3j47NnDgXs/mFw4V0b3HgSq6ftF75KBA1suXGgZOLC4f3+U"
+    "yBrsYZSGy418xWCcwVaRmwcnxTxUwa+e3dM2YX9FxahvVtUbiKF+1TdyDWpQVIRaCEfpvGcPisJ1MAHM8DNBx5xMipj4J6PcjqS3"
+    "soYKVDxPOdA0akUbtZisL7e88NeFNaFhFxexJ6wGXtPfAHUFLdySU2lN5wWfqBk2rPT1N2AE9MDQ+za78t2uI6V53CfxhELbUAeO"
+    "307Iqw8YsULjreWrTNvKwiaDF7tUWVZW+q3KcXdgdFi63ku4lP7BMeWsuJQFicEoo4VySu22ds629Dm++YLJMPbGvFXYX5iVWViY"
+    "mVVYwVi7ruTDD/M++suRkeWrvtfrv19VPrKC+tZevlxbc/nyfXaD3e3T9/Abr3/7t9lhoYgQAogwKjRMial4yBDDTdKj0Mbp7fiz"
+    "QsUrxfCKVauySior3zq8/NRZWiDPoXn78k4UyCkqRzkvIvwR14D/1pKocjSdFXiGgRn+qQr8E0M68lWOdwk1NLMghcaC2BhxsjN/"
+    "MNIe+MvEIQsClAGf/XgyV7dbNeCuSbpcHGXKIzhaoZRVldT9vlxKF7XKNZUqR/0CaJGfyCVUI1/BMc+lUWRBOVSOzx6YdFX3QUv3"
+    "w4rxvNFd4+eqOxlVf+2dk+v/fKIyfnn6wcr4FWkHKyv9yhJXHhK2rvr4vze4Ib7I5Yagefv3/O2AnCKGlEaFruqyKc7zB5s6/Q+b"
+    "IgtuUqPfLld8wvn3TxS7PaVJyCw5lJVRUpLRCvbsYeu/2SOwE67erqu7fae25m4uq2UP2K/oyiPRYx1hBMcJ9LUC5KvsN/cukUwA"
+    "8QJwJFRWPscHOqITNYrkUlWP4m4IAfc7t9sLvvzqS05dpm3NT10a8OrcwTTh+b4eVVHRhUNyabdNHV787DejZYVJyJ/n+EYYem5W"
+    "Z2GSy3tv5H6Jcldtchj8qnDE3q7+hFyORo0MkyQcHYcoVoOjX5JJ8Aexv88k+AlRSP2gKHjr1tBMv+8Kn/4cXL048qxu/WcRh8Yd"
+    "+vza95FHRL/SAQOmTRv3npv167u35h7VaE54e8/68P1Ad5v+WevzSvrirD5omMdSntEbODQ49hzNgcLDm0OEHayAJLbp/YRvv23c"
+    "n5Ii5bHT6XL+1g9y9v1AQ9JhLLdqKXrDTMWfHPkz/25JhimaQCn3qK8rKt7+ZvmpWvg7VNGDsm7fvhMFNKkjvyQyrFUoMsZ+RMMQ"
+    "5bRuTBx8q2EezKtmc9rFEP00oaQjn/tvEObZ3kin5Bi9gf+DxgI0QRW3bjbdulnBmpv+/bgJR2QLC3npyBey9Qv5yNE4QyKOtODP"
+    "FzRKgMWJxHC2CIqbWBWraoLDLL4JXoPXxBD5qnwKKpg/nUR7sqXA46ov+g+XEDFCsgYjQviBkuXQjA8yV2UsDpimdWOjjWJH167M"
+    "8d88TfxAnyksxtEz0TuacfQL+cZSYaEcQI/oV9MjcoQYUqRvzigS3AkAYeWiM+IEJmASXw5f6HwiiHfDR5uwXDn/9uGuLDqPffbV"
+    "4m2+vumLvno2dkJa0OzYuOCgtBPbM6882rUsPSGr9UpG+sy0tr3bevXeltuWNhPnEFkfKFX16XrOXVqs6tPGs6ffzW+a1GcwdEnR"
+    "k0/6XIqBOGDiZ9OD4+KCp3820e/Zl4u3jR27bfGXz/xOBKW35W7r3Wvb3rZtM9IzrrRmJaQv2/XoSibPdqBBahaGKKcCJVR7evBP"
+    "V9bh3JN/cHapecFhXexOC0lts2fezJJQXsvoIZlZ75kX9JUwpHzKhNEiFaSxk6eWT3lnjHIbgDokiA+Fj4x5kPKkObWGVe3GNGiL"
+    "wWDMadWL7D043tqqSYp4HJZju3KyVto9TO15L23fbGpHn4Iqpf11I73gpbQrJzSl/U1ju+SptCv5uNI+3MT/odKu5GSqSGx/C9tV"
+    "ZPxHiG3GDEFpnahQjyep5GXtIcZ2A09sD6oibT3JeANa1V5FYrrolyv0gUbuCbxV2blKa5CxNakrXuJ+FvgvrTxGOWCQmsNjJTYq"
+    "T/zvCrk0seuJvzBCX0sTtxt71N171CPaTD3lAoOfjGdnUJ7/gcgf/0mNn7NT4Mf9TQuXhE2im/LLhIJtRtQD7ddrVh0qWb26hLav"
+    "OnRo1eqSEmOmbfydYEgXVqrd1G7GH9Xw5nki1Y8IGh/tMJ7ReuONPUd4MX32V5F7z7nS8T7yLQpA4cQI9qnrub2RX82eVRnyK6sf"
+    "0OCTCnDaJ3cADH8QWimFNi4Irj2W9MpgjevgV5KOnQtewJ/v9AMhydnLVePlnAQA/d7lpwRZLwSqdypaaLxtHewdtESgdpBQnV91"
+    "MJ/pg5Nl/T1hF9ygb4Ig/4dtlh/qfzWOgwT11s6soKy6Wr31twTj702OyHGrwtGJM9RQZOgNCckZ9fkXt+ert97TF7IZzJFFwDvw"
+    "kHoIQ++R30nibStQ0No72Ns50bTkYKbPP1iVzwVxoPaQSK2ZLF9kffUL7hGgacq4rXztOSa8KQQqopin/U4WrRMyFTScKU2rzt9+"
+    "Mb8+I5kLc0FuZvbsGOyBB/CVMPu5LDHK6mt4kEF70HymkfXmS6v/X9pLndEJz4FX5BD11qcfVJsv/z1v5XkVTWMaitqZlVb/xk9l"
+    "Jo1WGlHAToPSVqtX/ra+i/tKo1fywdgnh8AV7M5BuegB+Z40E3lbKXIP88FDkZNbP7XKSZhbFZdYBQ7sdsSEkfI99fKrO/LKImfs"
+    "5r8h4Gxz1ZvJKzgGwasXDrT19HD39Na6+gzvhdPYqlU0c9TrEVWx77MOX18QJsdWRQygp1x9M9jb8h1qCX+dP16EY++EwWFqKd9h"
+    "/p+P4bIwR5RlsyKLnSOiIhfFE6O0MHfkhAjoxX6tSIpTb27LzAmKLMtLv64OJ4oGT1CazxTd+fFqblWV/MT8c0XOe9hj1M1uGIIu"
+    "qo+A62RHDyA/dhscqhLjULXVu2cgvx1X21KN/PSKFFw7RGpFH+eeblontahWKbr6DBcWjxmA2k0GwdeXdbyP2r1OT7mN+Rwq6Cvy"
+    "EzY57J1jII6fz96Tn9BX4NsMXy4NrsRck3aYQKhVijg+w73pgaq4pAr2K/RCS6N6udfT0dJBOQRkRHfWKv1mXFdBw3wq/7Vb+o21"
+    "YVW2xL5UU5+DRpBrvtt9i/eBWefbGyrTGyb4Z/iZv2/10j/K36hCpDS+hWLZ1crr87HoCI/ssWST0s9LD8wtMa+aMDFgmvIOFVHw"
+    "t+udLOzfSTKJo9K/UhevCyUbdfExsWRjaLxuAdkYpotNwO/oiHj8ToxfTDZGRcThfVR8xCKyMVoXizTREaHYskgXqyMbF+viXPn3"
+    "MuQQo1sWTTbGLuItcVG6GLIxfnksUi6LjI3C72jO/3cSdZeLvyUTSMZYEvUVRcn1GPFCCH9Hw/jWVsiLpumsQ7Tpfvr/fmUGrJHv"
+    "x/+Pd2uCjbTKunTed+PxQntwt3r883s6gpAOBAAypmvoAFybwXgKpBh755HNpJT8iGf9N2ExfIo2UGNm1gOpx5I5ZC72A9L1JeOM"
+    "FlO8ZTnnwWGHLENeAxRMTODnYvNsQrrRfdJFt6KL7uOX0CV10a3soktU6Ja+QLdGoYvE79UK3RqkW/UHOomsU+i4DdYrdHyfr1Xu"
+    "Pn2hLVkZu6HbWIoa41hld8zlvWbcK55z3vQSzhtfwnnDSzj35WMl/kZXX96Ld9CtdxzvFbEd7/Ab7+D/AMCicqs="
+    ),
+    True: (
+    "eNqFOglYVVW3e+0zgMh0GTNFuF4Q0ecEAmqR/oqAimjmLCKgXCYZZNAQEFFL09CMNDQrJDJSUkQqIzQVLc3I34wMyZB4/lqimc8U"
+    "4d5939rnXAh7fd87h32Gvfdae+01r3MhQAixJeuIQKJDg6eEkHYIIET3GvYOCp0184XgVeHZ+F6D7x6hL8yd5F0+oR7fv8f3XTNf"
+    "GOmbPMRhICGQgO/zlqXEpIdunRpLiPAGvpfHx2SmEws8iW4jvlvHr8jRHwf7dEIkT0IGjk2Ii1k+JCn8WRxrxxaQgB22hy1uID4c"
+    "J54JKVkvzssLeAffT2L7bkXaspifHf6DQ+JYDpMS82I6+Vi4gGNhnL7UmJQ4IuMT0UXiRU5Py8wyNZNF+L6cjxO+Vxp17Iep+m+X"
+    "2j37J3G35JPJ9c5L47rvjzIMh+wa+sTjXEtCiXognEUKcyPEXvso47GvXYOCqfeRpfRkCxFkGHmRWP9t3JKIBMSdtI5IuHc/aTei"
+    "HKjehStETx2QrL6WgiCLlIrrsJPT2Q08Sz9lOdLu4VEpOzEn2GORAm0qTfwQGxD+PILsB3dxGKmXa8hWaQcptRTJJLmT5NJMUi9U"
+    "kCps5eJI4oPjTYIVSRFmkzS8X6LIeZwfi+0mtjJsr2CLxPYOtgLzez62JMGP3MBWyHF0N7GcFCEXN8mjiZXcj9RJLUQvl+N9tdrk"
+    "HfheTepoJ2+mItkP+3GexUMcw34Z6ZeuqXfZB8fqSbGUjbgKsA9xWl4mQfIw4i1dMLVLDSSS74XTjPetuP5FkfOAkChJTxZItaRS"
+    "PKHcI6UUskDIRTj+XE0q6QneTHXSbPXZch45wPulAhWOzxPuI3w97vMy6Y9jpVIgcbdYTsIkH+KOz/3ECo4LCG0Hkd+V/RNI4XR2"
+    "7xf36aLsBelXaEpRG67dqKyFePn6SHMq8i0VZVAouYG3tMPURIgxxVCtiJVLn2uBE15BuYvkNUWHPfh2yVpykpwn35DvSBO5Tn5F"
+    "+7lPHns4efTzGORRaTIpM0+Scz0zbplnOHbPMLWa9pn2mEpMxaYi0ybTOtNaU44p8/ri6/Ovz2z58v/o9z8dzniOIJOQloswAJIh"
+    "B3bBUWiC+1SgGupOh9MldBUtoy2UCSOFVGG98I1oJbqLgWK4uFTMFA9KWmmCtEoqly5Jt2UqB8iz5Ch5tVwsl8v18k8W1hajLfQW"
+    "JRY/WrRb2ll6WoZYxlsWWL5pecDyM8tvLH+x/N3S1Gd8n+Q+JX3O9zFYuVlFWW2y2mv1mVWjVVtft75T+mb2Le/b2PdPaz/redbr"
+    "rHda11hftv4fm742QTbTbfJtPrKpszln873NdZt2mw5b0dbedoDtENsxthNtw20X2SbYrrLdZFtly+xs7AagNPRsl6iXylEa6M0c"
+    "NVqNl1aj1YvEkCn0N9xguyxsO+5noP5ScEfhbZIa0dL7oJFqNYJWwOlacIcEP8b8IIGVSI3GehYFZcZv2F7EXS8cEBIQQsENGp1y"
+    "Cgl3LtzBiY10GG9cI7aiS/ORTpD+BNcAQevoJ2idtUrTOSrNX6s0wE5hezRYxlyLAWf2yRQYwKqir0WzjuiWaPYrhIWwGzA7Gmax"
+    "jhCwlE6wAihkBY3s7hVWCAW8XQGHRig0HmB3kapSdlmSZSeiI0PJaFxZJ4wAb81AcNV4jwD/MQETwM8Z35x5r+tAcHaSLQSNLd5d"
+    "HDXP4YTBQv8yyP8tLfN2jvb383+2Qdnyc3H458EaHjwqC50bcW/+/FnsMgyXRviA/MwEEQLloTUfHj3f52ab5aD+bOhIibXKQz7/"
+    "9NhZW2ESSOIU/2cmsyPsN5g0KXgyui8yydRmUS/dI32JK3LHm/ghlYNkJMDPNwDX9/Z1QaJ0gwYjsaADP22vd9de82S/0IgZYWHh"
+    "M0Jrf/ihtvbKFaPXNeH9n7uKahsba3kLi4gIC5sRQRNyMzJzczMzcit+PH68ufl4XZPhsmzTdPz41avHjzdV5GVk5udnZuShzHJN"
+    "bXI5UjaYjCKkDzwHgVqZWoDW2xZ0HgTXD1RY6Ofr4qoZATqFGEHhHZIUKLjDbv9ACQLt0paBF1sQm3hrPXvMPt9eNnQIu7z4bHJU"
+    "xawZc0e/+a9JB1ZPzvIVWthzIYdSP2H/ncxOpIQEg3Pz661J/knj3zvj5sZ+GzXimYBB89nlkatDM8t8fNDGUfOgStE8Re+gyqxx"
+    "PLpUsfuCKDsQG67Fg6n/GAdOurOTgyCyK7tfLy4Bn3XrCtj9R4AcgFN/3mHPXLvGxiNkObtPO1RIxwAH/zHUW+vi4OxELcrX4QE+"
+    "JcWv72b378KX167B2Tt/sgnNzWzyI76mDx0nysgtDb7YgIUX0iR5D4dASeOn8RJl9glMC2dHD7DqcIhQLgdghnjqo0NFx1gFLDhW"
+    "dOijok9gAav4BHGhN5WaJRF1AveGNoK40DY0wiVqZXx41/iQWkmi8UG78QG1bqfWfPUUdo2Ogw08RjviRJ3jJUh41LgcNrCLbCtk"
+    "44w0qKNttIXzC2do02iW8VXawq5x6EtoohzaPHaJGzqC5iuR2jSJtpv57Ac6avuz8Y9rUuPjFNSQWFObNNKsuwTsB6MOaOy59MGe"
+    "aD2IRrkKhxLz8pKS8nKT0FJPsqusiZ2EieANg2EiRqOnbtxgt9iNW7fgKVbEUqAYMiELilkKrn0T+SDi2lYKXZLiuDTaezCHvQeL"
+    "IRXmdLWDlXA2DOSwLn/2ECHKMKK2IEVPKf5LqwHFiJEuCzRnPw+RGziNoDu66ql2akhR9qIf1qxna8AafNZ+Df3RtfSH1klrgxPX"
+    "zQiHsGHD2y+vuXyEc+EVU5t4F/EO4dkPqrioHTSY+xHV+IaBv/rwxEJC7Ztvs0pWm3lz5YrG+N3vffDenrId27asXXIiKuP6CjRm"
+    "7RbBy/vUzp9venmBT0Bg0jJ9YsfiJfOihvrA0x4eX5zc8AHyOFLJuhrxyYZbIbpHVCgd54OG3meLYP9EqGxsZG8Yk8QS43bhkGE2"
+    "+5XdA3uYxul+ByVEEdpNlawzp404O5EnyOdUNwnHjav+a+Eo0MAo9jG7WvA4d01zzKv79r36Qt0KqZHduGltw35/cJ/dHe0LI0NC"
+    "XsletXnYcKSqAFfQSXdRBzyf9FygOgULXNJXWVJVCF8XeiMOD31cHKxaWjGr8qT9pD2Lb0A/9iXrYNfYKciGKfGnaesG80EbWPvw"
+    "YV/UjR7NHjTdYy3wCiRCBnzgocgF5X0X9yfz/TmDFrSviHHGWvYK9TaOlhqbukSxlmcj+Uilg6KpOjLySTq9uBfz1Kq6ocrWwxP9"
+    "mmP3BNwEPb8iK2tFckYGy9u8BZ5GJtnB01s3l7yFyvwzEn3lrfvLIhfFxi6KXEb3rkpNzc5OTcsu8DlQcPzLsycKDvgMPf7az21t"
+    "P792HOYujI5euHBpNHIuCWmyRc49xTkXqEojEH3rIPSt3dwaNBi6aUCCGyIrZlee1ATvWXSD3YRxYAGeMJFtYbWJJ6EgTo8s1eu1"
+    "4DQMueXrC32v/gGD2CpWwraxhe707oYN6zduXL9hA4/HWKfQCDHanBMoZqXR3oBE9iZvYjTLZ/u5/VNSiJ6Fz1RyAtW3mOd2oH/h"
+    "AGYfI9oiAPddQVKz+BWXSB/qDP4gNRueFc50MokKDayGfdIJF9vhImJuwsyxWWjupsFZOZskyqd2MqH59k93nsTn6A8coTJFOCs0"
+    "dLLR7Wx0J9d0SopQE9xRwm5Ey21fie1PGL8vF7AdYICSkH56lr05KWniOP/oec/X6XPOLXkAJCJqYvBQlQPQMXp2Qez4MZEjQmZO"
+    "ngTjhw756ovYtxaOe2768FOY+OB6m9heizSpFDVqBq7XS1eAi3CwOTD6+6lphPdgT06HEoRcXUQuaVdZ1A3y9FbDU4An0scTEJS5"
+    "TpiQuGhhUvKiBYmwZ+BLCyuv/Hhw4UsDL+VtG//MUta2P+v7RW+8nxy3HITitYaFyfmsqeQzdmzdupc3r10LM2uuQ2ru9Bmsll3x"
+    "pv1zt21fk1NUxBaFznx87lznrNANxumO599efnjqmo1Bz8Sy8x/vZF3LY+OjZpXFxG/Iz4epxzFQ5edtPrgv9sZa9gf7nu8V/a/s"
+    "jVZmwZ+4CwLlFMQQ4/6lLJ/6wAXqw/KNFbD7G7Bn96TGzmHUi87mlleH/usVhLXEyMhN1uwwNY7dD6o/9cFAp3pNh8VRUYsbf8nK"
+    "zsr+hYblbWY/sR+MhXQSBIKrXiieFTHjeXbGmBm7LCaG5dB+nqeLfvxeaqy7mLIbtUWPNhWJWtCPEC8lTVFdjpqgcOZzzkuRSf/J"
+    "Z1tZONRAdv5/kpL/nflte/u3mf9Onh04FvZBHOhh39hAdmFqMOu4dZN1BE/lXMCdyOOUnfBopzELHJBsVzVHkHEXNGhL++OOO8Y/"
+    "saCYAzNWJ+r1iS+yKjyTxGrDyt9afr4FupisONbxwYfsUVxWDPdiiFlsRcx9/7JFftaJdsYMGm/cTcu7mtEHX2O/YTugxmwOcwFh"
+    "+vSG6YFgBd3zjZuImS+dinUQL9Q7M1/EJ/nCw4rU+Rr7+n2FOXWwfidocvIf5f3n8b1rz8b73KYL0kJCFAYlwjucQaEhzPT7Hcbs"
+    "7GEQUJUq6eE/7AQK6VieqBvPccqMX9FxqCE5Km0IQ4PUDMNRncvndPJMzlTE9MqYio8bh8J3PucSa4h49sVcnFmHEa8ddC+vN2OT"
+    "V/bkDKDFkAkqAcPgC+NooR8baDykENFCtcYgw10abqzpJQOpm3IOovC9K6KH4xZc/tZ8Rh81vdApuH9DUc+DX9kbrOIBq2DFUqOh"
+    "VXDvHCYGG5oFr6460oszirxAKas46CHqDilstrFVgcL6GKGIQamiUWayvie7MkuJ56RCd2qFV0Ffdfp01ZHTp49AApQwTNzYbhYP"
+    "u8UmZmi/zQwg3saKH1zZcraT7WLLYS8kYb27V9VnxTKtiCOniVufiPzV9qh2HS0ANxiN7r2N8TqrMX3NmnRk3G+3jcZO8QRbmrJ8"
+    "+QqFUtaoUGqHFQyRdD3kOfFyQaHcxUz59oFsO9PDbohHInZe+RqGsx2srer0iRrcQn8ogRWcONzGDgN7I5JVySJu455J3YXZBoli"
+    "gwP+8iX9qFbTE79dsZxEpaYtOYmJOWWsgIZjqum4/bWZ+RMvMf0ngSujhAmL4vULWCF7aEQD+vKHN04MdygoZAsgM302l1Qx2spw"
+    "3I03t/Luwsa9O+3z9NYo/htXHglq6uArihdyf0vYsnFhdvnj71gzu7yN/bJ9O/TNW/vy4s07r18ED7DNBVHaz84Ejg2f9ezkp7S+"
+    "39Q9+iPAH6aEz5gTERI+UDvqu+qWe158fdRcKUnxtj02ZCVFMw0rYPbcqrsixGpFo5DOepynUeapEUijNbMetTfnlS05aCenMRR8"
+    "zk6jdhV+9u67nwkFhkJWz76GAAgyr6b4dtms1aC1gg3wKmyFDcYrzB/Vv1qMQGMEgtMti3vpvzIZL0GwEigQzNsJ3lNZKQvGwPGA"
+    "BSNsvRjEGyp1WtcOxIE8lalqzyoG9U8wUJmlsfcw6UjBJ1t4HUIhBN6gnUYZGKO0kzYzd2hFj8C/+bUoGkAEs3FrnOB9tMA5sN/4"
+    "lWLZ7dTJUGrcSnndw/Pnld1258yt1h+0meJNQ4swtvO2oDWgUf5qCGTXfhXOd9eObrJTd07Cy68qmoLpVj9jsezU2lna+reqSMKy"
+    "iNoa71+jdifk4se8btmqVJEKDuCFGzbaYSzGHPcmorrfKkXjTshFoUK6oXK+D+jwD4RGav8H07P4+xQlbbyM1nGZDlfWY24iYc1K"
+    "Feas9ecugjWfOIEjUeJdWizr+QhHATnw9Bm2XdazzfAit80FWLmcFXNRzl698t4g8EKqzJmKp9bvidqFlqWvXPx83BaeCIXVFB5q"
+    "wmx30OWXt2V+OTfzVhaMxPq2I3xa8IwdKT6bjIX79UsulJ09NmDuzBEjQDPA7Xe+aiXqZhRyoC+3U69eKayglAOopLiyN2evQDJz"
+    "cjIzc3Nzp9VkXwQr9vBids00tgf0NytKSys+fPfdD2lj7BL2KTPi+emS2DJEi/vm+/LHffXrbaVKFOsV90X/qcUzd33wwa45b06c"
+    "89F8jBkH0FGPXHBQDGI/+Y46/Pbbh31Hs2Z3d0wunPEMdOcVF8/LcRF7xcdw81MYxVFiSif03sx+XilPq86+yB6C1cWso2V8Lxk5"
+    "OUIdXfC4vWxZJEwFAc+pSwzn+W54U2UiWSHtTtxfojzV1P8vwj2IpMpDsjJ8brP31ZV38gvQ+v/NDsN0DLSWEMReWx2dsN6e+unX"
+    "rp0czNpHjcbE2BUcYDw7XazPz05VbU0own048jUQmxuo3gRDKM9OhaIvw58FX/Yt21Nd/c0PstPtwOAIEzGUCtGYCn96mHOChUi2"
+    "Yg7yYYiaTymliZLXatXqpLuIFHoVVMJ+5EgDewDWDdnV05BDB1ld4pllUTWLq8rb0/JezEzPyzsRGwmTO7vgX5HL9hs07D5r89CC"
+    "a4D/nnJBLt+1593ynbvKuZQr0b4ccA9KxqX112Amrcpa2QnXJRfJgZXY2DuHjUhfx7Xm+U9ST5+nB4zz0mB3cerTOu+PdhubZCdj"
+    "ReySu4pm4oVjfKLyqQQ9h2V7xOiuUtmJ/YSTTHUsRJnZF+Oa4mFlc51vhvix4chz+nAzVE3rnduRm2SCoCrVOQj5ZA6CIBh9S41Y"
+    "T7EINp3tkZ0MR+AtVOsyuMyGq3Bm2hTKFKpkp8ftnBMHMPuoQZ3hVqzs21lhQLfhajWqUmrMVT7qfm3w5+mnvmYlACER+jTKSibO"
+    "jk/H14RJB+OzqoX9CSl324zzaJjNgKdXJ1e8a7xKw2qTP3zb2CRGly+NTu/mPq75j9x3/n+4/9aObu4jPs58Ve+9EZ85o+mlMr0y"
+    "GnpqdX7+6uy8vGzk2hQMXS1YYn8GoULuwX37DvIGhJ1j7Xieg7HghOdYLlc2T4pC3IrVevUQaHY1jr0Wow6c0l7eppx/EEXLLTPW"
+    "yFblvXyNEMjdj2K0ijXMU6xB8Wm9qXfs5R64ZWhpLfqADMSY0+MbVEsoEVZ3uwHjsB7vEIpG8Pihym+hHffAvyH+ndGuQvvIJSO3"
+    "7OS0Tzma7zB0iDDSxfnI+0aDGH0sNU6QED4JfWIswv8tcxFd/v7BSs1ceIUqumb+sFS/bHrMBHA8wTpYZ9qd/OTWrMSkqSkTfj/5"
+    "wLDsKrrKe6NG+fkPG9G3j6704NEanQ7sx4wZP27USBvLgWXvV1fyH1G5JxPKpXcUb6MYlZPLM/iA8YU7HA31g5Vs+3ORx1jD90eq"
+    "q6V32GkTYV4RgSZy5HtoxtThOY6lFDVEFqO5V3fEnTvx1NFVpbrHEQ8uhQRqq3EJRZ3jFvL8xymnL0ANrUxfzO6M2LS6v25w5W7q"
+    "01VaxrUO+C8OUj/E+VeG446W6AouEM9C2Wox2tApyF2lODMMbcwNZyoZTn/gf6DtC9owiKw7DsOwRbImlnO8juUglEEQjSI1dJUK"
+    "1MDM61ghtJrb9FfMHoHhK7YCcm/cgly8V7CXDI/ZSzSI6lgNhBtbjKcglr2D0P3Q1zogtF03lbagupsJ0A/JHY4c0jOf0ONvXUxf"
+    "/IIrrmO0pB1dAZ/vvD1+urua54ghCP9EnpMtXDJW0wiDC40wXhCjO417TKST6pHTaEPVYjX6Gk+kGqPD4CDo/o6JTwHPmCOGklK7"
+    "8c8bYnXT1XMrtgUFbVtx7mrTlKK5i1LTFs4tSmmtOnVyV3ZL1q6GU4db52/b//a2fv237d2/fT6uITI3uCm79Xyjv9kmu3XwzO1v"
+    "65sXDRwBPVS48EX/omIYAoS8OndRWtqiua+G9KYkZf72/Xu39e+37e392+a3Hj7VsCurJXvXyVNV/NsRVEvNwmxe9YIzVx3vwfzk"
+    "DtOfG5WrCz9xdak56Wh08nZbSwu7t6IWVMYmV+ObnQV/m/ehMPvBrCnjZUGQg2a80PM4HfeQIt4VytTcCwWmo5ugP9t+hudexGRS"
+    "M2uLZIfBZBAh9hYkC000G/uVSlPpH6z2izX/2J9p7nfh9bHSP1SdLyxX+pX6UOkfZcYfoeLhdYHSH2Du91b6lUxQ1mP/JKX/X6SW"
+    "ELVfslL6Q8z9Tf/YH632mxqVKMX7U9T5ptU9872V/llmPFeUfsWmlf555v77hHRHO+Ub5F/RjsdfPpYKVcLrtLp7LFXwNPxEqxkz"
+    "j1n0HrPw7OgZKxQW0HE9Vbygc7wBc9oal2PZ1MZKIRpl5g07hIe4Ko9AqHKqb1V/+VOcC0Y48Pb3818/deoG3zH+AX5+G6ZNXY86"
+    "Qjunrff18w/wHVM4ddoGP78APsS/UTTh/iyxXhzd/c3JWxfop/jXQHwI+Ov7k2yhtdAqP5C54oOa9EmWSy+ms062e3rTgljAo3ZB"
+    "4QyIAzn94tLnjy0rODqc9p/HHCkf+mgha/Q9vHbZx3P4dyrpz3pb9wFuHnb1D4HyjzERM3NX1dt7etq4a+rXrJk5E2kzooaaIqSH"
+    "3RrK/FBD285ID1kHdhiqxbus2DzqqANjw5dnWBsfBPWfS2TzL/l4mH7k/4vyjwfl/22CclZ/7bfu6eXvS7HFkBVcaiRDGefNCiPo"
+    "QALBIeFzlP8vIYqe9Py/Co6/Tt4gTsr4mpiMmFiyMSYjJZVsjM2ISSQbl8WkZuI1IS4DrzkZK8jG+Lg0fI7PiEsmGxNiUnFOQlws"
+    "9iTHpMaQjSti0jz4NQsxpMRkJZCNqcm8Jy0+JoVszMhOxZlZ+tR4vCZw/H+jSDn+F6RmAtI="
+    ),
+}
+_FONT_BYTES = {}
+def _embedded_font(size, bold=False):
+    from PIL import ImageFont
+    import io as _io
+    key = bool(bold)
+    if key not in _FONT_BYTES:
+        import base64 as _b64, zlib as _zlib
+        _FONT_BYTES[key] = _zlib.decompress(_b64.b64decode(_FONT_B64[key]))
+    return ImageFont.truetype(_io.BytesIO(_FONT_BYTES[key]), int(size))
+
 _REF_CARD_CACHE = {}
 
 def _referral_card_png(code, lang="it", amount_cents=100):
@@ -2804,110 +3010,151 @@ def _referral_card_png(code, lang="it", amount_cents=100):
         _malloc_trim()
 
 def _referral_card_render(code, lang="it", amount_cents=100):
-    key = (code, lang, int(amount_cents or 100))
+    # ez premium: carta elegante scura/oro, arcobaleno sottile, molta aria.
+    # Stessi contenuti: importo con €, QR personale, link scritto dentro.
     from PIL import Image, ImageDraw, ImageFont, ImageFilter
-    Image.MAX_IMAGE_PIXELS = 4000000  # ey: tetto pixel anti decompression-bomb
-    import io as _io, math as _math
+    Image.MAX_IMAGE_PIXELS = 4000000
+    import io as _io
     import qrcode as _qr
     en = lang == "en"
     cents = max(0, int(amount_cents or 100))
     if en:
         amt = ("€%d" % (cents // 100)) if cents % 100 == 0 else ("€%d.%02d" % (cents // 100, cents % 100))
     else:
-        amt = ("%d€" % (cents // 100)) if cents % 100 == 0 else ("%d,%02d€" % (cents // 100, cents % 100))
+        amt = ("%d €" % (cents // 100)) if cents % 100 == 0 else ("%d,%02d €" % (cents // 100, cents % 100))
     link = "https://t.me/RainbowServiceShopBot?start=ref_" + code
     W, H = 1080, 1500
-    img = Image.new("RGB", (W, H), (7, 9, 28))
+    GOLD = (216, 178, 106); GOLD_L = (244, 214, 150); INK = (248, 246, 240)
+    MUT = (176, 183, 208); MUT2 = (139, 148, 180)
+    # sfondo: gradiente profondo + bagliori tenui a mezza risoluzione
+    img = Image.new("RGB", (W // 2, H // 2), (5, 7, 20))
+    _d = ImageDraw.Draw(img)
+    for y in range(H // 2):
+        t = y / (H // 2)
+        _d.line([(0, y), (W // 2, y)], fill=(int(5 + 7 * t), int(7 + 8 * t), int(20 + 22 * t)))
+    _ov = Image.new("RGBA", (W // 2, H // 2), (0, 0, 0, 0)); _od = ImageDraw.Draw(_ov)
+    _od.ellipse([-160, -140, 220, 240], fill=(88, 60, 180, 72))
+    _od.ellipse([330, 30, 640, 340], fill=(24, 78, 150, 66))
+    _od.ellipse([110, 560, 430, 860], fill=(190, 140, 60, 34))
+    img = Image.alpha_composite(img.convert("RGBA"), _ov.filter(ImageFilter.GaussianBlur(46))).convert("RGB").resize((W, H))
+    del _ov, _od, _d
     dr = ImageDraw.Draw(img, "RGBA")
-    for y in range(H):
-        t = y / H
-        dr.line([(0, y), (W, y)], fill=(int(7 + 16 * t), int(9 + 8 * t), int(34 + 26 * t)))
-    # bagliori morbidi (overlay piccolo, memoria leggera)
-    _ov = Image.new("RGBA", (270, 375), (0, 0, 0, 0)); _od = ImageDraw.Draw(_ov)
-    _od.ellipse([-90, -70, 150, 170], fill=(124, 58, 237, 120))
-    _od.ellipse([130, 40, 360, 270], fill=(14, 116, 233, 105))
-    _od.ellipse([40, 250, 250, 460], fill=(233, 180, 76, 62))
-    # ex: bagliori composti a mezza risoluzione poi ingranditi (sfondo
-    # morbido, nessuna differenza visibile, un quarto della memoria)
-    _bg = img.resize((W // 2, H // 2)).convert("RGBA")
-    img = Image.alpha_composite(_bg, _ov.filter(ImageFilter.GaussianBlur(28)).resize((W // 2, H // 2))).convert("RGB").resize((W, H))
-    del _bg, _ov
-    dr = ImageDraw.Draw(img, "RGBA")
-    # stelline deterministiche
-    for i in range(110):
-        px = (i * 197 + 43) % W; py = (i * 311 + 71) % H; r = 1 + (i % 3)
-        dr.ellipse([px, py, px + r, py + r], fill=(255, 255, 255, 55 + (i % 5) * 22))
-    _FONTS = [(True, ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]),
-              (False, ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"])]
+    # polvere di stelle finissima
+    for i in range(90):
+        px = (i * 197 + 43) % W; py = (i * 311 + 71) % H
+        dr.ellipse([px, py, px + 2, py + 2], fill=(255, 255, 255, 26 + (i % 5) * 14))
     def font(sz, bold=False):
-        for _b, _paths in _FONTS:
-            if _b == bold:
-                for _p in _paths:
-                    try: return ImageFont.truetype(_p, sz)
-                    except Exception: pass
+        try: return _embedded_font(sz, bold)
+        except Exception: pass
+        for _p in (["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"] if bold else ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]):
+            try: return ImageFont.truetype(_p, sz)
+            except Exception: pass
         try: return ImageFont.load_default(size=sz)
         except Exception: return ImageFont.load_default()
     def fit(text, sz, maxw, bold=False):
         while sz > 16 and dr.textlength(text, font=font(sz, bold)) > maxw: sz -= 2
         return font(sz, bold)
-    # cornice premium + arcobaleno
-    dr.rounded_rectangle([22, 22, W - 22, H - 22], radius=42, outline=(233, 180, 76, 190), width=3)
-    dr.rounded_rectangle([34, 34, W - 34, H - 34], radius=36, outline=(255, 255, 255, 52), width=1)
-    _rb = [(239, 68, 68), (249, 115, 22), (234, 179, 8), (34, 197, 94), (59, 130, 246), (168, 85, 247)]
+    def tracked(cx, y, text, fnt, fill, tracking=6):
+        widths = [dr.textlength(ch, font=fnt) for ch in text]
+        total = sum(widths) + tracking * (len(text) - 1)
+        x = cx - total / 2
+        for ch, w in zip(text, widths):
+            dr.text((x, y), ch, font=fnt, fill=fill, anchor="lm"); x += w + tracking
+        return total
+    def gold_text(cx, y, text, fnt):
+        # testo con gradiente oro (maschera piccola, memoria leggera)
+        tw = int(dr.textlength(text, font=fnt)) + 8
+        asc, desc = fnt.getmetrics(); th = asc + desc + 8
+        mask = Image.new("L", (tw, th), 0)
+        ImageDraw.Draw(mask).text((4, 4), text, font=fnt, fill=255)
+        grad = Image.new("RGB", (tw, th))
+        gd = ImageDraw.Draw(grad)
+        for yy in range(th):
+            t = yy / max(1, th - 1)
+            gd.line([(0, yy), (tw, yy)], fill=(int(250 - 52 * t), int(224 - 58 * t), int(160 - 62 * t)))
+        img.paste(grad, (int(cx - tw / 2), int(y - th / 2)), mask)
+        del mask, grad, gd
+    # cornice a doppio filo + angoli oro
+    dr.rounded_rectangle([26, 26, W - 26, H - 26], radius=44, outline=GOLD + (165,), width=2)
+    dr.rounded_rectangle([40, 40, W - 40, H - 40], radius=36, outline=(255, 255, 255, 34), width=1)
+    for _cx, _cy, _sx, _sy in [(26, 26, 1, 1), (W - 26, 26, -1, 1), (26, H - 26, 1, -1), (W - 26, H - 26, -1, -1)]:
+        dr.line([(_cx + _sx * 6, _cy + _sy * 52), (_cx + _sx * 6, _cy + _sy * 6), (_cx + _sx * 52, _cy + _sy * 6)], fill=GOLD_L + (230,), width=3)
+    # arcobaleno sottile con alone
+    _rb = [(232, 92, 92), (240, 150, 84), (232, 196, 92), (96, 196, 140), (96, 150, 232), (168, 120, 232)]
     for i, col in enumerate(_rb):
-        _r = 168 - i * 17
-        dr.arc([W // 2 - _r, 176 - _r, W // 2 + _r, 176 + _r], 180, 360, fill=col + (255,), width=13)
-    dr.ellipse([W // 2 - 34, 142, W // 2 + 34, 210], fill=(255, 255, 255, 235))
-    dr.ellipse([W // 2 - 34, 142, W // 2 + 34, 210], outline=(233, 180, 76, 255), width=4)
-    dr.text((W // 2, 177), "R", font=font(42, True), fill=(20, 16, 48), anchor="mm")
-    # pillola invito
+        _r = 150 - i * 15
+        dr.arc([W // 2 - _r, 188 - _r, W // 2 + _r, 188 + _r], 180, 360, fill=col + (52,), width=17)
+        dr.arc([W // 2 - _r, 188 - _r, W // 2 + _r, 188 + _r], 180, 360, fill=col + (255,), width=9)
+    # medaglione R scuro, anello oro
+    dr.ellipse([W // 2 - 40, 148, W // 2 + 40, 228], fill=(10, 12, 34, 255))
+    dr.ellipse([W // 2 - 40, 148, W // 2 + 40, 228], outline=GOLD + (255,), width=3)
+    dr.ellipse([W // 2 - 31, 157, W // 2 + 31, 219], outline=GOLD + (90,), width=1)
+    dr.text((W // 2, 190), "R", font=font(44, True), fill=INK, anchor="mm")
+    # invito: piccole maiuscole spaziate tra due fili
     _pill = "SPECIAL INVITE" if en else "INVITO SPECIALE"
-    _pf = font(30, True); _pw = dr.textlength(_pill, font=_pf) + 64
-    dr.rounded_rectangle([W // 2 - _pw / 2, 238, W // 2 + _pw / 2, 296], radius=29, fill=(233, 180, 76, 255))
-    dr.text((W // 2, 268), _pill, font=_pf, fill=(26, 18, 4), anchor="mm")
-    dr.text((W // 2, 372), "Rainbow", font=font(96, True), fill=(255, 255, 255), anchor="mm")
-    dr.text((W // 2, 458), "Service Shop", font=font(82, True), fill=(233, 180, 76), anchor="mm")
-    dr.text((W // 2, 528), "Live, film & TV series" if en else "Live, film e serie TV", font=font(38), fill=(214, 219, 238), anchor="mm")
-    # chip servizi
-    _chips = ["JoyTV", "NOWPTV", "Emby"]; _cw = [190, 230, 170]; _x = (W - sum(_cw) - 32) // 2
-    for _label, _w in zip(_chips, _cw):
-        dr.rounded_rectangle([_x, 566, _x + _w, 626], radius=30, fill=(255, 255, 255, 24), outline=(255, 255, 255, 90), width=2)
-        dr.text((_x + _w / 2, 597), _label, font=font(32, True), fill=(255, 255, 255), anchor="mm"); _x += _w + 16
-    # pannello regalo
-    dr.rounded_rectangle([86, 662, W - 86, 872], radius=38, fill=(18, 22, 58, 218), outline=(233, 180, 76, 210), width=3)
-    dr.ellipse([141, 692, 291, 842], fill=(233, 180, 76, 255))
-    dr.ellipse([141, 692, 291, 842], outline=(255, 255, 255, 160), width=3)
-    dr.text((216, 750), amt, font=fit(amt, 58, 150, True), fill=(26, 18, 4), anchor="mm")
-    dr.text((216, 798), "FREE" if en else "GRATIS", font=font(27, True), fill=(26, 18, 4), anchor="mm")
-    _tx = 344
-    dr.text((_tx, 710), "A gift for you" if en else "Un regalo per te", font=font(50, True), fill=(255, 255, 255), anchor="lm")
-    _l1 = ("Get %s balance on your" % amt) if en else ("Al primo acquisto ricevi")
+    _pw = tracked(W // 2, 282, _pill, font(27, True), GOLD_L, tracking=7)
+    for _sx in (-1, 1):
+        _x0 = W // 2 + _sx * (_pw / 2 + 26); _x1 = W // 2 + _sx * (_pw / 2 + 96)
+        dr.line([(_x0, 282), (_x1, 282)], fill=GOLD + (150,), width=2)
+        dr.ellipse([_x1 - 3, 279, _x1 + 3, 285], fill=GOLD_L + (220,))
+    dr.text((W // 2, 372), "Rainbow", font=fit("Rainbow", 94, 840, True), fill=INK, anchor="mm")
+    gold_text(W // 2, 462, "Service Shop", fit("Service Shop", 80, 880, True))
+    dr = ImageDraw.Draw(img, "RGBA")
+    tracked(W // 2, 536, "LIVE - FILM - TV SERIES" if en else "LIVE - FILM - SERIE TV", font(27), MUT, tracking=5)
+    # chip servizi vetro
+    _chips = ["JoyTV", "NOWPTV", "Emby"]; _cw = [186, 228, 166]; _x = (W - sum(_cw) - 36) // 2
+    for _ci, (_label, _w) in enumerate(zip(_chips, _cw)):
+        dr.rounded_rectangle([_x, 574, _x + _w, 634], radius=30, fill=(255, 255, 255, 18), outline=(255, 255, 255, 72), width=1)
+        dr.ellipse([_x + 24, 596, _x + 36, 608], fill=_rb[(_ci * 2) % 6] + (255,))
+        dr.text((_x + _w / 2 + 12, 605), _label, font=font(30, True), fill=INK, anchor="mm"); _x += _w + 18
+    # pannello regalo vetro scuro
+    dr.rounded_rectangle([92, 680, W - 92, 884], radius=38, fill=(0, 0, 0, 100))
+    dr.rounded_rectangle([88, 672, W - 88, 876], radius=38, fill=(16, 20, 50, 226), outline=GOLD + (205,), width=2)
+    dr.rounded_rectangle([100, 684, W - 100, 864], radius=32, outline=(255, 255, 255, 30), width=1)
+    # moneta oro sfumata
+    _coin = Image.new("RGB", (150, 150)); _cd = ImageDraw.Draw(_coin)
+    for yy in range(150):
+        t = yy / 149
+        _cd.line([(0, yy), (150, yy)], fill=(int(252 - 44 * t), int(226 - 52 * t), int(158 - 58 * t)))
+    _cm = Image.new("L", (150, 150), 0); ImageDraw.Draw(_cm).ellipse([0, 0, 149, 149], fill=255)
+    img.paste(_coin, (142, 700), _cm); del _coin, _cd, _cm
+    dr = ImageDraw.Draw(img, "RGBA")
+    dr.ellipse([142, 700, 292, 850], outline=(255, 255, 255, 170), width=2)
+    dr.ellipse([156, 714, 278, 836], outline=(150, 104, 30, 130), width=2)
+    dr.text((217, 758), amt, font=fit(amt, 56, 146, True), fill=(42, 30, 8), anchor="mm")
+    tracked(217, 806, "FREE" if en else "GRATIS", font(24, True), (42, 30, 8), tracking=3)
+    _tx = 350
+    dr.text((_tx, 718), "A gift for you" if en else "Un regalo per te", font=font(49, True), fill=INK, anchor="lm")
+    _l1 = ("Get %s balance on your" % amt) if en else "Al primo acquisto ricevi"
     _l2 = "first purchase." if en else ("%s di saldo gratis." % amt)
-    _l3 = ("Your friend gets %s too." % amt) if en else ("Anche chi ti ha invitato")
-    _l4 = "" if en else ("riceve %s." % amt)
-    dr.text((_tx, 762), _l1, font=fit(_l1, 36, 610), fill=(224, 228, 245), anchor="lm")
-    dr.text((_tx, 802), _l2, font=fit(_l2, 36, 610), fill=(224, 228, 245), anchor="lm")
-    _small = (_l3 + " " + _l4).strip()
-    dr.text((_tx, 840), _small, font=fit(_small, 29, 610), fill=(178, 186, 214), anchor="lm")
-    # QR personale in card bianca
-    dr.rounded_rectangle([292, 906, 788, 1286], radius=42, fill=(255, 255, 255, 255))
-    dr.rounded_rectangle([292, 906, 788, 1286], radius=42, outline=(233, 180, 76, 255), width=5)
-    dr.text((W // 2, 948), "Scan the QR code" if en else "Inquadra il QR", font=font(38, True), fill=(17, 24, 39), anchor="mm")
+    _small = ("Your friend gets %s too." % amt) if en else ("Anche chi ti ha invitato riceve %s." % amt)
+    dr.text((_tx, 770), _l1, font=fit(_l1, 35, 600), fill=(222, 226, 242), anchor="lm")
+    dr.text((_tx, 808), _l2, font=fit(_l2, 35, 600), fill=(222, 226, 242), anchor="lm")
+    dr.text((_tx, 846), _small, font=fit(_small, 28, 600), fill=MUT2, anchor="lm")
+    # QR personale su carta avorio, angoli oro
+    dr.rounded_rectangle([300, 922, 788, 1298], radius=40, fill=(0, 0, 0, 115))
+    dr.rounded_rectangle([296, 914, 784, 1290], radius=40, fill=(250, 248, 243, 255))
+    dr.rounded_rectangle([296, 914, 784, 1290], radius=40, outline=GOLD + (255,), width=3)
+    for _cx, _cy, _sx, _sy in [(296, 914, 1, 1), (784, 914, -1, 1), (296, 1290, 1, -1), (784, 1290, -1, -1)]:
+        dr.line([(_cx + _sx * 4, _cy + _sy * 44), (_cx + _sx * 4, _cy + _sy * 4), (_cx + _sx * 44, _cy + _sy * 4)], fill=(176, 132, 52, 255), width=4)
+    tracked(W // 2, 956, "SCAN THE QR CODE" if en else "INQUADRA IL QR", font(27, True), (30, 32, 52), tracking=4)
     _q = _qr.QRCode(error_correction=_qr.constants.ERROR_CORRECT_M, border=2, box_size=12)
     _q.add_data(link); _q.make(fit=True)
-    _qim = _q.make_image(fill_color="#111827", back_color="white").convert("RGB").resize((292, 292), Image.NEAREST)
-    img.paste(_qim, (W // 2 - 146, 980))
+    _qim = _q.make_image(fill_color="#141830", back_color="#faf8f3").convert("RGB").resize((288, 288), Image.NEAREST)
+    img.paste(_qim, (W // 2 - 144, 984))
     dr = ImageDraw.Draw(img, "RGBA")
-    # link scritto dentro l'immagine, leggibile senza QR
-    dr.text((W // 2, 1342), "t.me/RainbowServiceShopBot", font=font(42, True), fill=(233, 180, 76), anchor="mm")
-    dr.text((W // 2, 1396), "?start=ref_" + code, font=font(36), fill=(255, 255, 255), anchor="mm")
-    dr.text((W // 2, 1442), "Open Telegram and start the bot" if en else "Apri Telegram e avvia il bot", font=font(29), fill=(178, 186, 214), anchor="mm")
-    _seg = (W - 172) // 6
+    # link personale in pillola vetro
+    dr.rounded_rectangle([150, 1322, W - 150, 1428], radius=36, fill=(10, 13, 40, 214), outline=GOLD + (150,), width=2)
+    dr.text((W // 2, 1358), "t.me/RainbowServiceShopBot", font=fit("t.me/RainbowServiceShopBot", 39, 720, True), fill=GOLD_L, anchor="mm")
+    dr.text((W // 2, 1404), "?start=ref_" + code, font=font(33), fill=INK, anchor="mm")
+    tracked(W // 2, 1452, "OPEN TELEGRAM AND START THE BOT" if en else "APRI TELEGRAM E AVVIA IL BOT", font(22), MUT2, tracking=3)
+    _seg = (W - 220) // 6
     for i, col in enumerate(_rb):
-        dr.rounded_rectangle([86 + i * _seg, H - 34, 86 + (i + 1) * _seg - 6, H - 26], radius=4, fill=col + (255,))
-    _buf = _io.BytesIO(); img.save(_buf, "PNG", compress_level=6); _png = _buf.getvalue()  # ew: optimize=True era lento
+        dr.rounded_rectangle([110 + i * _seg, H - 34, 110 + (i + 1) * _seg - 8, H - 30], radius=3, fill=col + (220,))
+    _buf = _io.BytesIO(); img.save(_buf, "PNG", compress_level=6); _png = _buf.getvalue()
     del img, dr
     return _png
+
 
 @app.get("/api/referral-card.png")
 def referral_card(code: str = "", lang: str = "it"):
@@ -3662,7 +3909,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ey", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ez", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5698,6 +5945,9 @@ def _daily_collage_render(st, style=None):
             (False, True, True): ["/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"],
         }
         def font(sz, bold=False, italic=False, serif=False):
+            if not italic and not serif:
+                try: return _embedded_font(sz, bold)  # ez: stesso font con euro anche nel collage
+                except Exception: pass
             for p in _FONTS.get((bold, italic, serif), []):
                 try: return ImageFont.truetype(p, sz)
                 except Exception: pass
@@ -7073,7 +7323,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ey", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ez", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -7085,7 +7335,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ey"
+    out["version"] = "20261214ez"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -7223,7 +7473,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ey", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ez", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
