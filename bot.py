@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214fh") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fi") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -238,12 +238,10 @@ def backfill_group_usernames(limit=None, force=False):
         for _tid, _p in _people.items():
             if _p["username"]:
                 continue
-            # fh: membro confermato senza @username in un gruppo =
-            # Telegram non ne ha uno: non provare gli altri gruppi
-            # ne' richiamare a ogni giro (finestra 7 giorni).
-            if not force and any(_ctid == _tid and _res == "no_username" and _now0 - _cat < 7 * 86400
-                                 for (_ctid, _cchat), (_cat, _res) in _checks.items()):
-                continue
+            # fi: niente esclusione anticipata sui "no_username" fh:
+            # resta da provare getChat(id), che puo' conoscere la
+            # persona anche fuori dai gruppi. I controlli per-chat
+            # sotto evitano comunque le richiamate inutili.
             if not _real_tg_user({"id": _tid, "username": "", "first_name": _p["name"]}):
                 continue
             _todo.append(_tid)
@@ -255,6 +253,7 @@ def backfill_group_usernames(limit=None, force=False):
         _now = int(time.time())
         _found = _checked = _no_uname = _not_member = _errors = 0
         for _tid in _todo:
+            _result = ""
             for _chat in _chats:
                 _prev = _checks.get((_tid, str(_chat)))
                 if _prev and not force:
@@ -302,8 +301,46 @@ def backfill_group_usernames(limit=None, force=False):
                 except Exception:
                     pass
                 time.sleep(0.3)
-                if _result in ("found", "no_username"):
+                if _result == "found":
                     break
+            # fi: ultima fonte getChat(id): username anche per chi non
+            # e' membro dei gruppi noti ma il bot conosce. Controllo
+            # registrato come chat "getchat", finestra 7 giorni.
+            _prev_gc = _checks.get((_tid, "getchat"))
+            _gc_fresh = bool(_prev_gc and not force and _now - _prev_gc[0] < 7 * 86400
+                             and _prev_gc[1] in ("no_username", "not_member"))
+            _already = any(_ctid == _tid and _res == "found" for (_ctid, _cchat), (_cat, _res) in _checks.items())
+            if not _gc_fresh and not _already and _result != "found":
+                _gc_result = "error"
+                try:
+                    _r = api_call("getChat", {"chat_id": int(_tid)})
+                    _res = ((_r or {}).get("result") or {})
+                    _checked += 1
+                    if isinstance(_res, dict) and str(_res.get("username") or "").strip():
+                        if _store_group_identity(_res, ""):
+                            _found += 1
+                        _gc_result = "found"
+                    elif (_r or {}).get("ok"):
+                        _no_uname += 1
+                        _gc_result = "no_username"
+                    else:
+                        _desc = str((_r or {}).get("description") or "").lower()
+                        if "chat not found" in _desc or "user not found" in _desc:
+                            _not_member += 1
+                            _gc_result = "not_member"
+                        else:
+                            _errors += 1
+                except Exception:
+                    _errors += 1
+                try:
+                    c = db()
+                    c.execute("INSERT INTO username_backfill_checks(telegram_id,chat_id,checked_at,result) VALUES(?,?,?,?) "
+                              "ON CONFLICT(telegram_id,chat_id) DO UPDATE SET checked_at=excluded.checked_at, result=excluded.result",
+                              (_tid, "getchat", int(time.time()), _gc_result))
+                    c.commit(); c.close()
+                except Exception:
+                    pass
+                time.sleep(0.3)
         if _checked or _found:
             print(f"Username backfill fh: noti senza username={len(_todo)} controllati={_checked} recuperati={_found} senza username={_no_uname} non membri={_not_member} errori={_errors}", flush=True)
         return _found
@@ -396,12 +433,10 @@ def record_user(user, start_payload="", chat_type="private"):
                     except Exception: pass
                 _srow = c.execute("SELECT COALESCE(source_channel,'') sc,COALESCE(provenance_reset_at,0) reset_at FROM bot_users WHERE telegram_id=?", (tid,)).fetchone()
                 if _srow and not str(_srow["sc"] or ""):
-                    if existing and not int(_srow["reset_at"] or 0):
-                        # Gia conosciuto: Primo resta Diretto, link = Ultimo.
-                        c.execute("UPDATE bot_users SET source_channel='diretto',source_target='diretto',source_at=0,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''", (tid,))
-                    else:
-                        c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=?,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
-                                  (_src_ch, _tgt, _now_s, tid))
+                    # fi: riga gia esistente != arrivo diretto precedente;
+                    # primo link tracciato = Primo (es. gruppo-joytv).
+                    c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=?,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
+                              (_src_ch, _tgt, _now_s, tid))
                 c.execute("UPDATE bot_users SET last_source_channel=?,last_source_target=?,last_source_at=? WHERE telegram_id=?",
                           (_src_ch, _tgt, _now_s, tid))
                 _dup = c.execute("SELECT id FROM source_touches WHERE telegram_id=? AND channel=? AND target=? AND at>? LIMIT 1",
