@@ -14,7 +14,7 @@ TURSO_AUTH_TOKEN.
 """
 import os, sqlite3, threading
 import threading as _threading
-_DB_SEM = _threading.Semaphore(6)
+_DB_SEM = _threading.Semaphore(3)  # fa anti-abort: max 3 operazioni DB native insieme
 _tls = _threading.local()
 def set_deadline(ts):
     _tls.deadline = ts
@@ -104,20 +104,15 @@ def _start_sync_loop():
             _t.sleep(1 if _sync_dirty[0] else 4)
             try:
                 if _conn[0] is None:
-                    _exc = _cf.ThreadPoolExecutor(max_workers=1)
-                    try: _conn[0] = _exc.submit(_replica_connect).result(timeout=10)
-                    finally: _exc.shutdown(wait=False)
+                    _conn[0] = _replica_connect()
                 _sync_dirty[0] = False
-                _ex = _cf.ThreadPoolExecutor(max_workers=1)
                 try:
-                    _ex.submit(_conn[0].sync).result(timeout=8)
+                    _conn[0].sync()
                     _sync_gen[0] += 1
                 except BaseException:
                     try: _conn[0].close()
                     except BaseException: pass
                     _conn[0] = None
-                finally:
-                    _ex.shutdown(wait=False)
             except BaseException:
                 _conn[0] = None
     _threading.Thread(target=_loop, daemon=True).start()
@@ -165,7 +160,10 @@ def _pg_translate(sql):
 class _PgConn:
     def __init__(self):
         import psycopg
-        self._conn = psycopg.connect(NEON_URL, connect_timeout=5)
+        self._conn = psycopg.connect(
+            NEON_URL, connect_timeout=3,
+            options="-c statement_timeout=8000 -c lock_timeout=2000 -c idle_in_transaction_session_timeout=10000",
+            keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
     def execute(self, sql, params=()):
         import re as _re
         _tsql, _tparams = _pg_translate(sql)
@@ -213,14 +211,9 @@ class _PgConn:
     def commit(self):
         self._conn.commit()
     def close(self):
-        import concurrent.futures as _cf
-        _ex = _cf.ThreadPoolExecutor(max_workers=1)
-        try:
-            _ex.submit(self._conn.close).result(timeout=2)
-        except BaseException:
-            pass
-        finally:
-            _ex.shutdown(wait=False)
+        # fa: chiusura diretta, nessun thread annidato per connessione.
+        try: self._conn.close()
+        except BaseException: pass
 class _TursoConn:
     def __init__(self):
         # dm: hard guard, a Turso connection must never be built (and
@@ -268,44 +261,40 @@ class _TursoConn:
         if _replica_mode[0] == "replica":
             _sync_dirty[0] = True
     def close(self):
-        # Bounded close: a hung driver close must never wedge a request
-        # thread (that starved the whole process on 2026-12-17).
-        import concurrent.futures as _cf
-        _ex = _cf.ThreadPoolExecutor(max_workers=1)
-        try:
-            _ex.submit(self._conn.close).result(timeout=2)
-        except BaseException:
-            pass
-        finally:
-            _ex.shutdown(wait=False)
+        # fa: chiusura diretta, nessun thread annidato per connessione.
+        try: self._conn.close()
+        except BaseException: pass
 
 import queue as _queue
 _pool = _queue.Queue()
 _pool_lock = threading.Lock()
-_pool_size = 8
+_pool_size = 4  # fa: pool ridotto (prima 8 + overflow)
 _pool_made = [0]
-_overflow_sem = threading.Semaphore(4)
+_overflow_sem = threading.Semaphore(1)  # fa: un solo overflow temporaneo
 
 def _pool_acquire(make):
     try:
         return _pool.get_nowait()
     except _queue.Empty:
         pass
+    _reserve = False
     with _pool_lock:
         if _pool_made[0] < _pool_size:
             _pool_made[0] += 1
-            try:
-                return make()
-            except Exception:
-                _pool_made[0] -= 1
-                raise
+            _reserve = True
+    if _reserve:
+        try:
+            return make()
+        except BaseException:
+            with _pool_lock:
+                _pool_made[0] = max(0, _pool_made[0] - 1)
+            raise
+    _bl = _budget_left()
+    _wait = 2.0 if _bl is None else max(0.05, min(2.0, _bl))
     try:
-        return _pool.get(timeout=2)
+        return _pool.get(timeout=_wait)
     except _queue.Empty:
-        # Pool saturated: bounded overflow (max 4 temporary connections).
-        # Beyond that, fail fast: callers serve memory copies instead of
-        # piling up threads during a database stall.
-        if not _overflow_sem.acquire(timeout=2):
+        if not _overflow_sem.acquire(timeout=_wait):
             raise TimeoutError("pool overflow saturated")
         try:
             conn = make()
@@ -380,47 +369,25 @@ class _SharedTurso:
         except Exception:
             pass
     def _run_timed(self, fn, timeout=1.4):
+        """Esegue nel thread chiamante (fa anti-abort).
+
+        Prima ogni query creava un executor dedicato: con dashboard,
+        bot e refresh insieme i thread nativi in attesa sul pool
+        psycopg si moltiplicavano. Ora il tetto e _DB_SEM=3 e i
+        timeout veri sono lato Postgres (statement/lock/connect).
+        """
         _bl = _budget_left()
-        if _bl is not None:
-            if _bl <= 0.2:
-                raise TimeoutError("db busy")
-            timeout = min(timeout, _bl)
-        import concurrent.futures
-        # Global backpressure: at most _DB_SLOTS database operations run
-        # at once. During a database stall, hung calls hold their slot
-        # until they return, so new operations fail fast (callers serve
-        # memory copies) instead of piling up blocked threads that
-        # starve the whole process.
-        if not _DB_SEM.acquire(timeout=timeout):
+        if _bl is not None and _bl <= 0.2:
             raise TimeoutError("db busy")
-        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        _slot = {"released": False}
-        _slot_lock = _threading.Lock()
-        def _release_slot():
-            with _slot_lock:
-                if not _slot["released"]:
-                    _slot["released"] = True
-                    _DB_SEM.release()
-        def _wrapped():
-            try:
-                return fn()
-            finally:
-                _release_slot()
-        try:
-            return ex.submit(_wrapped).result(timeout=timeout)
-        except concurrent.futures.TimeoutError:
+        _wait = timeout if _bl is None else max(0.05, min(timeout, _bl))
+        if not _DB_SEM.acquire(timeout=_wait):
             _note_failure()
-            # The driver call is hung: free the slot now (the worker's
-            # late release becomes a no-op) so a stall episode cannot
-            # permanently exhaust database capacity, and drop pooled
-            # connections (throttled) so the next calls rebuild clean.
-            _release_slot()
-            _maybe_reset_pool()
             raise TimeoutError("db busy")
+        try:
+            return fn()
         finally:
-            # Never wait for a hung call: abandoning it lets the caller
-            # discard the stuck connection and rebuild instead of wedging.
-            ex.shutdown(wait=False)
+            _DB_SEM.release()
+
     def execute(self, sql, params=()):
         _w = sql.lstrip()[:6].upper() in ("INSERT", "UPDATE", "DELETE", "REPLAC")
         if _w: self._acquire_wlock()
@@ -495,33 +462,23 @@ class _SharedTurso:
             # Never return a connection with an open transaction to the
             # pool: roll it back and drop it so no later request inherits
             # (or silently loses) uncommitted writes.
-            try:
-                import concurrent.futures as _cf2
-                _ex2 = _cf2.ThreadPoolExecutor(max_workers=1)
-                try: _ex2.submit(self._c._conn.rollback).result(timeout=2)
-                except BaseException: pass
-                finally: _ex2.shutdown(wait=False)
-            except BaseException:
-                pass
+            try: self._c._conn.rollback()
+            except BaseException: pass
             try: self._c.close()
             except BaseException: pass
             finally:
-                try:
+                if not getattr(self._c, "_overflow", False):
                     with _pool_lock:
                         _pool_made[0] = max(0, _pool_made[0] - 1)
-                except BaseException: pass
+                else:
+                    try: _overflow_sem.release()
+                    except BaseException: pass
             return
         # End any read transaction before pooling: an idle-in-transaction
         # pooled connection holds table locks that block DDL (ALTER) from
         # a deploying instance (cn/cq "db busy" lesson).
-        try:
-            import concurrent.futures as _cf3
-            _ex3 = _cf3.ThreadPoolExecutor(max_workers=1)
-            try: _ex3.submit(self._c._conn.rollback).result(timeout=2)
-            except BaseException: pass
-            finally: _ex3.shutdown(wait=False)
-        except BaseException:
-            pass
+        try: self._c._conn.rollback()
+        except BaseException: pass
         _pool_release(self._c)
 
 def connect(db_path):
@@ -558,7 +515,7 @@ def reset_pool():
                 old.append(_pool.get_nowait())
             except Exception:
                 break
-        _pool_made[0] = 0
+        _pool_made[0] = max(0, _pool_made[0] - len(old))
     for conn in old:
         try:
             conn.close()

@@ -5,11 +5,11 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214ez") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fa") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
-_http = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=10, max_keepalive_connections=5))
+_http = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=4, max_keepalive_connections=2))
 
 def _poll_backoff(fails):
     """Attesa tra un getUpdates fallito e il prossimo: cresce e ha un
@@ -1069,19 +1069,22 @@ def run_bot():
         # dn: aggiornamento menu per-utente in background: il polling non
         # deve restare muto minuti dopo un riavvio.
         def _menu_bg():
+            # fa: refresh menu ritardato, limitato e distanziato: non
+            # deve sommarsi a boot/dashboard subito dopo un deploy.
+            time.sleep(30)
             try:
-                _c = db(); _uids = [r[0] for r in _c.execute("SELECT telegram_id FROM bot_users ORDER BY last_seen DESC LIMIT 500").fetchall()]; _c.close()
+                _c = db(); _uids = [r[0] for r in _c.execute("SELECT telegram_id FROM bot_users ORDER BY last_seen DESC LIMIT 100").fetchall()]; _c.close()
                 for _uid in _uids:
                     try: api_call("setChatMenuButton", {"chat_id": int(_uid), "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": SHOP_URL}}})
                     except Exception: pass
-                    time.sleep(0.05)
+                    time.sleep(0.25)
                 print("Menu button utenti aggiornati:", len(_uids))
             except Exception as e:
                 print("Menu button utenti errore:", e)
         threading.Thread(target=_menu_bg, daemon=True).start()
     from concurrent.futures import ThreadPoolExecutor
     import threading as _th
-    _pool = ThreadPoolExecutor(max_workers=4)  # ey: meno thread nativi paralleli
+    _pool = ThreadPoolExecutor(max_workers=2)  # fa: bot max 2 update paralleli
     _locks = {}; _locks_guard = _th.Lock()
     def _chat_lock(cid):
         with _locks_guard:
@@ -1295,7 +1298,7 @@ def run_bot():
                     _http.close()
                 except Exception:
                     pass
-                globals()["_http"] = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=10, max_keepalive_connections=5))
+                globals()["_http"] = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=4, max_keepalive_connections=2))
                 _poll_fails = 0
             time.sleep(_poll_backoff(_poll_fails))
 
