@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214fd") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fe") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -80,7 +80,15 @@ def _parse_dl(payload):
     except Exception:
         return None
 
-def record_user(user, start_payload=""):
+def record_user(user, start_payload="", chat_type="private"):
+    # fe: bot (GroupAnonymousBot, altri bot nel gruppo) e interazioni
+    # in gruppo/canale non sono utenti del negozio: prima inquinavano
+    # Utenti/provenienza. Conta solo chat privata col bot (+ mini app).
+    if not user or user.get("is_bot") or str(chat_type or "private") != "private":
+        return
+    _uname = str(user.get("username") or "").strip().lstrip("@").lower()
+    if str(user.get("id") or "") in ("1087968824", "777000", "136817688") or _uname == "futuresolution" or (len(_uname) > 3 and _uname.endswith("bot")):
+        return
     # Throttle: the same user tapping around does not need a database write
     # on every tap; identity changes are still recorded (checked when the
     # throttle window passes or the visible identity differs).
@@ -259,40 +267,41 @@ def referral_text(user):
 def segment_recipients(segment, strict=False):
     try:
         c = db(); now = int(time.time())
+        import app as _app_canon
+        people = [p for p in _app_canon._canonical_people(c)
+                  if p["telegram_id"] and not p["blocked"]]
         if segment == "all":
-            rows = c.execute("SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>''").fetchall()
+            keep = people
         elif segment == "customers":
-            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' AND cu.blocked=0").fetchall()
-        elif segment == "expiring":
-            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at BETWEEN ? AND ? AND cu.telegram_id IS NOT NULL AND cu.telegram_id<>''", (now, now + 7 * 86400)).fetchall()
-        elif segment == "expired":
-            rows = c.execute("SELECT DISTINCT cu.telegram_id FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE (s.status='expired' OR s.expires_at<?) AND cu.telegram_id IS NOT NULL AND cu.telegram_id<>''", (now,)).fetchall()
+            keep = [p for p in people if p["buyer"]]
+        elif segment in ("expiring", "expired"):
+            by_customer = {}
+            for p in people:
+                for cid in p["customer_ids"]:
+                    by_customer[int(cid)] = p
+            found = {}
+            for r in c.execute("SELECT customer_id, status, expires_at FROM subscriptions").fetchall():
+                p = by_customer.get(int(r["customer_id"])) if r["customer_id"] is not None else None
+                if not p:
+                    continue
+                if segment == "expiring" and r["status"] == "active" and now <= int(r["expires_at"] or 0) <= now + 7 * 86400:
+                    found[p["key"]] = p
+                if segment == "expired" and (r["status"] == "expired" or int(r["expires_at"] or 0) < now):
+                    found[p["key"]] = p
+            keep = list(found.values())
         elif segment == "inactive":
-            rows = c.execute("SELECT cu.telegram_id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' GROUP BY cu.id HAVING MAX(o.created_at)<?", (now - 30 * 86400,)).fetchall()
+            keep = [p for p in people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * 86400]
         elif segment.startswith("tag:"):
-            _want = segment[4:].strip().lower()
-            rows_all = c.execute("SELECT telegram_id, tags FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'' AND blocked=0").fetchall()
-            keep = []
-            for r in rows_all:
-                try:
-                    _tags = json.loads(r["tags"] or "[]")
-                    if not isinstance(_tags, list): _tags = []
-                except Exception:
-                    _tags = [t.strip() for t in str(r["tags"] or "").split(",")]
-                if any(str(t).strip().lower() == _want for t in _tags): keep.append(r["telegram_id"])
-            c.close(); return keep
+            want = segment[4:].strip().lower()
+            keep = [p for p in people if any(str(t).strip().lower() == want for t in (p.get("tags") or []))]
         elif segment in ("silver", "gold"):
-            rows_all = c.execute("SELECT * FROM customers WHERE telegram_id IS NOT NULL AND blocked=0").fetchall()
-            keep = []
-            for r in rows_all:
-                lvl, _ = vip_of(r)
-                if segment == "silver" and lvl in ("Silver", "Gold", "Platinum"): keep.append(r["telegram_id"])
-                if segment == "gold" and lvl in ("Gold", "Platinum"): keep.append(r["telegram_id"])
-            c.close(); return keep
+            st = settings()
+            levels = ("Silver", "Gold", "Platinum") if segment == "silver" else ("Gold", "Platinum")
+            keep = [p for p in people if _app_canon._canonical_vip_level(p, st) in levels]
         else:
-            rows = []
+            keep = []
         c.close()
-        return [r["telegram_id"] for r in rows if r["telegram_id"]]
+        return [p["telegram_id"] for p in keep]
     except Exception:
         # strict (broadcast programmati): l'errore deve emergere cosi il
         # job riprova, invece di segnare "inviato a 0 utenti".
@@ -302,21 +311,23 @@ def segment_recipients(segment, strict=False):
 def recipients():
     try:
         c = db()
-        rows = c.execute("SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>''").fetchall()
+        import app as _app_canon
+        out = [p["telegram_id"] for p in _app_canon._canonical_people(c)
+               if p["telegram_id"] and not p["blocked"]]
         c.close()
-        return [r["telegram_id"] for r in rows]
+        return out
     except Exception:
         return []
 
 def users_text():
     try:
         c = db()
-        tot = _users_count(c)
-        cust = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'").fetchone()["n"]
-        blocked = c.execute("SELECT COUNT(*) n FROM customers WHERE blocked=1").fetchone()["n"]
-        last = c.execute("SELECT c.name, c.telegram_id, b.username FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id WHERE c.id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') ORDER BY c.id DESC LIMIT 10").fetchall()
+        _canon = _canonical_counts_bot(c)
+        tot = _canon["users"]; cust = _canon["buyers"]; blocked = _canon["blocked"]
+        _last_people = sorted((p for p in _canon["people"] if p["buyer"]),
+                              key=lambda p: -(p["last_order_at"] or 0))[:10]
         c.close()
-        lines = "\n".join(f"• {html.escape(r['name'] or '')}" + (f" (@{html.escape(r['username'])})" if r["username"] else "") for r in last) or "Nessun cliente ancora."
+        lines = "\n".join(f"• {html.escape(p['name'] or '')}" + (f" (@{html.escape(p['username'])})" if p["username"] else "") for p in _last_people) or "Nessun cliente ancora."
         return (f"👥 <b>Utenti e clienti</b>\n\n🙋 Utenti (aprono la mini app): <b>{tot}</b>\n🛍️ Clienti (hanno acquistato): <b>{cust}</b>\n🚫 Bloccati: <b>{blocked}</b>\n\n<b>Ultimi clienti:</b>\n{lines}")
     except Exception:
         return "Dati utenti non disponibili in questo momento."
@@ -353,8 +364,7 @@ def stats_alert_text():
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
         o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
         nu = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
-        cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'").fetchone()["n"]
-        ut = _users_count(c)
+        _canon = _canonical_counts_bot(c); cu = _canon["buyers"]; ut = _canon["users"]
         c.close()
         return f"📊 STATISTICHE\n\n🙋 Utenti: {ut}\n🛍️ Clienti: {cu}\n📦 Ordini totali: {o['n']}\n🆕 Nuovi da gestire: {nu}\n💶 Incassi confermati: {eur(o['s'])}\n🛍️ Prodotti attivi: {p}"
     except Exception:
@@ -492,8 +502,14 @@ def _fmt_html(txt):
     except Exception:
         return html.escape(txt or "")
 
+def _canonical_counts_bot(c):
+    # fe: stessa popolazione canonica di app.py (Dashboard/lista), staff e
+    # identita di prova esclusi. Import pigro: bot e importato da app.
+    import app as _app_canon
+    return _app_canon._canonical_counts(c)
+
 def _users_count(c):
-    return c.execute("SELECT COUNT(*) n FROM (SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'')").fetchone()["n"]
+    return _canonical_counts_bot(c)["users"]
 
 def mention(user):
     name = html.escape(user.get("first_name") or "amico")
@@ -679,8 +695,7 @@ def stats_text():
         c = db()
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
         o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
-        ut = _users_count(c)
-        cu = c.execute("SELECT COUNT(DISTINCT customer_id) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'").fetchone()["n"]
+        _canon = _canonical_counts_bot(c); ut = _canon["users"]; cu = _canon["buyers"]
         c.close()
         return ("📊 <b>Statistiche negozio</b>\n\n"
                 f"🛍️ Prodotti attivi: {p}\n"
@@ -839,7 +854,7 @@ def handle_callback(cq):
     if not data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
         api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
     if not chat: return
-    threading.Thread(target=record_user, args=(user,), daemon=True).start()
+    threading.Thread(target=record_user, args=(user, "", (msg0.get("chat") or {}).get("type") or "private"), daemon=True).start()
     if data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
         _oid = data.split("_", 1)[1]
         _act = data.split("_")[0]
@@ -1068,21 +1083,44 @@ def handle_callback(cq):
         _sup = (_st.get("support_text_en") if _en and (_st.get("support_text_en") or "").strip() else _st.get("support_text")) or ""
         edit_msg(chat, mid, ("🆘 <b>Support</b>\n\n" if _en else "🆘 <b>Assistenza</b>\n\n") + _fmt_html(_sup) + ("\n\nFor credentials, renewals and questions, message us in chat." if _en else "\n\nPer credenziali, rinnovi e domande scrivici in chat: ti rispondiamo noi."), kb, has_photo)
 
+
+def _configure_bot_commands(_api=None):
+    """fe: menu comandi SOLO in chat privata col bot. Nei gruppi
+    (clienti JoyTV) niente menu comandi del negozio: scope gruppo e
+    amministratori vuoti + default rimosso, cosi non ricade il menu
+    generale. /idgruppo resta digitabile a mano per configurazione."""
+    _call = _api or api_call
+    _cmds = [
+        {"command": "start", "description": "Avvia il bot"},
+        {"command": "negozio", "description": "Apri il negozio"},
+        {"command": "ordini", "description": "I miei ordini"},
+        {"command": "servizi", "description": "I miei servizi e scadenze"},
+        {"command": "profilo", "description": "Il mio profilo e livello VIP"},
+        {"command": "saldo", "description": "Il mio saldo"},
+        {"command": "id", "description": "Il mio ID Telegram"},
+        {"command": "oggi", "description": "Riepilogo di oggi (proprietario)"}]
+    _results = {}
+    for _method, _payload in (
+            ("setMyCommands", {"commands": _cmds, "scope": {"type": "all_private_chats"}}),
+            ("setMyCommands", {"commands": [], "scope": {"type": "all_group_chats"}}),
+            ("setMyCommands", {"commands": [], "scope": {"type": "all_chat_administrators"}}),
+            ("deleteMyCommands", {"scope": {"type": "default"}})):
+        try:
+            _r = _call(_method, _payload)
+            _results[_payload["scope"]["type"]] = bool((_r or {}).get("ok"))
+        except Exception as _e:
+            _results[_payload["scope"]["type"]] = False
+            print("Comandi scope errore", _payload["scope"]["type"], _e)
+    print("Comandi solo privati:", _results)
+    return _results
+
 def run_bot():
     if not TOKEN:
         print("TELEGRAM_BOT_TOKEN mancante: bot non avviato"); return
     offset = 0
     print("Bot in ascolto…")
     try:
-        api_call("setMyCommands", {"commands": [
-            {"command": "start", "description": "Avvia il bot"},
-            {"command": "negozio", "description": "Apri il negozio"},
-            {"command": "ordini", "description": "I miei ordini"},
-            {"command": "servizi", "description": "I miei servizi e scadenze"},
-            {"command": "profilo", "description": "Il mio profilo e livello VIP"},
-            {"command": "saldo", "description": "Il mio saldo"},
-            {"command": "id", "description": "Il mio ID Telegram"},
-            {"command": "oggi", "description": "Riepilogo di oggi (proprietario)"}]})
+        _configure_bot_commands()
         api_call("setMyShortDescription", {"short_description": "Rainbow Service Shop: abbonamenti streaming premium, ordini in pochi tocchi."})
         api_call("setMyDescription", {"description": "Benvenuto in Rainbow Service Shop 🌈\nAbbonamenti streaming premium con attivazione rapida.\n\nTocca 🛍️ APRI IL NEGOZIO per vedere il catalogo, ordina e scrivici in assistenza per l'attivazione."})
         print("Comandi e descrizioni impostati")
@@ -1110,7 +1148,8 @@ def run_bot():
             # deve sommarsi a boot/dashboard subito dopo un deploy.
             time.sleep(30)
             try:
-                _c = db(); _uids = [r[0] for r in _c.execute("SELECT telegram_id FROM bot_users ORDER BY last_seen DESC LIMIT 100").fetchall()]; _c.close()
+                import app as _app_menu
+                _c = db(); _uids = [p["telegram_id"] for p in _app_menu._canonical_people(_c) if p["telegram_id"]][:100]; _c.close()
                 for _uid in _uids:
                     try: api_call("setChatMenuButton", {"chat_id": int(_uid), "menu_button": {"type": "web_app", "text": "Negozio", "web_app": {"url": SHOP_URL}}})
                     except Exception: pass
@@ -1159,7 +1198,7 @@ def run_bot():
                     return
                 _sm = re.match(r"^/start(?:@\w+)?(?:\s+(\S+))?", text)
                 payload = (_sm.group(1) or "") if _sm else ""
-                threading.Thread(target=record_user, args=(user, payload), daemon=True).start()
+                threading.Thread(target=record_user, args=(user, payload, (msg.get("chat") or {}).get("type") or "private"), daemon=True).start()
                 _dl0 = _parse_dl(payload)
                 if _dl0:
                     send_dl(chat, user, _dl0)
@@ -1299,9 +1338,11 @@ def run_bot():
                             _p = _c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
                             _e = _c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at>? AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (_now, _now + 3*86400)).fetchone()["n"]
                             try:
-                                _u = _c.execute("SELECT COUNT(*) n FROM (SELECT telegram_id, MIN(ts) m FROM (SELECT telegram_id, created_at ts FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'' UNION ALL SELECT telegram_id, COALESCE(created_at, last_seen) ts FROM bot_users) GROUP BY telegram_id HAVING m>=?)", (_mid,)).fetchone()["n"]
+                                import app as _app_canon
+                                _u = sum(1 for p in _app_canon._canonical_people(_c)
+                                         if int(p["created_at"] or 0) >= _mid)
                             except Exception:
-                                _u = _c.execute("SELECT COUNT(*) n FROM customers WHERE created_at>=? AND telegram_id IS NOT NULL AND telegram_id<>''", (_mid,)).fetchone()["n"]
+                                _u = 0
                             _c.close()
                             send(chat, f"📊 <b>Oggi nel negozio</b>\n\n📦 Ordini di oggi: <b>{_o['n']}</b> · Incassi di oggi: <b>{eur(_inc['tot'])}</b>\n⏳ Ordini da gestire: <b>{_p}</b>\n⏰ Servizi in scadenza (3 giorni): <b>{_e}</b>\n🙋 Nuovi utenti: <b>{_u}</b>", welcome_keyboard("owner"))
                         except Exception:
