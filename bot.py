@@ -5,11 +5,11 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214ex") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214ey") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
-_http = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=20, max_keepalive_connections=10))
+_http = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=10, max_keepalive_connections=5))
 
 def _poll_backoff(fails):
     """Attesa tra un getUpdates fallito e il prossimo: cresce e ha un
@@ -1081,7 +1081,7 @@ def run_bot():
         threading.Thread(target=_menu_bg, daemon=True).start()
     from concurrent.futures import ThreadPoolExecutor
     import threading as _th
-    _pool = ThreadPoolExecutor(max_workers=8)
+    _pool = ThreadPoolExecutor(max_workers=4)  # ey: meno thread nativi paralleli
     _locks = {}; _locks_guard = _th.Lock()
     def _chat_lock(cid):
         with _locks_guard:
@@ -1295,7 +1295,7 @@ def run_bot():
                     _http.close()
                 except Exception:
                     pass
-                globals()["_http"] = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=20, max_keepalive_connections=10))
+                globals()["_http"] = httpx.Client(timeout=15, trust_env=False, limits=httpx.Limits(max_connections=10, max_keepalive_connections=5))
                 _poll_fails = 0
             time.sleep(_poll_backoff(_poll_fails))
 
