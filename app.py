@@ -186,7 +186,8 @@ def _cache_bust(*keys):
 
 _swr_busy = set()
 _swr_lock = threading.Lock()
-_swr_sem = threading.Semaphore(2)  # ey: meno refresh paralleli
+_swr_sem = threading.Semaphore(1)  # fa: un solo refresh SWR alla volta
+_swr_events = {}
 def _cached_swr(key, ttl, fn):
     # Serve la copia in memoria subito (anche se scaduta) e la aggiorna in
     # sottofondo: l'avvio non aspetta mai il database per questi dati.
@@ -212,9 +213,21 @@ def _cached_swr(key, ttl, fn):
                         with _swr_lock: _swr_busy.discard(key)
                 threading.Thread(target=_refresh, daemon=True).start()
         return hit[1]
+    # fa singleflight a freddo (dashboard/categories incluse): un solo
+    # leader carica, gli altri aspettano la stessa copia invece di
+    # aprire ognuno query/connessioni in parallelo.
+    with _swr_lock:
+        _ev = _swr_events.get(key)
+        _leader = _ev is None
+        if _leader:
+            _ev = threading.Event(); _swr_events[key] = _ev; _swr_busy.add(key)
+    if not _leader:
+        _ev.wait(timeout=6)
+        hit2 = _resp_cache.get(key)
+        if hit2:
+            return hit2[1]
+        raise HTTPException(503, "Database momentaneamente lento: riprova tra qualche secondo")
     try:
-        val = fn()
-    except BaseException:
         try:
             val = fn()
         except BaseException:
@@ -222,7 +235,11 @@ def _cached_swr(key, ttl, fn):
             if hit2:
                 return hit2[1]
             raise HTTPException(503, "Database momentaneamente lento: riprova tra qualche secondo")
-    _resp_cache[key] = (time.time(), val); return val
+        _resp_cache[key] = (time.time(), val); return val
+    finally:
+        with _swr_lock:
+            _swr_busy.discard(key); _swr_events.pop(key, None)
+        _ev.set()
 
 def _swr_last(key, default):
     hit = _resp_cache.get(key)
@@ -283,6 +300,12 @@ def _bounded_cold_load(key, fn, timeout=2.5):
         start = key not in _swr_busy
         if start: _swr_busy.add(key)
     if not start:
+        _until = time.time() + timeout
+        while time.time() < _until:
+            _hit = _resp_cache.get(key)
+            if _hit:
+                return _hit[1], True
+            time.sleep(0.05)
         return None, False
     from concurrent.futures import ThreadPoolExecutor as _TPE
     _gen0 = _cache_gen.get(key, 0)
@@ -373,6 +396,8 @@ async def _guarded(request, call_next, ip):
     if path.endswith("/notify-me") and request.method == "POST" and not _rate_ok(f"notify:{ip}", 20):
         return _JR({"detail": "Troppe richieste, riprova tra poco"}, status_code=429)
     if path == "/api/referral-card.png" and not _rate_ok(f"refcard:{ip}", 30):
+        return _JR({"detail": "Troppe richieste: riprova tra poco"}, status_code=429)
+    if path == "/api/referral/send" and request.method == "POST" and not _rate_ok(f"refsend:{ip}", 10):
         return _JR({"detail": "Troppe richieste: riprova tra poco"}, status_code=429)
     if path == "/api/events/calendar-file" and request.method == "POST" and not _rate_ok(f"evcal:{ip}", 20):
         return _JR({"detail": "Troppe richieste, riprova tra poco"}, status_code=429)
@@ -2396,7 +2421,7 @@ def health_watchdog():
 def _start_expiry_job():
     try:
         import anyio
-        anyio.to_thread.current_default_thread_limiter().total_tokens = 24  # ey: 100->40->24 thread (arene/stack/memoria)
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 12  # fa: 24->12 thread request
     except Exception:
         pass
     threading.Thread(target=expiry_job, daemon=True).start()
@@ -2488,17 +2513,11 @@ def _warm_caches():
                 return
         except Exception:
             pass
-        threading.Thread(target=_seed_admin_cache, daemon=True).start()
-        threading.Thread(target=_seed_cust_cache, daemon=True).start()
-        for _fn in _jobs():
-            def _one(f=_fn):
-                try:
-                    if _warm_sem.acquire(timeout=10):
-                        try: f()
-                        finally: _warm_sem.release()
-                except BaseException:
-                    pass
-            threading.Thread(target=_one, daemon=True).start()
+        # fa: riscaldamento sequenziale in questo thread, niente
+        # ventaglio di thread che competono per pool/semaforo DB.
+        for _fn in [_seed_admin_cache, _seed_cust_cache] + _jobs():
+            try: _fn()
+            except BaseException: pass
     _round()
     def _loop():
         while True:
@@ -3156,8 +3175,67 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
+_REF_CARD_VERSION = "20261214fa"
+_REF_SEND_LAST = {}
+_REF_SEND_LOCK = threading.Lock()
+
+def _referral_amount_text(amount_cents, en=False):
+    cents = max(0, int(amount_cents or 100))
+    if en:
+        return ("€%d" % (cents // 100)) if cents % 100 == 0 else ("€%d.%02d" % (cents // 100, cents % 100))
+    return ("%d €" % (cents // 100)) if cents % 100 == 0 else ("%d,%02d €" % (cents // 100, cents % 100))
+
+def _referral_caption(code, lang="it", amount_cents=100):
+    # fa (Giacomo): messaggio piu' curato, emoji e grassetto; link personale
+    # in grassetto e cliccabile. Va come didascalia della foto: inoltrando
+    # la foto da Telegram, immagine e messaggio restano insieme.
+    en = lang == "en"
+    amt = _referral_amount_text(amount_cents, en)
+    link = "https://t.me/RainbowServiceShopBot?start=ref_" + code
+    if en:
+        return ("🎁 <b>A gift for you from Rainbow Service Shop!</b> 🌈\n\n"
+                "📺 <b>Live TV, movies and TV series</b> with JoyTV, NOWPTV and Emby.\n"
+                f"💶 Get <b>{amt} free balance</b> on your first order — and your friend gets <b>{amt}</b> too!\n\n"
+                "👉 <b>Start here:</b>\n"
+                f'🔗 <b><a href="{link}">{link}</a></b>\n\n'
+                "✨ Open Telegram, start the bot and enjoy!")
+    return ("🎁 <b>Un regalo per te da Rainbow Service Shop!</b> 🌈\n\n"
+            "📺 <b>Live, film e serie TV</b> con JoyTV, NOWPTV ed Emby.\n"
+            f"💶 Al primo acquisto ricevi <b>{amt} di saldo gratis</b> — e anche chi ti ha invitato riceve <b>{amt}</b>!\n\n"
+            "👉 <b>Inizia da qui:</b>\n"
+            f'🔗 <b><a href="{link}">{link}</a></b>\n\n'
+            "✨ Apri Telegram, avvia il bot e buona visione!")
+
+def _send_referral_photo(chat_id, png, caption, link, en=False):
+    """sendPhoto referral in chat col bot. Riprova solo su 429 (risposta
+    certa): un retry su rete ambigua potrebbe duplicare la foto."""
+    if not BOT_TOKEN or not chat_id or not png or len(caption or "") > 1024:
+        return False
+    import httpx as _hx
+    _kb = {"inline_keyboard": [[{"text": "🛍️ Open Rainbow Service Shop" if en else "🛍️ Apri Rainbow Service Shop", "url": link}]]}
+    for _try in range(2):
+        try:
+            _r = _hx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
+                          data={"chat_id": str(chat_id), "caption": caption, "parse_mode": "HTML",
+                                "reply_markup": json.dumps(_kb)},
+                          files={"photo": ("rainbow-invito.png", png, "image/png")}, timeout=30)
+            if _r.status_code == 200:
+                return True
+            if _r.status_code == 429 and _try == 0:
+                try:
+                    _wait = min(10, int((_r.json().get("parameters") or {}).get("retry_after") or 2))
+                except Exception:
+                    _wait = 2
+                time.sleep(_wait); continue
+            print("REFERRAL SEND FAILED:", _r.status_code, (_r.text or "")[:200])
+            return False
+        except Exception as _e:
+            print("REFERRAL SEND FAILED:", repr(_e))
+            return False
+    return False
+
 @app.get("/api/referral-card.png")
-def referral_card(code: str = "", lang: str = "it"):
+def referral_card(request: Request, code: str = "", lang: str = "it", v: str = ""):
     from fastapi.responses import Response as _Resp
     code = str(code or "").strip()
     if not re.fullmatch(r"r[0-9a-f]{6,9}", code):  # ew: i codici reali sono 6-9 hex (owner incluso)
@@ -3174,9 +3252,70 @@ def referral_card(code: str = "", lang: str = "it"):
     except Exception as _e:
         print("REFERRAL CARD FAILED:", repr(_e))
         raise HTTPException(503, "Immagine invito non disponibile, riprova tra poco")
-    return _Resp(content=_png, media_type="image/png",
-                 headers={"Content-Disposition": 'inline; filename="rainbow-invito.png"',
-                          "Cache-Control": "public, max-age=86400"})
+    # fa: l'URL e' versionato dal frontend (v=versione negozio) e la
+    # risposta si rivalida sempre (ETag): mai piu' anteprima vecchia in
+    # cache per un giorno come con «ez» (segnalato da Giacomo).
+    _etag = '"' + hashlib.sha256(_png).hexdigest()[:32] + '"'
+    _headers = {"Content-Disposition": 'inline; filename="rainbow-invito.png"',
+                "Cache-Control": "private, max-age=0, must-revalidate" if v == _REF_CARD_VERSION else "no-store",
+                "ETag": _etag, "X-Referral-Card-Version": _REF_CARD_VERSION}
+    if request.headers.get("if-none-match") == _etag:
+        return _Resp(status_code=304, headers=_headers)
+    return _Resp(content=_png, media_type="image/png", headers=_headers)
+
+@app.post("/api/referral/send")
+def referral_send(body: dict = None, x_telegram_init_data: Optional[str] = Header(None)):
+    """fa: manda foto+didascalia nella chat dell'utente col bot.
+
+    Su Telegram iOS la condivisione Web Share file+testo+url perdeva
+    l'immagine e inviava solo il link (prova di Giacomo): la via affidabile
+    dentro Telegram e' sendPhoto del bot, poi l'utente inoltra il messaggio
+    (foto e didascalia restano insieme). Il codice personale si ricava
+    dall'identita' Telegram validata, mai dal body."""
+    cust, tg = tg_customer(x_telegram_init_data, create=True)
+    if not cust or not tg:
+        raise HTTPException(401, "Apri il negozio da Telegram")
+    _tid = str(tg.get("id") or "")
+    lang = "en" if str((body or {}).get("lang") or "").lower().startswith("en") else "it"
+    en = lang == "en"
+    c = db()
+    try:
+        st = get_settings(c)
+        if str(st.get("referral_enabled") or "1") != "1":
+            raise HTTPException(400, "Referral non attivo")
+        row = c.execute("SELECT referral_code FROM bot_users WHERE telegram_id=?", (_tid,)).fetchone()
+        code = str(row["referral_code"] or "") if row else ""
+        if not re.fullmatch(r"r[0-9a-f]{6,9}", code):
+            log_identity(c, _tid, tg.get("first_name") or "Cliente", tg.get("username"))
+            row = c.execute("SELECT referral_code FROM bot_users WHERE telegram_id=?", (_tid,)).fetchone()
+            code = str(row["referral_code"] or "") if row else ""
+            if not re.fullmatch(r"r[0-9a-f]{6,9}", code):
+                code = "r" + format(int(_tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(_tid) % 1296, "x").rjust(2, "0")
+                c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) "
+                          "ON CONFLICT(telegram_id) DO UPDATE SET referral_code=excluded.referral_code",
+                          (_tid, tg.get("username"), tg.get("first_name") or "Cliente", int(time.time()), code))
+            c.commit()
+        try: _amt = int(st.get("referral_amount_cents") or 100)
+        except Exception: _amt = 100
+    finally:
+        c.close()
+    link = "https://t.me/RainbowServiceShopBot?start=ref_" + code
+    _now = time.time()
+    with _REF_SEND_LOCK:
+        _last = _REF_SEND_LAST.get(_tid) or 0
+        if _now - _last < 20:
+            return {"ok": True, "deduped": True, "code": code, "link": link}
+    try:
+        _png = _referral_card_png(code, lang, _amt)
+    except Exception as _e:
+        print("REFERRAL CARD FAILED:", repr(_e))
+        raise HTTPException(503, "Immagine invito non disponibile, riprova tra poco")
+    if not _send_referral_photo(_tid, _png, _referral_caption(code, lang, _amt), link, en):
+        raise HTTPException(502, "Non sono riuscito a mandartela in chat: riprova tra poco")
+    with _REF_SEND_LOCK:
+        if len(_REF_SEND_LAST) > 500: _REF_SEND_LAST.clear()
+        _REF_SEND_LAST[_tid] = time.time()
+    return {"ok": True, "deduped": False, "code": code, "link": link}
 
 @app.get("/api/events.ics")
 def events_feed(lang: str = "it"):
@@ -3243,14 +3382,7 @@ def health():
     if time.time() - _health_cache[0] > _ttl:
         ok = True
         try:
-            from concurrent.futures import ThreadPoolExecutor as _TPE
-            _ex = _TPE(max_workers=1)
-            try:
-                def _ping():
-                    c = db(); c.execute("SELECT 1").fetchone(); c.close()
-                _ex.submit(_ping).result(timeout=4)
-            finally:
-                _ex.shutdown(wait=False)
+            c = db(); c.execute("SELECT 1").fetchone(); c.close()
         except Exception:
             ok = False
         if ok:
@@ -3752,7 +3884,6 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     _t0 = time.perf_counter()
     admin, tg = current_admin(authorization, x_telegram_init_data)
     _t_admin = time.perf_counter()
-    ex = ThreadPoolExecutor(max_workers=4)
     def _settings_load():
         c = db(); s2 = get_settings(c); c.close(); return s2
     def _ann_load():
@@ -3778,28 +3909,18 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _vals["settings"] = _swr_peek("settings", 60, _settings_load, _swr_last("settings", {}))
         _vals["products"] = _swr_peek(_pkey, 30 if _is_owner else 60, _pfn, _swr_last("products_pub", {"products": []}) if _is_owner else {"products": []})
     else:
-        _cold_ex = ThreadPoolExecutor(max_workers=2)
-        try:
-            _f_set = None if _set_ok else _cold_ex.submit(lambda: _bounded_cold_load("settings", _settings_load, 2.5))
-            _f_prod = None if _prod_ok else _cold_ex.submit(lambda: _bounded_cold_load(_pkey, _pfn, 2.5))
-            if _set_ok:
-                _vals["settings"] = _swr_peek("settings", 60, _settings_load, _swr_last("settings", {}))
-            else:
-                try:
-                    _sv, _set_ok = _f_set.result(timeout=3.0)
-                except BaseException:
-                    _sv, _set_ok = None, False
-                _vals["settings"] = _sv if _set_ok else _swr_last("settings", {})
-            if _prod_ok:
-                _vals["products"] = _swr_peek(_pkey, 30 if _is_owner else 60, _pfn, _swr_last("products_pub", {"products": []}) if _is_owner else {"products": []})
-            else:
-                try:
-                    _pv2, _prod_ok = _f_prod.result(timeout=3.0)
-                except BaseException:
-                    _pv2, _prod_ok = None, False
-                _vals["products"] = _pv2 if _prod_ok else {"products": []}
-        finally:
-            _cold_ex.shutdown(wait=False)
+        # fa: cold load sequenziale singleflight, niente executor
+        # annidati che sommano thread in attesa sul pool DB.
+        if _set_ok:
+            _vals["settings"] = _swr_peek("settings", 60, _settings_load, _swr_last("settings", {}))
+        else:
+            _sv, _set_ok = _bounded_cold_load("settings", _settings_load, 2.5)
+            _vals["settings"] = _sv if _set_ok else _swr_last("settings", {})
+        if _prod_ok:
+            _vals["products"] = _swr_peek(_pkey, 30 if _is_owner else 60, _pfn, _swr_last("products_pub", {"products": []}) if _is_owner else {"products": []})
+        else:
+            _pv2, _prod_ok = _bounded_cold_load(_pkey, _pfn, 2.5)
+            _vals["products"] = _pv2 if _prod_ok else {"products": []}
     if _set_ok and not (_vals["settings"] or {}).get("shop_name"):
         _set_ok = False
     _t_parts_done = time.perf_counter()
@@ -3909,7 +4030,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ez", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fa", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -6748,7 +6869,7 @@ def _profile_load(cust):
             return c.execute(sql, args).fetchone()
         finally:
             c.close()
-    _ex = _TPE(max_workers=5)
+    _ex = _TPE(max_workers=2)  # fa: profilo max 2 query parallele
     _f_cust = _ex.submit(_q1, "SELECT * FROM customers WHERE id=?", (_cid,))
     _f_subs = _ex.submit(_q, "SELECT s.*, COALESCE(p.maint_on,0) maint_on, COALESCE(p.maint_text,'') maint_text FROM subscriptions s LEFT JOIN products p ON p.id=s.product_id WHERE s.customer_id=? ORDER BY s.expires_at DESC", (_cid,))
     _f_orders = _ex.submit(_q, "SELECT o.*, (SELECT COUNT(*) FROM order_proofs pr WHERE pr.order_id=o.id) has_proof FROM orders o WHERE o.customer_id=? ORDER BY o.id DESC LIMIT 30", (_cid,))
@@ -7323,7 +7444,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ez", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fa", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -7335,7 +7456,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ez"
+    out["version"] = "20261214fa"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -7354,14 +7475,10 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
     require_perm(require_admin(authorization, x_telegram_init_data), "stats")
     # La Dashboard risponde sempre entro pochi secondi: se il database si
     # inceppa, serve l'ultima copia nota (o zeri) invece di far aspettare.
-    from concurrent.futures import ThreadPoolExecutor as _TPE
-    _ex = _TPE(max_workers=1)
     try:
-        return _dash_fresh(_ex.submit(_cached_swr, "dashboard", 20, _dashboard_load).result(timeout=4))
+        return _dash_fresh(_cached_swr("dashboard", 20, _dashboard_load))
     except Exception:
         return _dash_fresh(_swr_last("dashboard", _dash_empty()))
-    finally:
-        _ex.shutdown(wait=False)
 
 def _dashboard_load():
     try:
@@ -7473,7 +7590,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ez", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fa", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
