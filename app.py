@@ -2845,7 +2845,7 @@ def _referral_card_png(code, lang="it", amount_cents=100):
     _seg = (W - 172) // 6
     for i, col in enumerate(_rb):
         dr.rounded_rectangle([86 + i * _seg, H - 34, 86 + (i + 1) * _seg - 6, H - 26], radius=4, fill=col + (255,))
-    _buf = _io.BytesIO(); img.save(_buf, "PNG", optimize=True); _png = _buf.getvalue()
+    _buf = _io.BytesIO(); img.save(_buf, "PNG", compress_level=6); _png = _buf.getvalue()  # ew: optimize=True era lento
     if len(_REF_CARD_CACHE) > 40: _REF_CARD_CACHE.clear()
     _REF_CARD_CACHE[key] = _png
     return _png
@@ -2854,7 +2854,7 @@ def _referral_card_png(code, lang="it", amount_cents=100):
 def referral_card(code: str = "", lang: str = "it"):
     from fastapi.responses import Response as _Resp
     code = str(code or "").strip()
-    if not re.fullmatch(r"r[0-9a-f]{6}", code):
+    if not re.fullmatch(r"r[0-9a-f]{6,9}", code):  # ew: i codici reali sono 6-9 hex (owner incluso)
         raise HTTPException(400, "Codice invito non valido")
     lang = "en" if str(lang or "").lower().startswith("en") else "it"
     def _load():
@@ -2865,7 +2865,8 @@ def referral_card(code: str = "", lang: str = "it"):
     except Exception: _amt = 100
     try:
         _png = _referral_card_png(code, lang, _amt)
-    except Exception:
+    except Exception as _e:
+        print("REFERRAL CARD FAILED:", repr(_e))
         raise HTTPException(503, "Immagine invito non disponibile, riprova tra poco")
     return _Resp(content=_png, media_type="image/png",
                  headers={"Content-Disposition": 'inline; filename="rainbow-invito.png"',
@@ -3572,7 +3573,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ev", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ew", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -3594,7 +3595,10 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
     data = body.model_dump(exclude_none=True)
     # er: validazioni post giornaliero / contest (default spenti, termini owner)
     if "daily_post_channel" in data:
-        _ch = str(data["daily_post_channel"] or "").strip()
+        _ch = str(data["daily_post_channel"] or "").strip().replace(" ", "")
+        _m = re.fullmatch(r"(?:https?://)?t\.me/([A-Za-z0-9_]{4,})", _ch)
+        if _m: _ch = "@" + _m.group(1)
+        elif _ch and not _ch.startswith("@") and not _ch.lstrip("-").isdigit() and all(ch.isalnum() or ch == "_" for ch in _ch): _ch = "@" + _ch
         if _ch and not (_ch.startswith("@") and len(_ch) >= 5 and all(ch.isalnum() or ch == "_" for ch in _ch[1:]) or (_ch.lstrip("-").isdigit() and len(_ch) >= 6)):
             raise HTTPException(400, "Canale non valido: usa @username oppure ID numerico del canale/gruppo")
         data["daily_post_channel"] = _ch
@@ -3625,7 +3629,10 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
         log_admin(c, admin["username"], "settings_update", ",".join(data.keys()))
         c.commit(); st = get_settings(c); c.close()
         return st
-    return {"settings": _db_retry(_save)}
+    _st_saved = _db_retry(_save)
+    _cache_bust("settings")  # ew: bust DOPO il commit, prima la GET poteva rileggere la copia vecchia
+    _resp_cache["settings"] = (time.time(), _st_saved)
+    return {"settings": _st_saved}
 
 @app.get("/api/me")
 def me(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -6924,7 +6931,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ev", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ew", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -6936,7 +6943,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ev"
+    out["version"] = "20261214ew"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -7074,7 +7081,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ev", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ew", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
