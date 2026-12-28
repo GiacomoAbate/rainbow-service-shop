@@ -33,6 +33,18 @@ def _budget_left():
 _fail_times = []
 _fail_lock = _threading.Lock()
 _last_pool_reset = [0.0]
+import time as _time_mod
+_PROCESS_START = _time_mod.time()
+_startup_complete = [False]
+def mark_startup_complete():
+    """fd: init schema finita; i fallimenti di startup non contano
+    contro il watchdog (deploy overlap/DDL non devono uccidere il
+    processo che sta ancora aprendo la porta)."""
+    with _fail_lock:
+        _startup_complete[0] = True
+        _fail_times.clear()
+def startup_complete():
+    return _startup_complete[0]
 def _note_failure(reason=""):
     import time as _t
     now = _t.time()
@@ -43,9 +55,14 @@ def _note_failure(reason=""):
         n = len(_fail_times)
         _reset = n >= 10 and now - _last_pool_reset[0] >= 30
         if _reset: _last_pool_reset[0] = now
-    if n >= 30:
+        _grace = (not _startup_complete[0]) or (now - _PROCESS_START < 180)
+    if n >= 30 and not _grace:
         print(f"WATCHDOG RESTART: troppi fallimenti DB in 60s ({reason})", flush=True)
         __import__("os")._exit(3)
+    if n >= 30 and _grace:
+        # fd: mai restart durante startup/grazia: solo pool reset sotto.
+        with _fail_lock:
+            del _fail_times[:-9]
     if _reset:
         print(f"WATCHDOG POOL RESET: {n} fallimenti DB in 60s ({reason})", flush=True)
         try: reset_pool()
