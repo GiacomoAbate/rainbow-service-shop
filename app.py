@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Rainbow Service Shop — Telegram Mini App shop backend (FastAPI + SQLite)."""
-import base64, hashlib, hmac, json, os, re, secrets, sqlite3, threading, time
+import base64, faulthandler, hashlib, hmac, json, os, re, secrets, sqlite3, sys, threading, time
+# ey anti-segfault: se una libreria nativa cade, nei log Render deve
+# restare lo stack di TUTTI i thread (crash 28/12 12:15: solo
+# "Segmentation fault", nessuna riga utile prima).
+try:
+    faulthandler.enable(file=sys.stderr, all_threads=True)
+except Exception:
+    pass
 from pathlib import Path
 from typing import Optional
 import urllib.parse
@@ -179,7 +186,7 @@ def _cache_bust(*keys):
 
 _swr_busy = set()
 _swr_lock = threading.Lock()
-_swr_sem = threading.Semaphore(3)
+_swr_sem = threading.Semaphore(2)  # ey: meno refresh paralleli
 def _cached_swr(key, ttl, fn):
     # Serve la copia in memoria subito (anche se scaduta) e la aggiorna in
     # sottofondo: l'avvio non aspetta mai il database per questi dati.
@@ -2389,7 +2396,7 @@ def health_watchdog():
 def _start_expiry_job():
     try:
         import anyio
-        anyio.to_thread.current_default_thread_limiter().total_tokens = 40  # ex: 100 thread = arene/stack, picco memoria
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 24  # ey: 100->40->24 thread (arene/stack/memoria)
     except Exception:
         pass
     threading.Thread(target=expiry_job, daemon=True).start()
@@ -2466,7 +2473,7 @@ def _warm_caches():
                     _cached_swr("profile_%s" % _cu["id"], 30, lambda: _profile_load(_cu))
         except BaseException:
             pass
-    _warm_sem = threading.Semaphore(3)
+    _warm_sem = threading.Semaphore(2)  # ey
     def _round():
         # Mutations get the database first: background warming pauses
         # briefly after any change so taps never queue behind it.
@@ -2799,6 +2806,7 @@ def _referral_card_png(code, lang="it", amount_cents=100):
 def _referral_card_render(code, lang="it", amount_cents=100):
     key = (code, lang, int(amount_cents or 100))
     from PIL import Image, ImageDraw, ImageFont, ImageFilter
+    Image.MAX_IMAGE_PIXELS = 4000000  # ey: tetto pixel anti decompression-bomb
     import io as _io, math as _math
     import qrcode as _qr
     en = lang == "en"
@@ -3120,8 +3128,10 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
 _MATCHES_SCHEMA = "3"  # dx: + badge squadre hb/ab, refresh parziale accettato
 _MATCHES_STALE_AFTER = 3600
-_MATCHES_PACING = 1.2  # dx: ritmo gentile anti-throttle chiave gratuita
-_MATCHES_RETRY_PAUSE = 5
+_MATCHES_PACING = 2.5  # ey: ritmo piu gentile (crash dopo tempesta 429)
+_MATCHES_RETRY_PAUSE = 30
+_MATCHES_MAX_CALLS = 40  # ey: tetto chiamate HTTP per refresh
+_MATCHES_429_WAIT = 3600  # ey: circuit breaker dopo un 429
 _matches_refresh_lock = threading.Lock()
 
 def _matches_cache_stale(st):
@@ -3271,11 +3281,27 @@ def _matches_auto_refresh_inner(force=False):
         old = json.loads(st.get("matches_auto_json") or "[]")
         if not isinstance(old, list): old = []
     except Exception: old = []
-    import urllib.request
+    import urllib.request, urllib.error
+    _calls = [0]; _throttled = [False]
+    class _MatchesBudget(Exception): pass
     def _get(url):
+        # ey: tetto chiamate + tetto byte + circuit breaker 429.
+        # Il refresh del 28/12 12:13 fece ~72 chiamate, 18 leghe in
+        # 429, poi un secondo giro completo sulle fallite: tempesta
+        # inutile (la cache buona resta) e picco di thread/socket/SSL.
+        if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS:
+            raise _MatchesBudget()
+        _calls[0] += 1
         _req = urllib.request.Request(url, headers={"User-Agent": "RainbowServiceShop/1.0"})
-        with urllib.request.urlopen(_req, timeout=8) as _r:
-            return json.loads(_r.read().decode("utf-8", "replace"))
+        try:
+            with urllib.request.urlopen(_req, timeout=6) as _r:
+                _raw = _r.read(512 * 1024 + 1)
+        except urllib.error.HTTPError as _e:
+            if _e.code == 429: _throttled[0] = True
+            raise
+        if len(_raw) > 512 * 1024:
+            raise ValueError("risposta partite troppo grande")
+        return json.loads(_raw.decode("utf-8", "replace"))
     fresh, failed = [], {}
     def _try_league(entry):
         lid, label, expected, sport, api_sport = entry
@@ -3287,13 +3313,20 @@ def _matches_auto_refresh_inner(force=False):
         return (got, None) if got else ([], "empty")
     _ordered = sorted(_MATCH_LEAGUES, key=lambda e: 0 if e[1] in _MATCHES_PRIORITY else 1)
     for i, entry in enumerate(_ordered):
-        if i: time.sleep(3.0 if entry[1] in _MATCHES_PRIORITY else _MATCHES_PACING)
+        if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS:
+            failed.setdefault(entry[1], "http429" if _throttled[0] else "budget")
+            continue
+        if i: time.sleep(4.0 if entry[1] in _MATCHES_PRIORITY else _MATCHES_PACING)
         got, reason = _try_league(entry)
         if got: fresh.extend(got)
         if reason: failed[entry[1]] = reason
-    if failed:  # dx: un secondo giro solo sulle fallite, dopo pausa
+    # ey: NIENTE secondo giro sulle fallite se c'e stato un 429 o il
+    # budget e esaurito (era la tempesta); un solo retry gentile solo
+    # per fallimenti non-throttle e con budget residuo.
+    if failed and not _throttled[0] and _calls[0] < _MATCHES_MAX_CALLS:
         time.sleep(_MATCHES_RETRY_PAUSE)
-        for i, entry in enumerate([e for e in _MATCH_LEAGUES if e[1] in failed]):
+        for i, entry in enumerate([e for e in _MATCH_LEAGUES if e[1] in failed and failed[e[1]] != "empty"]):
+            if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS: break
             if i: time.sleep(_MATCHES_PACING)
             got, reason = _try_league(entry)
             if got: fresh.extend(got)
@@ -3322,8 +3355,8 @@ def _matches_auto_refresh_inner(force=False):
     # solo se il fresco e davvero minuscolo (<10 eventi).
     accept = len(fresh) >= 10 or len(fresh_sports) >= 2 or len(fresh) >= 30
     if not merged or (old and not accept):
-        print("PARTITE AUTO: ok %d/%d eventi %d fallite: %s -> tengo cache precedente" % (ok_n, len(_MATCH_LEAGUES), len(fresh), fail_txt), flush=True)
-        return (-1, len(failed))
+        print("PARTITE AUTO: ok %d/%d eventi %d chiamate %d fallite: %s -> tengo cache precedente" % (ok_n, len(_MATCH_LEAGUES), len(fresh), _calls[0], fail_txt), flush=True)
+        return (-1, len(failed) + (1000 if _throttled[0] else 0))
     merged.sort(key=lambda x: x["ts"]); merged = merged[:400]
     try:
         c = db()
@@ -3338,26 +3371,31 @@ def _matches_auto_refresh_inner(force=False):
     _counts={}
     for m in merged: _counts[m["comp"]]=_counts.get(m["comp"],0)+1
     print("PARTITE AUTO conteggi: " + ",".join("%s=%d"%(k,_counts[k]) for k in sorted(_counts)), flush=True)
-    print("PARTITE AUTO: ok %d/%d eventi %d salvati %d fallite: %s" % (ok_n, len(_MATCH_LEAGUES), len(fresh), len(merged), fail_txt), flush=True)
-    return (len(merged), len(failed) + (100 if _MATCHES_PRIORITY & set(failed) else 0))
+    print("PARTITE AUTO: ok %d/%d eventi %d salvati %d chiamate %d fallite: %s" % (ok_n, len(_MATCH_LEAGUES), len(fresh), len(merged), _calls[0], fail_txt), flush=True)
+    _malloc_trim()
+    return (len(merged), len(failed) + (100 if _MATCHES_PRIORITY & set(failed) else 0) + (1000 if _throttled[0] else 0))
 
 def _matches_auto_loop():
     # dx: controllo subito all'avvio; se il refresh e parziale o
     # fallito riprova tra 10 minuti (forzato) finche non riesce
     # pieno, poi ritmo normale (controllo 30 min, refresh 6 ore).
-    time.sleep(5)
-    force = False; _backoff = 300
+    # ey: niente refresh nei primi minuti dopo il deploy (avvio gia
+    # carico: warm cache, bot, DDL) e niente retry forzati ravvicinati.
+    time.sleep(120)
+    force = False; _backoff = 900
     while True:
         wait = 1800
         try:
             saved, failed_n = _matches_auto_refresh(force=force)
-            if saved < 0 or failed_n:
+            if failed_n >= 1000:
+                wait, force = _MATCHES_429_WAIT, False; _backoff = 900
+            elif saved < 0 or failed_n:
                 wait, force = _backoff, True
-                _backoff = min(_backoff * 2, 2400)  # eb: 5->10->20->40 min
+                _backoff = min(_backoff * 2, 3600)  # ey: 15->30->60 min
             else:
-                force = False; _backoff = 300
+                force = False; _backoff = 900
         except BaseException:
-            wait, force = _backoff, True; _backoff = min(_backoff * 2, 2400)
+            wait, force = _backoff, True; _backoff = min(_backoff * 2, 3600)
         time.sleep(wait)
 
 def _matches_manual_list(st):
@@ -3624,7 +3662,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ex", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ey", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5577,6 +5615,7 @@ def _daily_collage_render(st, style=None):
     bandiera/iniziali. Nessun canale TV inventato. Max 16 righe."""
     try:
         from PIL import Image, ImageDraw, ImageFont, ImageFilter
+        Image.MAX_IMAGE_PIXELS = 4000000  # ey: tetto pixel anti decompression-bomb
         import io as _io, datetime as _dt, math as _math
         ms, now, tz = _daily_events(st)
         if not ms:
@@ -7034,7 +7073,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ex", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ey", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -7046,7 +7085,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ex"
+    out["version"] = "20261214ey"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -7184,7 +7223,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ex", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ey", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
