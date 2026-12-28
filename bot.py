@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214ff") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fg") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -80,6 +80,137 @@ def _parse_dl(payload):
     except Exception:
         return None
 
+
+_group_identity_seen = {}
+
+def _real_tg_user(user):
+    if not user or user.get("is_bot"):
+        return False
+    _uname = str(user.get("username") or "").strip().lstrip("@").lower()
+    if str(user.get("id") or "") in ("1087968824", "777000", "136817688"):
+        return False
+    if _uname == "futuresolution" or (len(_uname) > 3 and _uname.endswith("bot")):
+        return False
+    return bool(str(user.get("id") or "").strip().isdigit())
+
+def _store_group_identity(user, chat_id=""):
+    """fg: username/nome visti nel gruppo completano l'identita senza
+    creare un utente negozio: group_identities non entra nei conteggi
+    canonici; se la persona e' gia' nota, bot_users viene aggiornato."""
+    if not _real_tg_user(user):
+        return False
+    _tid = str(user.get("id"))
+    _username = str(user.get("username") or "").strip().lstrip("@") or None
+    _name = " ".join(x for x in [(user.get("first_name") or "").strip(),
+                                  (user.get("last_name") or "").strip()] if x) or None
+    if not _username and not _name:
+        return False
+    try:
+        c = db()
+        c.execute("CREATE TABLE IF NOT EXISTS group_identities(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, chat_id TEXT, updated_at INTEGER DEFAULT 0)")
+        c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
+        c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
+        c.execute("INSERT INTO group_identities(telegram_id,username,first_name,chat_id,updated_at) VALUES(?,?,?,?,?) "
+                  "ON CONFLICT(telegram_id) DO UPDATE SET username=COALESCE(NULLIF(excluded.username,''),group_identities.username), "
+                  "first_name=COALESCE(NULLIF(excluded.first_name,''),group_identities.first_name), "
+                  "chat_id=excluded.chat_id, updated_at=excluded.updated_at",
+                  (_tid, _username, _name, str(chat_id or ""), int(time.time())))
+        _bu = c.execute("SELECT username, first_name FROM bot_users WHERE telegram_id=?", (_tid,)).fetchone()
+        if _bu:
+            _now = int(time.time())
+            if _username and _bu["username"] and _bu["username"] != _username:
+                c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)",
+                          (_tid, "username", _bu["username"], _username, _now))
+            if _name and _bu["first_name"] and _bu["first_name"] != _name:
+                c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)",
+                          (_tid, "name", _bu["first_name"], _name, _now))
+            c.execute("UPDATE bot_users SET username=COALESCE(?,username), first_name=COALESCE(?,first_name) WHERE telegram_id=?",
+                      (_username, _name, _tid))
+        c.commit(); c.close()
+        try:
+            import app as _app_id
+            _app_id._cache_bust("customers_list", "customers_list_helper", "dashboard")
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+def capture_group_identity(user, chat, fetch=True):
+    """Interazione nel gruppo: se l'update non porta @username (o lo
+    porta vuoto), getChatMember lo recupera dal gruppo stesso."""
+    _chat = chat or {}
+    if str(_chat.get("type") or "") not in ("group", "supergroup"):
+        return False
+    if not _real_tg_user(user):
+        return False
+    _chat_id = _chat.get("id")
+    _tid = str(user.get("id"))
+    _username = str(user.get("username") or "").strip().lstrip("@")
+    _name = " ".join(x for x in [(user.get("first_name") or "").strip(),
+                                  (user.get("last_name") or "").strip()] if x)
+    _key = (str(_chat_id), _tid, _username.lower(), _name)
+    _now = time.time()
+    if _now - _group_identity_seen.get(_key, 0) < 900:
+        return False
+    _group_identity_seen[_key] = _now
+    if len(_group_identity_seen) > 2000:
+        _group_identity_seen.clear(); _group_identity_seen[_key] = _now
+    _merged = dict(user)
+    if fetch and not _username and TOKEN and _chat_id:
+        try:
+            _r = api_call("getChatMember", {"chat_id": _chat_id, "user_id": int(_tid)})
+            _member_user = (((_r or {}).get("result") or {}).get("user") or {})
+            if _member_user:
+                for _k in ("username", "first_name", "last_name", "is_bot"):
+                    if _member_user.get(_k):
+                        _merged[_k] = _member_user[_k]
+        except Exception:
+            pass
+    return _store_group_identity(_merged, _chat_id)
+
+def backfill_group_usernames(limit=20):
+    """fg: persone gia' note senza username (es. entrate dal gruppo
+    JoyTV prima della cattura) recuperate una volta dal gruppo
+    configurato via getChatMember. Solo gia' note: nessun nuovo utente."""
+    try:
+        _channel = str(settings().get("daily_post_channel") or "").strip()
+        if not _channel or not TOKEN:
+            return 0
+        _chat_id = int(_channel) if re.fullmatch(r"-?\d+", _channel) else _channel
+        c = db()
+        c.execute("CREATE TABLE IF NOT EXISTS group_identities(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, chat_id TEXT, updated_at INTEGER DEFAULT 0)")
+        _rows = c.execute(
+            "SELECT telegram_id FROM ("
+            " SELECT bu.telegram_id AS telegram_id FROM bot_users bu "
+            "  LEFT JOIN group_identities gi ON gi.telegram_id=bu.telegram_id "
+            "  WHERE COALESCE(bu.username,'')='' AND COALESCE(gi.username,'')='' "
+            " UNION "
+            " SELECT cu.telegram_id AS telegram_id FROM customers cu "
+            "  LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id "
+            "  LEFT JOIN group_identities gi ON gi.telegram_id=cu.telegram_id "
+            "  WHERE COALESCE(cu.telegram_id,'')<>'' AND COALESCE(bu.username,'')='' AND COALESCE(gi.username,'')=''"
+            ") LIMIT ?", (int(limit),)).fetchall()
+        c.close()
+        _done = 0
+        for _row in _rows:
+            _tid = str(_row["telegram_id"] or "")
+            if not _tid.isdigit() or _tid in ("1087968824", "777000", "136817688"):
+                continue
+            try:
+                _r = api_call("getChatMember", {"chat_id": _chat_id, "user_id": int(_tid)})
+                _u = (((_r or {}).get("result") or {}).get("user") or {})
+                if _u and _store_group_identity(_u, _chat_id):
+                    _done += 1
+            except Exception:
+                pass
+            time.sleep(0.25)
+        if _done:
+            print("Username recuperati dal gruppo:", _done, flush=True)
+        return _done
+    except Exception:
+        return 0
+
 def record_user(user, start_payload="", chat_type="private"):
     # fe: bot (GroupAnonymousBot, altri bot nel gruppo) e interazioni
     # in gruppo/canale non sono utenti del negozio: prima inquinavano
@@ -108,6 +239,18 @@ def record_user(user, start_payload="", chat_type="private"):
                 except Exception: pass
             _rec_tables_ready["v"] = True
         tid = str(user.get("id"))
+        if not user.get("username") or not user.get("first_name"):
+            try:
+                c.execute("CREATE TABLE IF NOT EXISTS group_identities(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, chat_id TEXT, updated_at INTEGER DEFAULT 0)")
+                _gi = c.execute("SELECT username, first_name FROM group_identities WHERE telegram_id=?", (tid,)).fetchone()
+                if _gi:
+                    user = dict(user)
+                    if not user.get("username") and _gi["username"]:
+                        user["username"] = _gi["username"]
+                    if not user.get("first_name") and _gi["first_name"]:
+                        user["first_name"] = _gi["first_name"]
+            except Exception:
+                pass
         existing = c.execute("SELECT referral_code, username, first_name FROM bot_users WHERE telegram_id=?", (tid,)).fetchone()
         if existing:
             _now = int(time.time())
@@ -125,7 +268,7 @@ def record_user(user, start_payload="", chat_type="private"):
                 pass
         is_new = existing is None
         code = (existing["referral_code"] if existing else None) or ("r" + format(int(tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(tid) % 1296, "x").rjust(2, "0"))
-        c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name, last_seen=excluded.last_seen",
+        c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=COALESCE(NULLIF(excluded.username,''),bot_users.username), first_name=COALESCE(NULLIF(excluded.first_name,''),bot_users.first_name), last_seen=excluded.last_seen",
                   (tid, user.get("username"), user.get("first_name"), int(time.time()), code))
         try:
             if user.get("username"):
@@ -884,7 +1027,10 @@ def handle_callback(cq):
     if not data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
         api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
     if not chat: return
-    threading.Thread(target=record_user, args=(user, "", (msg0.get("chat") or {}).get("type") or "private"), daemon=True).start()
+    if str((msg0.get("chat") or {}).get("type") or "") in ("group", "supergroup"):
+        threading.Thread(target=capture_group_identity, args=(user, msg0.get("chat") or {}), daemon=True).start()
+    else:
+        threading.Thread(target=record_user, args=(user, "", (msg0.get("chat") or {}).get("type") or "private"), daemon=True).start()
     if data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
         _oid = data.split("_", 1)[1]
         _act = data.split("_")[0]
@@ -1191,6 +1337,12 @@ def run_bot():
             except Exception as e:
                 print("Menu button utenti errore:", e)
         threading.Thread(target=_menu_bg, daemon=True).start()
+    def _username_bg():
+        # fg: recupero username mancanti dal gruppo configurato, in
+        # background e distanziato dal boot (mai sul percorso critico).
+        time.sleep(45)
+        backfill_group_usernames()
+    threading.Thread(target=_username_bg, daemon=True).start()
     from concurrent.futures import ThreadPoolExecutor
     import threading as _th
     _pool = ThreadPoolExecutor(max_workers=2)  # fa: bot max 2 update paralleli
@@ -1213,6 +1365,11 @@ def run_bot():
                 if upd.get("channel_post"):
                     record_known_chat((upd["channel_post"] or {}).get("chat") or {}, "administrator")
                     return
+                if upd.get("chat_member"):
+                    _cm = upd["chat_member"] or {}
+                    _cm_user = ((_cm.get("new_chat_member") or {}).get("user") or {})
+                    threading.Thread(target=capture_group_identity, args=(_cm_user, _cm.get("chat") or {}), daemon=True).start()
+                    return
                 if upd.get("callback_query"):
                     handle_callback(upd["callback_query"]); return
                 msg = upd.get("message") or {}
@@ -1220,6 +1377,10 @@ def run_bot():
                 user = msg.get("from") or {}
                 text = (msg.get("text") or "").strip()
                 if not chat: return
+                if str((msg.get("chat") or {}).get("type") or "") in ("group", "supergroup"):
+                    threading.Thread(target=capture_group_identity, args=(user, msg.get("chat") or {}), daemon=True).start()
+                    for _new_member in (msg.get("new_chat_members") or []):
+                        threading.Thread(target=capture_group_identity, args=(_new_member, msg.get("chat") or {}), daemon=True).start()
                 if not flood_ok(user.get("id")): return
                 if re.match(r"^/idgruppo(?:@\w+)?\b", text):
                     _chat_obj = msg.get("chat") or {}
@@ -1396,7 +1557,7 @@ def run_bot():
     _poll_fails = 0
     while True:
         try:
-            r = _http.get(f"{API}/getUpdates", params={"offset": offset, "timeout": 25, "allowed_updates": '["message","callback_query","my_chat_member","channel_post"]'}, timeout=35)
+            r = _http.get(f"{API}/getUpdates", params={"offset": offset, "timeout": 25, "allowed_updates": '["message","callback_query","my_chat_member","channel_post","chat_member"]'}, timeout=35)
             data = r.json()
             if not isinstance(data, dict) or not data.get("ok"):
                 # 409 = altra istanza in polling (deploy in corso): attesa
