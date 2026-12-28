@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214fg") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fh") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -169,46 +169,146 @@ def capture_group_identity(user, chat, fetch=True):
             pass
     return _store_group_identity(_merged, _chat_id)
 
-def backfill_group_usernames(limit=20):
-    """fg: persone gia' note senza username (es. entrate dal gruppo
-    JoyTV prima della cattura) recuperate una volta dal gruppo
-    configurato via getChatMember. Solo gia' note: nessun nuovo utente."""
+def _backfill_chats():
+    """fh: gruppo configurato + tutti i gruppi noti rilevati dal bot."""
+    _st = settings()
+    _chats = []
+    def _add(v):
+        v = str(v or "").strip()
+        if v and v not in _chats:
+            _chats.append(v)
+    _add(_st.get("daily_post_channel"))
     try:
-        _channel = str(settings().get("daily_post_channel") or "").strip()
-        if not _channel or not TOKEN:
+        _known = json.loads(_st.get("daily_post_known_chats") or "[]")
+    except Exception:
+        _known = []
+    for _x in _known if isinstance(_known, list) else []:
+        if isinstance(_x, dict) and str(_x.get("type") or "") in ("group", "supergroup"):
+            _add(_x.get("id"))
+    return _chats
+
+def backfill_group_usernames(limit=None, force=False):
+    """fh: recupera @username di TUTTE le persone gia' note senza
+    username (bot_users + customers + group_identities), provando il
+    gruppo configurato e ogni gruppo noto via getChatMember.
+
+    Prima: limite 20, una sola volta 45s dopo il boot, solo gruppo
+    configurato: con decine di arrivi dal gruppo JoyTV la maggior
+    parte restava senza username in Admin. Ora nessun tetto pratico
+    (1000/run, il resto al giro dopo), controlli registrati in
+    username_backfill_checks: chi e' membro senza @username non viene
+    richiamato per 7 giorni, gli errori riprovano dopo 1 ora. Solo
+    persone gia' note: nessun nuovo utente, conteggi invariati."""
+    try:
+        if not TOKEN:
             return 0
-        _chat_id = int(_channel) if re.fullmatch(r"-?\d+", _channel) else _channel
+        _chats = _backfill_chats()
+        if not _chats:
+            return 0
         c = db()
         c.execute("CREATE TABLE IF NOT EXISTS group_identities(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, chat_id TEXT, updated_at INTEGER DEFAULT 0)")
-        _rows = c.execute(
-            "SELECT telegram_id FROM ("
-            " SELECT bu.telegram_id AS telegram_id FROM bot_users bu "
-            "  LEFT JOIN group_identities gi ON gi.telegram_id=bu.telegram_id "
-            "  WHERE COALESCE(bu.username,'')='' AND COALESCE(gi.username,'')='' "
-            " UNION "
-            " SELECT cu.telegram_id AS telegram_id FROM customers cu "
-            "  LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id "
-            "  LEFT JOIN group_identities gi ON gi.telegram_id=cu.telegram_id "
-            "  WHERE COALESCE(cu.telegram_id,'')<>'' AND COALESCE(bu.username,'')='' AND COALESCE(gi.username,'')=''"
-            ") LIMIT ?", (int(limit),)).fetchall()
-        c.close()
-        _done = 0
-        for _row in _rows:
-            _tid = str(_row["telegram_id"] or "")
-            if not _tid.isdigit() or _tid in ("1087968824", "777000", "136817688"):
-                continue
+        c.execute("CREATE TABLE IF NOT EXISTS username_backfill_checks(telegram_id TEXT NOT NULL, chat_id TEXT NOT NULL, checked_at INTEGER DEFAULT 0, result TEXT DEFAULT '', PRIMARY KEY(telegram_id, chat_id))")
+        _people = {}
+        def _note(tid, username, name):
+            tid = str(tid or "").strip()
+            if not tid.isdigit():
+                return
+            _p = _people.setdefault(tid, {"username": "", "name": ""})
+            if username and not _p["username"]:
+                _p["username"] = str(username).strip().lstrip("@")
+            if name and not _p["name"]:
+                _p["name"] = str(name).strip()
+        for _q in ("SELECT telegram_id, username, first_name FROM bot_users",
+                   "SELECT telegram_id, NULL AS username, name AS first_name FROM customers WHERE COALESCE(telegram_id,'')<>''",
+                   "SELECT telegram_id, username, first_name FROM group_identities"):
             try:
-                _r = api_call("getChatMember", {"chat_id": _chat_id, "user_id": int(_tid)})
-                _u = (((_r or {}).get("result") or {}).get("user") or {})
-                if _u and _store_group_identity(_u, _chat_id):
-                    _done += 1
+                for _r in c.execute(_q).fetchall():
+                    _note(_r["telegram_id"], _r["username"], _r["first_name"])
             except Exception:
                 pass
-            time.sleep(0.25)
-        if _done:
-            print("Username recuperati dal gruppo:", _done, flush=True)
-        return _done
-    except Exception:
+        _checks = {}
+        try:
+            for _r in c.execute("SELECT telegram_id, chat_id, checked_at, result FROM username_backfill_checks").fetchall():
+                _checks[(str(_r["telegram_id"]), str(_r["chat_id"]))] = (int(_r["checked_at"] or 0), str(_r["result"] or ""))
+        except Exception:
+            pass
+        c.commit(); c.close()
+        _todo = []
+        _now0 = int(time.time())
+        for _tid, _p in _people.items():
+            if _p["username"]:
+                continue
+            # fh: membro confermato senza @username in un gruppo =
+            # Telegram non ne ha uno: non provare gli altri gruppi
+            # ne' richiamare a ogni giro (finestra 7 giorni).
+            if not force and any(_ctid == _tid and _res == "no_username" and _now0 - _cat < 7 * 86400
+                                 for (_ctid, _cchat), (_cat, _res) in _checks.items()):
+                continue
+            if not _real_tg_user({"id": _tid, "username": "", "first_name": _p["name"]}):
+                continue
+            _todo.append(_tid)
+        _todo.sort()
+        if limit:
+            _todo = _todo[:int(limit)]
+        else:
+            _todo = _todo[:1000]
+        _now = int(time.time())
+        _found = _checked = _no_uname = _not_member = _errors = 0
+        for _tid in _todo:
+            for _chat in _chats:
+                _prev = _checks.get((_tid, str(_chat)))
+                if _prev and not force:
+                    _age = _now - _prev[0]
+                    if _prev[1] in ("no_username", "not_member") and _age < 7 * 86400:
+                        continue
+                    if _prev[1] == "error" and _age < 3600:
+                        continue
+                _chat_id = int(_chat) if re.fullmatch(r"-?\d+", str(_chat)) else _chat
+                _result = "error"
+                try:
+                    _r = api_call("getChatMember", {"chat_id": _chat_id, "user_id": int(_tid)})
+                    _res = ((_r or {}).get("result") or {})
+                    _u = (_res.get("user") or {})
+                    _status = str(_res.get("status") or "")
+                    _checked += 1
+                    if _u and str(_u.get("username") or "").strip():
+                        if _store_group_identity(_u, _chat_id):
+                            _found += 1
+                        _result = "found"
+                    elif _status in ("creator", "administrator", "member", "restricted"):
+                        # Membro vero senza @username: Telegram non ne
+                        # ha uno da dare, inutile richiamare ogni giro.
+                        if _u:
+                            _store_group_identity(_u, _chat_id)
+                        _no_uname += 1
+                        _result = "no_username"
+                    elif _status in ("left", "kicked") or not (_r or {}).get("ok"):
+                        _desc = str((_r or {}).get("description") or "").lower()
+                        if _status in ("left", "kicked") or "user not found" in _desc or "participant" in _desc or "member not found" in _desc:
+                            _not_member += 1
+                            _result = "not_member"
+                        else:
+                            _errors += 1
+                    else:
+                        _errors += 1
+                except Exception:
+                    _errors += 1
+                try:
+                    c = db()
+                    c.execute("INSERT INTO username_backfill_checks(telegram_id,chat_id,checked_at,result) VALUES(?,?,?,?) "
+                              "ON CONFLICT(telegram_id,chat_id) DO UPDATE SET checked_at=excluded.checked_at, result=excluded.result",
+                              (_tid, str(_chat), int(time.time()), _result))
+                    c.commit(); c.close()
+                except Exception:
+                    pass
+                time.sleep(0.3)
+                if _result in ("found", "no_username"):
+                    break
+        if _checked or _found:
+            print(f"Username backfill fh: noti senza username={len(_todo)} controllati={_checked} recuperati={_found} senza username={_no_uname} non membri={_not_member} errori={_errors}", flush=True)
+        return _found
+    except Exception as _e:
+        print("Username backfill errore:", _e, flush=True)
         return 0
 
 def record_user(user, start_payload="", chat_type="private"):
@@ -1338,10 +1438,16 @@ def run_bot():
                 print("Menu button utenti errore:", e)
         threading.Thread(target=_menu_bg, daemon=True).start()
     def _username_bg():
-        # fg: recupero username mancanti dal gruppo configurato, in
-        # background e distanziato dal boot (mai sul percorso critico).
-        time.sleep(45)
-        backfill_group_usernames()
+        # fh: recupero username di tutti i noti senza username, in
+        # background e distanziato dal boot; poi ogni ora solo i nuovi
+        # o i controlli scaduti (mai sul percorso critico).
+        time.sleep(20)
+        while True:
+            try:
+                backfill_group_usernames()
+            except Exception:
+                pass
+            time.sleep(3600)
     threading.Thread(target=_username_bg, daemon=True).start()
     from concurrent.futures import ThreadPoolExecutor
     import threading as _th
