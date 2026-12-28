@@ -3666,7 +3666,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fg"
+_REF_CARD_VERSION = "20261214fh"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -3816,6 +3816,70 @@ def referral_send(body: dict = None, x_telegram_init_data: Optional[str] = Heade
         _REF_SEND_LAST[_tid] = time.time()
     _log_event("customer:" + _tid, "referral_card_sent", "immagine invito + messaggio con link inviati in chat")
     return {"ok": True, "deduped": False, "code": code, "link": link}
+
+_CONTACT_LINK_LAST = {}
+_CONTACT_LINK_LOCK = threading.Lock()
+
+@app.post("/api/admin/customers/contact-link")
+def admin_customer_contact_link(body: dict = None, authorization: Optional[str] = Header(None),
+                                x_telegram_init_data: Optional[str] = Header(None)):
+    """fh: Scrivi senza @username.
+
+    openTelegramLink accetta solo link https://t.me/...: il vecchio
+    tg://user?id=... restava fermo su iPhone (toast "Apro il profilo"
+    e niente). Senza username il profilo si apre solo da una menzione
+    tg://user dentro una chat Telegram: il bot la manda nella chat
+    dell'admin col bot e il frontend apre quella chat con
+    openTelegramLink. Se nel frattempo un username esiste, ritorna
+    l'URL diretto."""
+    admin, tg_user = current_admin(authorization, x_telegram_init_data)
+    if not admin:
+        raise HTTPException(401, "Accesso admin richiesto")
+    _require_perm_any(admin, ["customers", "orders"])
+    _tid = re.sub(r"\D", "", str((body or {}).get("telegram_id") or ""))
+    if not _tid:
+        raise HTTPException(400, "ID Telegram mancante")
+    c = db()
+    try:
+        _name = ""
+        _uname = ""
+        for _q in ("SELECT username, first_name AS name FROM bot_users WHERE telegram_id=?",
+                   "SELECT username, first_name AS name FROM group_identities WHERE telegram_id=?",
+                   "SELECT NULL AS username, name FROM customers WHERE telegram_id=? LIMIT 1"):
+            try:
+                _r = c.execute(_q, (_tid,)).fetchone()
+            except Exception:
+                _r = None
+            if _r:
+                _uname = _uname or str(_r["username"] or "").strip().lstrip("@")
+                _name = _name or str(_r["name"] or "").strip()
+    finally:
+        c.close()
+    if re.fullmatch(r"[A-Za-z0-9_]{3,64}", _uname or ""):
+        return {"ok": True, "username": _uname, "url": "https://t.me/" + _uname}
+    _recipient = str((tg_user or {}).get("id") or admin["telegram_id"] or admin["chat_id"] or "")
+    if not _recipient:
+        raise HTTPException(400, "Apri Admin da Telegram per ricevere il profilo in chat")
+    _key = _recipient + ":" + _tid
+    with _CONTACT_LINK_LOCK:
+        _last = _CONTACT_LINK_LAST.get(_key) or 0
+        if time.time() - _last < 10:
+            return {"ok": True, "bot_sent": True, "deduped": True,
+                    "url": "https://t.me/RainbowServiceShopBot"}
+    _label = esc_html(_name or "Cliente")
+    _text = ("💬 <b>Profilo cliente</b>\n"
+             f'<a href="tg://user?id={_tid}">{_label}</a>\n'
+             f"ID {_tid} · nessun @username\n"
+             "Tocca il nome per aprire il profilo e scrivergli.")
+    if not notify_telegram(_recipient, _text):
+        raise HTTPException(502, "Non sono riuscito a mandarti il profilo nella chat del bot: riprova")
+    with _CONTACT_LINK_LOCK:
+        if len(_CONTACT_LINK_LAST) > 500:
+            _CONTACT_LINK_LAST.clear()
+        _CONTACT_LINK_LAST[_key] = time.time()
+    _log_event(admin["username"] or "admin", "customer_contact_link",
+               f"profilo senza username inviato in chat bot: {_name or 'Cliente'} (ID {_tid})")
+    return {"ok": True, "bot_sent": True, "url": "https://t.me/RainbowServiceShopBot"}
 
 @app.get("/api/events.ics")
 def events_feed(lang: str = "it"):
@@ -4549,7 +4613,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fg", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fh", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -25999,16 +26063,16 @@ def _daily_collage_render(st, style=None, target_date=None):
                 # fg: header esatto "EVENTI DI OGGI" intatto; si copre
                 # solo il testo data DENTRO la pillola originale
                 # (calendario e bordo pillola restano quelli della base)
-                dr.rectangle([_X(452), _X(306), _X(884), _X(350)], fill=(7, 8, 22))
+                dr.rectangle([_X(438), _X(306), _X(898), _X(350)], fill=(7, 8, 22))
                 _dtxt = f"{_giorni[now.weekday()]} {now.day} {_mesi[now.month - 1]}  \u2022  LIVE"
-                _tt, _ff = _fit2(_dtxt, 32, 430)
-                dr.text((_X(700), _X(329)), _tt, font=_ff, fill=(245, 245, 250), anchor="mm")
+                _tt, _ff = _fit2(_dtxt, 30, 440)
+                dr.text((_X(688), _X(329)), _tt, font=_ff, fill=(245, 245, 250), anchor="mm")
                 _ax0, _ay0, _ax1, _ay1 = 150, 360, 1180, 1505 + _extra_h
             else:
                 # fg: banner esatto "Eventi in programma per oggi"
                 # intatto; pillola data magenta/viola come la base
                 _cover(750, 286, 1185, 394, (20, 4, 60), 6)
-                grad_box(_X(760), _X(295), _X(1175), _X(385), (96, 0, 170), (214, 0, 150), radius=int(_X(24)))
+                grad_box(_X(760), _X(295), _X(1175), _X(385), (24, 10, 86), (92, 0, 116), radius=int(_X(24)))
                 dr.rounded_rectangle([_X(760), _X(295), _X(1175), _X(385)], radius=int(_X(24)),
                                      outline=(0, 210, 255), width=max(2, int(_X(4))))
                 dr.rounded_rectangle([_X(768), _X(303), _X(1167), _X(377)], radius=int(_X(19)),
@@ -26073,7 +26137,7 @@ def _daily_collage_render(st, style=None, target_date=None):
                     grad_box(_X(_x0), _X(_ry), _X(_x1), _X(_ry + _rh), (17, 19, 34), (11, 12, 26), radius=int(_X(22)))
                 else:
                     grad_box(_X(_x0), _X(_ry), _X(_x1), _X(_ry + _rh),
-                             tuple(int(c * 0.30) + n for c, n in zip(_acc_c, (4, 6, 34))), (6, 9, 42), radius=int(_X(22)))
+                             tuple(int(c * 0.17) + n for c, n in zip(_acc_c, (4, 6, 34))), (6, 9, 42), radius=int(_X(22)))
                     _gl = Image.new("RGBA", (int(_X(_x1 - _x0)) + 36, int(_X(_rh)) + 36), (0, 0, 0, 0))
                     ImageDraw.Draw(_gl).rounded_rectangle([18, 18, _gl.width - 18, _gl.height - 18],
                         radius=int(_X(22)), outline=_acc_c + (210,), width=max(3, int(_X(5))))
@@ -26084,8 +26148,8 @@ def _daily_collage_render(st, style=None, target_date=None):
                 _rail_w = 320 if elegant else 340
                 _rw, _rhh = int(_X(_rail_w)), int(_X(_rh))
                 _rail = Image.new("RGBA", (_rw, _rhh), (0, 0, 0, 0)); _rd = ImageDraw.Draw(_rail)
-                _base_col = (20, 22, 40) if elegant else tuple(int(c * 0.62) + n for c, n in zip(_acc_c, (2, 4, 22)))
-                _end_col = (28, 30, 52) if elegant else tuple(int(c * 0.20) + n for c, n in zip(_acc_c, (4, 6, 34)))
+                _base_col = (20, 22, 40) if elegant else tuple(int(c * 0.30) + n for c, n in zip(_acc_c, (2, 4, 22)))
+                _end_col = (28, 30, 52) if elegant else tuple(int(c * 0.12) + n for c, n in zip(_acc_c, (4, 6, 34)))
                 for _x in range(_rw):
                     _t = _x / max(1, _rw - 1)
                     _rd.line([(_x, 0), (_x, _rhh)],
@@ -26097,7 +26161,7 @@ def _daily_collage_render(st, style=None, target_date=None):
                 dr.line([(_X(_x0 + _rail_w), _X(_ry + 4)),
                          (_X(_x0 + (_rail_w if elegant else _rail_w - 42)), _X(_ry + _rh - 4))],
                         fill=_acc_c, width=max(2, int(_X(3))))
-                _logo_sz = min(104, _rh * 0.86); _logo_cx = _x0 + 58; _logo_ok = False
+                _logo_sz = min(90, _rh * 0.72); _logo_cx = _x0 + 58; _logo_ok = False
                 _lb = _m.get("lb") or ""
                 if _lb:
                     _im = _daily_logo(_lb)
@@ -26148,11 +26212,11 @@ def _daily_collage_render(st, style=None, target_date=None):
                 _parts = [x.strip() for x in _teams.split(" - ", 1)] if (" - " in _teams and str(_m.get("sport") or "calcio") != "motori") else [_teams]
                 _ex0 = _tx1 + 16; _ex1 = _x1 - 12; _emid = (_ex0 + _ex1) / 2
                 if len(_parts) == 2:
-                    _badge_sz = min(118, _rh * 0.84)
+                    _badge_sz = min(94, _rh * 0.70)
                     for _cx, _nm, _url in ((_ex0 + (_emid - _ex0) / 2, _parts[0], _m.get("hb")),
                                            (_emid + (_ex1 - _emid) / 2, _parts[1], _m.get("ab"))):
-                        badge(_url, _nm, _X(_cx), _X(_ry + _rh * 0.37), int(_X(_badge_sz)))
-                        _tt, _ff = _fit2(_short(_nm, _comp), 30, (_ex1 - _ex0) / 2 - 20)
+                        badge(_url, _nm, _X(_cx), _X(_ry + _rh * 0.39), int(_X(_badge_sz)))
+                        _tt, _ff = _fit2(_short(_nm, _comp), 26 if elegant else 29, (_ex1 - _ex0) / 2 - 20)
                         dr.text((_X(_cx), _X(_ry + _rh * 0.74)), _tt, font=_ff,
                                 fill=(248, 249, 255), anchor="ma")
                     dr.text((_X(_emid), _X(_ry + _rh * 0.42)), "VS", font=_F(28, True),
@@ -27730,7 +27794,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fg", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fh", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -27742,7 +27806,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fg"
+    out["version"] = "20261214fh"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -27885,7 +27949,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fg", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fh", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
