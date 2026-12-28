@@ -192,6 +192,9 @@ def _cached_swr(key, ttl, fn):
     # Serve la copia in memoria subito (anche se scaduta) e la aggiorna in
     # sottofondo: l'avvio non aspetta mai il database per questi dati.
     hit = _resp_cache.get(key)
+    _ready = globals().get("_DB_READY")
+    if _ready is not None and not _ready.is_set():
+        return hit[1] if hit else fallback
     if hit:
         if time.time() - hit[0] >= ttl:
             with _swr_lock:
@@ -445,6 +448,84 @@ def db():
     import dbconn
     return dbconn.connect(DB_PATH)
 
+# fd startup non bloccante: uvicorn deve aprire la porta subito anche
+# se Neon/DDL sono lenti o l'istanza vecchia tiene lock in deploy
+# overlap. init_db gira in background con retry; finche non finisce
+# health dice "starting", boot e degradato da memoria e i job DB
+# aspettano. La correzione pool fc resta intatta sotto.
+_DB_READY = threading.Event()
+_DB_INIT_LOCK = threading.Lock()
+_DB_INIT_STARTED = [False]
+_DDL_LOCK = threading.Lock()
+_DDL_QUEUE = []
+_DDL_WORKER_ON = [False]
+def _ddl_column(sql):
+    _m = re.match(r"(?is)\s*ALTER\s+TABLE\s+([a-zA-Z0-9_]+)\s+ADD\s+COLUMN\s+([a-zA-Z0-9_]+)", sql or "")
+    return (_m.group(1), _m.group(2)) if _m else (None, None)
+def _ddl_already(c, sql):
+    _t, _col = _ddl_column(sql)
+    if not _t: return False
+    try:
+        return _col in [r["name"] for r in c.execute(f"PRAGMA table_info({_t})").fetchall()]
+    except Exception:
+        return False
+def _ddl_worker():
+    # Una sola coda sequenziale: niente thread per ALTER, niente sleep
+    # nel percorso di startup, retry con backoff senza tenere connessioni.
+    while True:
+        with _DDL_LOCK:
+            if not _DDL_QUEUE:
+                _DDL_WORKER_ON[0] = False
+                return
+            _sql = _DDL_QUEUE.pop(0)
+        _done = False
+        for _try in range(60):
+            try:
+                _c = db()
+                try:
+                    if _ddl_already(_c, _sql):
+                        _done = True
+                    else:
+                        _c.execute(_sql); _c.commit(); _done = True
+                        print("DDL completata in background:", _sql[:60], flush=True)
+                finally:
+                    try: _c.close()
+                    except Exception: pass
+                if _done: break
+            except BaseException as _e:
+                _msg = str(_e).lower()
+                if "duplicate column" in _msg or "already exists" in _msg:
+                    _done = True; break
+                time.sleep(min(30, 2 + _try * 2))
+        if not _done:
+            print("DDL non completata dopo retry:", _sql[:60], flush=True)
+def _queue_ddl(sql):
+    with _DDL_LOCK:
+        if sql not in _DDL_QUEUE:
+            _DDL_QUEUE.append(sql)
+            print("DDL rimandata (background):", sql[:60], flush=True)
+        if _DDL_WORKER_ON[0]:
+            return False
+        _DDL_WORKER_ON[0] = True
+    threading.Thread(target=_ddl_worker, daemon=True).start()
+    return False
+def _alter_or_queue(c, sql):
+    """ALTER condizionale senza bloccare startup: un tentativo, poi coda."""
+    if _ddl_already(c, sql):
+        return True
+    try:
+        c.execute(sql); return True
+    except BaseException as _e:
+        _msg = str(_e).lower()
+        if "duplicate column" in _msg or "already exists" in _msg:
+            return True
+        return _queue_ddl(sql)
+def _after_db_ready(fn):
+    def _run():
+        _DB_READY.wait()
+        return fn()
+    return _run
+
 def init_db():
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     c = db()
@@ -457,7 +538,7 @@ def init_db():
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, price_cents INTEGER NOT NULL,
       compare_at_cents INTEGER, description TEXT DEFAULT '', category TEXT DEFAULT 'Generale',
       stock INTEGER NOT NULL DEFAULT 0, photo_url TEXT DEFAULT '', visible INTEGER NOT NULL DEFAULT 1,
-      created_at INTEGER NOT NULL, guide_text TEXT DEFAULT '', maint_on INTEGER DEFAULT 0, maint_text TEXT DEFAULT '', offer_kind TEXT DEFAULT '', offer_value INTEGER DEFAULT 0, offer_ends_at INTEGER DEFAULT 0);
+      created_at INTEGER NOT NULL, guide_text TEXT DEFAULT '', maint_on INTEGER DEFAULT 0, maint_text TEXT DEFAULT '', offer_kind TEXT DEFAULT '', offer_value INTEGER DEFAULT 0, offer_ends_at INTEGER DEFAULT 0, seed_stars REAL DEFAULT 0, seed_count INTEGER DEFAULT 0, seed_sales INTEGER DEFAULT 0, trial_hours INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS customers(
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT DEFAULT '',
       telegram_id TEXT, seller_admin_id INTEGER REFERENCES admins(id), tags TEXT DEFAULT '');
@@ -465,7 +546,7 @@ def init_db():
       id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id),
       customer_name TEXT NOT NULL, phone TEXT DEFAULT '', note TEXT DEFAULT '',
       seller_admin_id INTEGER REFERENCES admins(id), total_cents INTEGER NOT NULL,
-      status TEXT NOT NULL DEFAULT 'Nuovo', created_at INTEGER NOT NULL);
+      status TEXT NOT NULL DEFAULT 'Nuovo', created_at INTEGER NOT NULL, completed_at INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS order_items(
       id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id),
       product_id INTEGER, name TEXT NOT NULL, price_cents INTEGER NOT NULL, qty INTEGER NOT NULL);
@@ -474,16 +555,16 @@ def init_db():
     """)
     acols = [r["name"] for r in c.execute("PRAGMA table_info(admins)")]
     if "has_pin" not in acols:
-        c.execute("ALTER TABLE admins ADD COLUMN has_pin INTEGER NOT NULL DEFAULT 0")
+        _alter_or_queue(c, "ALTER TABLE admins ADD COLUMN has_pin INTEGER NOT NULL DEFAULT 0")
     cols = [r["name"] for r in c.execute("PRAGMA table_info(customers)")]
     if "balance_cents" not in cols:
-        c.execute("ALTER TABLE customers ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0")
+        _alter_or_queue(c, "ALTER TABLE customers ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0")
     if "blocked" not in cols:
-        c.execute("ALTER TABLE customers ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
+        _alter_or_queue(c, "ALTER TABLE customers ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, source_channel TEXT DEFAULT '', source_target TEXT DEFAULT '', source_at INTEGER DEFAULT 0)")
     _ocols = [r[1] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
     for _gc, _gt in (("gift_customer_id", "INTEGER"), ("gift_tid", "TEXT DEFAULT ''"), ("gift_username", "TEXT DEFAULT ''"), ("gift_msg", "TEXT DEFAULT ''"), ("credits_applied", "INTEGER DEFAULT 0"), ("client_order_id", "TEXT DEFAULT ''")):
-        if _gc not in _ocols: c.execute(f"ALTER TABLE orders ADD COLUMN {_gc} {_gt}")
+        if _gc not in _ocols: _alter_or_queue(c, f"ALTER TABLE orders ADD COLUMN {_gc} {_gt}")
     try:
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_client_order_id ON orders(client_order_id) WHERE client_order_id<>''")
     except Exception:
@@ -494,12 +575,12 @@ def init_db():
         pass
     _acols = [r["name"] for r in c.execute("PRAGMA table_info(announcements)").fetchall()] if c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='announcements'").fetchone() else []
     for _ac in ("title_en", "text_en"):
-        if _acols and _ac not in _acols: c.execute(f"ALTER TABLE announcements ADD COLUMN {_ac} TEXT DEFAULT ''")
+        if _acols and _ac not in _acols: _alter_or_queue(c, f"ALTER TABLE announcements ADD COLUMN {_ac} TEXT DEFAULT ''")
     _acols2 = [r[1] for r in c.execute("PRAGMA table_info(announcements)").fetchall()]
-    if _acols2 and "publish_at" not in _acols2: c.execute("ALTER TABLE announcements ADD COLUMN publish_at INTEGER DEFAULT 0")
-    if _acols2 and "ends_at" not in _acols2: c.execute("ALTER TABLE announcements ADD COLUMN ends_at INTEGER DEFAULT 0")
+    if _acols2 and "publish_at" not in _acols2: _alter_or_queue(c, "ALTER TABLE announcements ADD COLUMN publish_at INTEGER DEFAULT 0")
+    if _acols2 and "ends_at" not in _acols2: _alter_or_queue(c, "ALTER TABLE announcements ADD COLUMN ends_at INTEGER DEFAULT 0")
     if "views" not in [r[1] for r in c.execute("PRAGMA table_info(products)").fetchall()]:
-        c.execute("ALTER TABLE products ADD COLUMN views INTEGER NOT NULL DEFAULT 0")
+        _alter_or_queue(c, "ALTER TABLE products ADD COLUMN views INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS restock_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
     c.execute("CREATE TABLE IF NOT EXISTS price_alerts(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, telegram_id TEXT NOT NULL, base_cents INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)")
     # er: Q&A prodotto, avvisi nuovi prodotti
@@ -522,10 +603,10 @@ def init_db():
     except Exception:
         pass
     _ocols2 = [r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
-    if "reminded_at" not in _ocols2: c.execute("ALTER TABLE orders ADD COLUMN reminded_at INTEGER DEFAULT 0")
-    if "review_reminded" not in _ocols2: c.execute("ALTER TABLE orders ADD COLUMN review_reminded INTEGER DEFAULT 0")
+    if "reminded_at" not in _ocols2: _alter_or_queue(c, "ALTER TABLE orders ADD COLUMN reminded_at INTEGER DEFAULT 0")
+    if "review_reminded" not in _ocols2: _alter_or_queue(c, "ALTER TABLE orders ADD COLUMN review_reminded INTEGER DEFAULT 0")
     if "public_code" not in _ocols2:
-        c.execute("ALTER TABLE orders ADD COLUMN public_code TEXT DEFAULT ''")
+        _alter_or_queue(c, "ALTER TABLE orders ADD COLUMN public_code TEXT DEFAULT ''")
     try:
         import random as _rnd
         _used = {r[0] for r in c.execute("SELECT public_code FROM orders WHERE public_code IS NOT NULL AND public_code<>''").fetchall()}
@@ -540,49 +621,49 @@ def init_db():
     except Exception:
         pass
     _ccols3 = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
-    if "admin_note" not in _ccols3: c.execute("ALTER TABLE customers ADD COLUMN admin_note TEXT DEFAULT ''")
+    if "admin_note" not in _ccols3: _alter_or_queue(c, "ALTER TABLE customers ADD COLUMN admin_note TEXT DEFAULT ''")
     _ccols = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
-    if "lang" not in _ccols: c.execute("ALTER TABLE customers ADD COLUMN lang TEXT DEFAULT 'it'")
+    if "lang" not in _ccols: _alter_or_queue(c, "ALTER TABLE customers ADD COLUMN lang TEXT DEFAULT 'it'")
     _pcols = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
-    if "plans" not in _pcols: c.execute("ALTER TABLE products ADD COLUMN plans TEXT DEFAULT '[]'")
-    if "credit_tiers" not in _pcols: c.execute("ALTER TABLE products ADD COLUMN credit_tiers TEXT DEFAULT '[]'")
+    if "plans" not in _pcols: _alter_or_queue(c, "ALTER TABLE products ADD COLUMN plans TEXT DEFAULT '[]'")
+    if "credit_tiers" not in _pcols: _alter_or_queue(c, "ALTER TABLE products ADD COLUMN credit_tiers TEXT DEFAULT '[]'")
     _pcols2 = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
-    if "credit_mode" not in _pcols2: c.execute("ALTER TABLE products ADD COLUMN credit_mode TEXT DEFAULT 'fasce'")
+    if "credit_mode" not in _pcols2: _alter_or_queue(c, "ALTER TABLE products ADD COLUMN credit_mode TEXT DEFAULT 'fasce'")
     _pcols3 = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
-    if "description_en" not in _pcols3: c.execute("ALTER TABLE products ADD COLUMN description_en TEXT DEFAULT ''")
+    if "description_en" not in _pcols3: _alter_or_queue(c, "ALTER TABLE products ADD COLUMN description_en TEXT DEFAULT ''")
     _ccols2 = [r["name"] for r in c.execute("PRAGMA table_info(customers)").fetchall()]
-    if "credits" not in _ccols2: c.execute("ALTER TABLE customers ADD COLUMN credits INTEGER DEFAULT 0")
+    if "credits" not in _ccols2: _alter_or_queue(c, "ALTER TABLE customers ADD COLUMN credits INTEGER DEFAULT 0")
     _oicols = [r["name"] for r in c.execute("PRAGMA table_info(order_items)").fetchall()]
-    if "duration_days" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN duration_days INTEGER DEFAULT 0")
-    if "plan_label" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN plan_label TEXT DEFAULT ''")
-    if "bonus_qty" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN bonus_qty INTEGER DEFAULT 0")
-    if "plan_days" not in _oicols: c.execute("ALTER TABLE order_items ADD COLUMN plan_days INTEGER DEFAULT 0")
+    if "duration_days" not in _oicols: _alter_or_queue(c, "ALTER TABLE order_items ADD COLUMN duration_days INTEGER DEFAULT 0")
+    if "plan_label" not in _oicols: _alter_or_queue(c, "ALTER TABLE order_items ADD COLUMN plan_label TEXT DEFAULT ''")
+    if "bonus_qty" not in _oicols: _alter_or_queue(c, "ALTER TABLE order_items ADD COLUMN bonus_qty INTEGER DEFAULT 0")
+    if "plan_days" not in _oicols: _alter_or_queue(c, "ALTER TABLE order_items ADD COLUMN plan_days INTEGER DEFAULT 0")
     _scols = [r["name"] for r in c.execute("PRAGMA table_info(subscriptions)").fetchall()]
-    if _scols and "plan_days" not in _scols: c.execute("ALTER TABLE subscriptions ADD COLUMN plan_days INTEGER DEFAULT 0")
+    if _scols and "plan_days" not in _scols: _alter_or_queue(c, "ALTER TABLE subscriptions ADD COLUMN plan_days INTEGER DEFAULT 0")
     bcols = [r["name"] for r in c.execute("PRAGMA table_info(bot_users)")]
     if "referral_code" not in bcols:
-        c.execute("ALTER TABLE bot_users ADD COLUMN referral_code TEXT")
+        _alter_or_queue(c, "ALTER TABLE bot_users ADD COLUMN referral_code TEXT")
     if "vip_override" not in cols:
-        c.execute("ALTER TABLE customers ADD COLUMN vip_override TEXT")
+        _alter_or_queue(c, "ALTER TABLE customers ADD COLUMN vip_override TEXT")
     if "last_bonus_claim" not in cols:
-        c.execute("ALTER TABLE customers ADD COLUMN last_bonus_claim INTEGER NOT NULL DEFAULT 0")
+        _alter_or_queue(c, "ALTER TABLE customers ADD COLUMN last_bonus_claim INTEGER NOT NULL DEFAULT 0")
     if "created_at" not in cols:
-        c.execute("ALTER TABLE customers ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0")
+        _alter_or_queue(c, "ALTER TABLE customers ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0")
     pcols = [r["name"] for r in c.execute("PRAGMA table_info(products)")]
     if "duration_days" not in pcols:
-        c.execute("ALTER TABLE products ADD COLUMN duration_days INTEGER NOT NULL DEFAULT 0")
+        _alter_or_queue(c, "ALTER TABLE products ADD COLUMN duration_days INTEGER NOT NULL DEFAULT 0")
     ocols = [r["name"] for r in c.execute("PRAGMA table_info(orders)")]
     if "discount_cents" not in ocols:
-        c.execute("ALTER TABLE orders ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0")
+        _alter_or_queue(c, "ALTER TABLE orders ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0")
     if "coupon_code" not in ocols:
-        c.execute("ALTER TABLE orders ADD COLUMN coupon_code TEXT")
+        _alter_or_queue(c, "ALTER TABLE orders ADD COLUMN coupon_code TEXT")
     if "payment_method" not in ocols:
-        c.execute("ALTER TABLE orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'manuale'")
+        _alter_or_queue(c, "ALTER TABLE orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'manuale'")
     if "balance_used_cents" not in ocols:
-        c.execute("ALTER TABLE orders ADD COLUMN balance_used_cents INTEGER NOT NULL DEFAULT 0")
+        _alter_or_queue(c, "ALTER TABLE orders ADD COLUMN balance_used_cents INTEGER NOT NULL DEFAULT 0")
     c.executescript("""
     CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, sort INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS subscriptions(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, product_id INTEGER, product_name TEXT NOT NULL, order_id INTEGER, seller_admin_id INTEGER, started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', credentials TEXT DEFAULT '', notified_3d INTEGER NOT NULL DEFAULT 0, notified_0d INTEGER NOT NULL DEFAULT 0, notified_expired INTEGER NOT NULL DEFAULT 0, trial_followup_sent INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, plan_days INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS subscriptions(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, product_id INTEGER, product_name TEXT NOT NULL, order_id INTEGER, seller_admin_id INTEGER, started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', credentials TEXT DEFAULT '', notified_3d INTEGER NOT NULL DEFAULT 0, notified_0d INTEGER NOT NULL DEFAULT 0, notified_expired INTEGER NOT NULL DEFAULT 0, trial_followup_sent INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, plan_days INTEGER DEFAULT 0, plan_label TEXT DEFAULT '', remind_at INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS balance_movements(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, delta_cents INTEGER NOT NULL, balance_after INTEGER NOT NULL, type TEXT NOT NULL, reason TEXT DEFAULT '', order_id INTEGER, actor TEXT DEFAULT '', created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS idempotency_keys(key TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS coupons(id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAULT 'percent', value INTEGER NOT NULL, expires_at INTEGER, max_uses INTEGER NOT NULL DEFAULT 0, max_per_customer INTEGER NOT NULL DEFAULT 1, min_order_cents INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
@@ -594,15 +675,15 @@ def init_db():
     CREATE TABLE IF NOT EXISTS scheduled_broadcasts(id INTEGER PRIMARY KEY, text TEXT DEFAULT '', photo TEXT DEFAULT '', segment TEXT DEFAULT 'all', send_at INTEGER NOT NULL, sent INTEGER DEFAULT 0, created_by TEXT DEFAULT '', created_at INTEGER NOT NULL);
     """)
     _scols2 = [r["name"] for r in c.execute("PRAGMA table_info(subscriptions)").fetchall()]
-    if _scols2 and "plan_days" not in _scols2: c.execute("ALTER TABLE subscriptions ADD COLUMN plan_days INTEGER DEFAULT 0")
-    if _scols2 and "plan_label" not in _scols2: c.execute("ALTER TABLE subscriptions ADD COLUMN plan_label TEXT DEFAULT ''")
+    if _scols2 and "plan_days" not in _scols2: _alter_or_queue(c, "ALTER TABLE subscriptions ADD COLUMN plan_days INTEGER DEFAULT 0")
+    if _scols2 and "plan_label" not in _scols2: _alter_or_queue(c, "ALTER TABLE subscriptions ADD COLUMN plan_label TEXT DEFAULT ''")
     pmig = c.execute("SELECT value FROM settings WHERE key='payment_text_v2'").fetchone()
     if not pmig:
         c.execute("INSERT INTO settings(key,value) VALUES('payment_text',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                   ("Metodi di pagamento:\n• PayPal: tramite link donazioni (chiedi in assistenza)\n• Bonifico: chiedi l'IBAN in assistenza\n• Buono Amazon: invia il codice di riscatto o il link in assistenza\n• Crypto: accettiamo quasi tutte le principali (BTC, ETH, USDT, LTC...): in assistenza ti diamo l'indirizzo giusto per moneta e rete\n\nDopo il pagamento scrivici in assistenza con la prova: attiviamo subito il servizio. Il saldo del negozio si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte.",))
         c.execute("INSERT INTO settings(key,value) VALUES('payment_text_v2','1')")
     if "permissions" not in acols:
-        c.execute("ALTER TABLE admins ADD COLUMN permissions TEXT DEFAULT ''")
+        _alter_or_queue(c, "ALTER TABLE admins ADD COLUMN permissions TEXT DEFAULT ''")
     hmig = c.execute("SELECT value FROM settings WHERE key='helpers_v1'").fetchone()
     if not hmig:
         c.execute("UPDATE admins SET active=1 WHERE role='subadmin'")
@@ -732,15 +813,7 @@ def init_db():
     c.execute("CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, customer_id INTEGER, order_id INTEGER, stars INTEGER NOT NULL, text TEXT DEFAULT '', visible INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL)")
     _scols2 = [r["name"] for r in c.execute("PRAGMA table_info(subscriptions)").fetchall()]
     if _scols2 and "remind_at" not in _scols2:
-        # During deploy overlap the old instance may briefly hold the
-        # table: retry instead of crashing the whole boot.
-        for _try in range(5):
-            try:
-                c.execute("ALTER TABLE subscriptions ADD COLUMN remind_at INTEGER DEFAULT 0")
-                break
-            except Exception:
-                if _try == 4: raise
-                time.sleep(2)
+        _alter_or_queue(c, "ALTER TABLE subscriptions ADD COLUMN remind_at INTEGER DEFAULT 0")
     if not c.execute("SELECT value FROM settings WHERE key='photos_v2'").fetchone():
         c.execute("UPDATE products SET photo_url='/static/emby-logo.jpg' WHERE name IN ('Emby','Crediti Emby')")
         c.execute("UPDATE products SET photo_url='/static/joytv-logo.jpg' WHERE name IN ('JoyTV','Crediti JOYTV')")
@@ -751,32 +824,12 @@ def init_db():
         c.execute("UPDATE products SET photo_url='/static/crediti-joytv.jpg' WHERE name='Crediti JOYTV'")
         c.execute("INSERT INTO settings(key,value) VALUES('photos_v3','1')")
     def _ddl_retry(_sql):
-        # Deploy overlap: the old instance's pooled read transactions can
-        # hold table locks until it dies, which only happens once this
-        # instance is live. Never crash the boot for DDL: try briefly,
-        # then finish in background (cn/cq lesson).
-        for _t in range(4):
-            try:
-                c.execute(_sql)
-                return True
-            except Exception:
-                time.sleep(2)
-        def _later():
-            for _ in range(60):
-                time.sleep(10)
-                try:
-                    _c2 = db(); _c2.execute(_sql); _c2.commit(); _c2.close()
-                    print("DDL completata in background:", _sql[:60], flush=True)
-                    return
-                except Exception:
-                    pass
-        try:
-            import threading as _th
-            _th.Thread(target=_later, daemon=True).start()
-        except Exception:
-            pass
-        print("DDL rimandata (db occupato):", _sql[:60], flush=True)
-        return False
+        # fd: mai retry/sleep inline (era ~8s per ALTER in startup e
+        # teneva chiusa la porta). Se la colonna c'e gia, niente da
+        # fare; altrimenti coda background sequenziale.
+        if _ddl_already(c, _sql):
+            return True
+        return _queue_ddl(_sql)
     _pcols = [r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()]
     if _pcols and "seed_stars" not in _pcols:
         _ddl_retry("ALTER TABLE products ADD COLUMN seed_stars REAL DEFAULT 0")
@@ -874,10 +927,13 @@ def init_db():
     except Exception:
         pass
     if not c.execute("SELECT value FROM settings WHERE key='trial_v1'").fetchone():
-        c.execute("UPDATE products SET trial_hours=24 WHERE name='Emby'")
-        c.execute("UPDATE products SET trial_hours=1 WHERE name='JoyTV'")
-        c.execute("UPDATE products SET trial_hours=-1 WHERE name='NOWPTV'")
-        c.execute("INSERT INTO settings(key,value) VALUES('trial_v1','1')")
+        try:
+            c.execute("UPDATE products SET trial_hours=24 WHERE name='Emby'")
+            c.execute("UPDATE products SET trial_hours=1 WHERE name='JoyTV'")
+            c.execute("UPDATE products SET trial_hours=-1 WHERE name='NOWPTV'")
+            c.execute("INSERT INTO settings(key,value) VALUES('trial_v1','1')")
+        except Exception:
+            pass  # fd: colonna in coda DDL su DB vecchio; riprova al prossimo avvio
     if not c.execute("SELECT value FROM settings WHERE key='photos_v4'").fetchone():
         c.execute("UPDATE products SET photo_url='/static/emby-logo2.jpg' WHERE name='Emby'")
         c.execute("INSERT INTO settings(key,value) VALUES('photos_v4','1')")
@@ -1068,24 +1124,24 @@ def init_db():
         c.execute("UPDATE settings SET value='0' WHERE key='promo_enabled'")
         c.execute("INSERT INTO settings(key,value) VALUES('promo_off_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
     _cpcols = [r["name"] for r in c.execute("PRAGMA table_info(coupons)").fetchall()]
-    if "first_order" not in _cpcols: c.execute("ALTER TABLE coupons ADD COLUMN first_order INTEGER DEFAULT 0")
-    if "public" not in _cpcols: c.execute("ALTER TABLE coupons ADD COLUMN public INTEGER DEFAULT 1")
+    if "first_order" not in _cpcols: _alter_or_queue(c, "ALTER TABLE coupons ADD COLUMN first_order INTEGER DEFAULT 0")
+    if "public" not in _cpcols: _alter_or_queue(c, "ALTER TABLE coupons ADD COLUMN public INTEGER DEFAULT 1")
     wmig = c.execute("SELECT value FROM settings WHERE key='welcome_coupon_v1'").fetchone()
     if not wmig:
         c.execute("INSERT INTO coupons(code,kind,value,expires_at,max_uses,max_per_customer,min_order_cents,active,created_at,first_order) VALUES('BENVENUTO10','percent',10,NULL,0,1,0,1,?,1) ON CONFLICT(code) DO NOTHING", (int(time.time()),))
         c.execute("INSERT INTO settings(key,value) VALUES('welcome_coupon_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
     # ba: snapshot degli effetti abbonamento per ripristino completo all'annullo (D2)
-    c.execute("CREATE TABLE IF NOT EXISTS order_sub_effects(id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, sub_id INTEGER NOT NULL, product_id INTEGER, days_added INTEGER NOT NULL DEFAULT 0, created_sub INTEGER NOT NULL DEFAULT 0, prev_product_name TEXT, prev_plan_label TEXT, prev_plan_days INTEGER, prev_order_id INTEGER, undone INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS order_sub_effects(id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, sub_id INTEGER NOT NULL, product_id INTEGER, days_added INTEGER NOT NULL DEFAULT 0, created_sub INTEGER NOT NULL DEFAULT 0, prev_product_name TEXT, prev_plan_label TEXT, prev_plan_days INTEGER, prev_order_id INTEGER, undone INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, secs_added INTEGER NOT NULL DEFAULT 0)")
     c.execute("CREATE INDEX IF NOT EXISTS ix_sub_effects_order ON order_sub_effects(order_id, undone)")
     # --- dj: vincoli e colonne di robustezza (idempotenti) ---
     try:
         _rcols = [r["name"] for r in c.execute("PRAGMA table_info(referrals)").fetchall()]
-        if _rcols and "revoked_ref_cents" not in _rcols: c.execute("ALTER TABLE referrals ADD COLUMN revoked_ref_cents INTEGER DEFAULT 0")
-        if _rcols and "revoked_referred_cents" not in _rcols: c.execute("ALTER TABLE referrals ADD COLUMN revoked_referred_cents INTEGER DEFAULT 0")
+        if _rcols and "revoked_ref_cents" not in _rcols: _alter_or_queue(c, "ALTER TABLE referrals ADD COLUMN revoked_ref_cents INTEGER DEFAULT 0")
+        if _rcols and "revoked_referred_cents" not in _rcols: _alter_or_queue(c, "ALTER TABLE referrals ADD COLUMN revoked_referred_cents INTEGER DEFAULT 0")
         _bcols2 = [r["name"] for r in c.execute("PRAGMA table_info(bot_users)").fetchall()]
-        if _bcols2 and "created_at" not in _bcols2: c.execute("ALTER TABLE bot_users ADD COLUMN created_at INTEGER DEFAULT 0")
+        if _bcols2 and "created_at" not in _bcols2: _alter_or_queue(c, "ALTER TABLE bot_users ADD COLUMN created_at INTEGER DEFAULT 0")
         _sbcols = [r["name"] for r in c.execute("PRAGMA table_info(scheduled_broadcasts)").fetchall()]
-        if _sbcols and "claimed_at" not in _sbcols: c.execute("ALTER TABLE scheduled_broadcasts ADD COLUMN claimed_at INTEGER DEFAULT 0")
+        if _sbcols and "claimed_at" not in _sbcols: _alter_or_queue(c, "ALTER TABLE scheduled_broadcasts ADD COLUMN claimed_at INTEGER DEFAULT 0")
         c.execute("CREATE TABLE IF NOT EXISTS broadcast_sent(broadcast_id INTEGER NOT NULL, telegram_id TEXT NOT NULL, sent_at INTEGER NOT NULL, PRIMARY KEY(broadcast_id, telegram_id))")
         c.execute("CREATE INDEX IF NOT EXISTS ix_sched_bc ON scheduled_broadcasts(sent, send_at)")
         # una sola recensione per (ordine, prodotto): deduplica conservativa poi vincolo
@@ -1122,12 +1178,40 @@ def init_db():
         c.execute("INSERT INTO settings(key,value) VALUES('payment_link_v1','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
     c.commit(); c.close()
 
-init_db()
-try:
-    import dbconn as _dbc_mig
-    _dbc_mig.migrate_to_pg()
-except BaseException as _mig_e:
-    print("PG MIGRATION errore:", _mig_e, flush=True)
+def _init_db_background():
+    _delay = 2
+    while True:
+        try:
+            init_db()
+            try:
+                import dbconn as _dbc_mig
+                _dbc_mig.migrate_to_pg()
+            except BaseException as _mig_e:
+                print("PG MIGRATION errore:", _mig_e, flush=True)
+            try:
+                import dbconn as _dbc_ready
+                _dbc_ready.mark_startup_complete()
+            except Exception:
+                pass
+            _DB_READY.set()
+            print("DB READY: init completata in background (fd)", flush=True)
+            return
+        except BaseException as _init_e:
+            print(f"DB INIT rimandata: {_init_e}; riprovo tra {_delay}s", flush=True)
+            del _init_e
+            try:
+                import dbconn as _dbc_init
+                _dbc_init.reset_pool()
+            except Exception:
+                pass
+            time.sleep(_delay)
+            _delay = min(30, _delay * 2)
+def _start_db_init():
+    with _DB_INIT_LOCK:
+        if _DB_INIT_STARTED[0]: return
+        _DB_INIT_STARTED[0] = True
+    threading.Thread(target=_init_db_background, daemon=True).start()
+_start_db_init()
 
 def hash_pin(pin: str) -> str:
     salt = secrets.token_hex(16)
@@ -2529,12 +2613,12 @@ def _start_expiry_job():
         anyio.to_thread.current_default_thread_limiter().total_tokens = 12  # fa: 24->12 thread request
     except Exception:
         pass
-    threading.Thread(target=expiry_job, daemon=True).start()
+    threading.Thread(target=_after_db_ready(expiry_job), daemon=True).start()
     threading.Thread(target=health_watchdog, daemon=True).start()
-    threading.Thread(target=_matches_auto_loop, daemon=True).start()
-    threading.Thread(target=_event_reminder_loop, daemon=True).start()
-    threading.Thread(target=_daily_post_loop, daemon=True).start()
-threading.Thread(target=broadcast_job, daemon=True).start()
+    threading.Thread(target=_after_db_ready(_matches_auto_loop), daemon=True).start()
+    threading.Thread(target=_after_db_ready(_event_reminder_loop), daemon=True).start()
+    threading.Thread(target=_after_db_ready(_daily_post_loop), daemon=True).start()
+threading.Thread(target=_after_db_ready(broadcast_job), daemon=True).start()
 def _translate_backfill():
     try:
         c = db()
@@ -2545,7 +2629,7 @@ def _translate_backfill():
         c.close()
     except Exception:
         pass
-threading.Thread(target=_translate_backfill, daemon=True).start()
+threading.Thread(target=_after_db_ready(_translate_backfill), daemon=True).start()
 
 def _warm_caches():
     # Tiene calde TUTTE le copie in memoria (pubbliche e Admin) fin
@@ -2714,7 +2798,7 @@ def backup_job():
 
 @app.on_event("startup")
 def _start_backup_job():
-    threading.Thread(target=backup_job, daemon=True).start()
+    threading.Thread(target=_after_db_ready(backup_job), daemon=True).start()
 
 # ---------- Schemas ----------
 class SetupOwner(BaseModel):
@@ -3280,7 +3364,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fc"
+_REF_CARD_VERSION = "20261214fd"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -3478,6 +3562,8 @@ def ping():
 
 @app.get("/api/health")
 def health():
+    if not _DB_READY.is_set():
+        return JSONResponse({"ok": False, "db": "starting"}, status_code=503)
     # Segnala anche la salute del database (controllo leggero, in cache 30s):
     # il monitoraggio esterno puo cosi accorgersi di un database inceppato.
     # Un singolo ping lento non dichiara il database giu: servono 2 fallimenti
@@ -3997,7 +4083,12 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     # parallelo: il tempo di avvio e quello della parte piu lenta, non la somma.
     from concurrent.futures import ThreadPoolExecutor
     _t0 = time.perf_counter()
-    admin, tg = current_admin(authorization, x_telegram_init_data)
+    if _DB_READY.is_set():
+        admin, tg = current_admin(authorization, x_telegram_init_data)
+    else:
+        # fd: durante init niente lookup DB: boot degradato immediato,
+        # il frontend riprova e l'Admin si riconosce appena ready.
+        admin, tg = None, validate_init_data(x_telegram_init_data or "")
     _t_admin = time.perf_counter()
     def _settings_load():
         c = db(); s2 = get_settings(c); c.close(); return s2
@@ -4028,11 +4119,15 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         # annidati che sommano thread in attesa sul pool DB.
         if _set_ok:
             _vals["settings"] = _swr_peek("settings", 60, _settings_load, _swr_last("settings", {}))
+        elif not _DB_READY.is_set():
+            _vals["settings"] = _swr_last("settings", {})
         else:
             _sv, _set_ok = _bounded_cold_load("settings", _settings_load, 2.5)
             _vals["settings"] = _sv if _set_ok else _swr_last("settings", {})
         if _prod_ok:
             _vals["products"] = _swr_peek(_pkey, 30 if _is_owner else 60, _pfn, _swr_last("products_pub", {"products": []}) if _is_owner else {"products": []})
+        elif not _DB_READY.is_set():
+            _vals["products"] = {"products": []}
         else:
             _pv2, _prod_ok = _bounded_cold_load(_pkey, _pfn, 2.5)
             _vals["products"] = _pv2 if _prod_ok else {"products": []}
@@ -4043,14 +4138,14 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     _parts["settings"] = round((time.perf_counter() - _t_admin) * 1000)
     _parts["products"] = round((time.perf_counter() - _t_admin) * 1000)
     _vals["ann"] = _swr_peek("announcements", 60, _ann_load, _ann_last["v"] or {"announcements": []})
-    if _resp_cache.get("home_reviews") is None:
+    if _resp_cache.get("home_reviews") is None and _DB_READY.is_set():
         _hrv, _hrok = _bounded_cold_load("home_reviews", _home_reviews_load, 1.0)
         _vals["home_reviews"] = _hrv if _hrok else {"home_reviews": []}
     else:
         _vals["home_reviews"] = _swr_peek("home_reviews", 60, _home_reviews_load, {"home_reviews": []})
     _parts["ann"] = round((time.perf_counter() - _t_admin) * 1000)
     try:
-        _vals["me"] = _me_core(admin, tg)
+        _vals["me"] = _me_core(admin, tg) if _DB_READY.is_set() else {"admin": None, "telegram_user": tg, "has_owner": True}
     except BaseException:
         _vals["me"] = {"admin": admin_public(admin), "telegram_user": tg, "has_owner": True}
     _parts["me"] = round((time.perf_counter() - _t_admin) * 1000)
@@ -4145,7 +4240,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fc", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fd", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -4156,6 +4251,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _payload["degraded"] = True
         if not _prod_ok: _payload["products_pending"] = True
         if not _set_ok: _payload["settings_pending"] = True
+        if not _DB_READY.is_set(): _payload["db_starting"] = True
     if _extra:
         _payload["extra"] = _extra
     return JSONResponse(_payload, headers={"X-Boot-Ms": _hdr})
@@ -7661,7 +7757,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fc", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fd", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -7673,7 +7769,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fc"
+    out["version"] = "20261214fd"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -7807,7 +7903,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fc", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fd", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
@@ -8272,4 +8368,4 @@ def download_backup(bid: int, authorization: Optional[str] = Header(None), x_tel
     if not r: raise HTTPException(404, "Backup non trovato")
     return JSONResponse(content=json.loads(r["payload"]))
 
-threading.Thread(target=_warm_caches, daemon=True).start()
+threading.Thread(target=_after_db_ready(_warm_caches), daemon=True).start()
