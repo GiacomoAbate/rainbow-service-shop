@@ -216,6 +216,7 @@ def _cached_swr(key, ttl, fn):
     # fa singleflight a freddo (dashboard/categories incluse): un solo
     # leader carica, gli altri aspettano la stessa copia invece di
     # aprire ognuno query/connessioni in parallelo.
+    _gen_cold = _cache_gen.get(key, 0)
     with _swr_lock:
         _ev = _swr_events.get(key)
         _leader = _ev is None
@@ -235,7 +236,9 @@ def _cached_swr(key, ttl, fn):
             if hit2:
                 return hit2[1]
             raise HTTPException(503, "Database momentaneamente lento: riprova tra qualche secondo")
-        _resp_cache[key] = (time.time(), val); return val
+        if _cache_gen.get(key, 0) == _gen_cold:
+            _resp_cache[key] = (time.time(), val)
+        return val
     finally:
         with _swr_lock:
             _swr_busy.discard(key); _swr_events.pop(key, None)
@@ -1310,7 +1313,84 @@ def _auto_cancel_line(hours, en=False):
         return f"\n\n⏳ If we do not receive payment within {_h} hours, the order will be cancelled automatically: you can reorder whenever you like."
     return f"\n\n⏳ Se non riceviamo il pagamento entro {_h} ore, l'ordine viene annullato automaticamente: puoi riordinare quando vuoi."
 
-def notify_telegram(chat_id, text, reply_markup=None):
+
+# fb: diagnosi esatta invio Telegram (post giornaliero). Prima l'errore
+# Telegram veniva buttato via e Admin vedeva solo "controlla canale/bot
+# admin" anche quando il bot ERA admin: impossibile distinguere chat non
+# trovata (gruppo privato senza @username / ID sbagliato), bot fuori dal
+# gruppo, permessi mancanti, gruppo migrato a supergruppo.
+def _tg_error(resp):
+    """Estrae error_code/description/parameters da una risposta Telegram."""
+    try:
+        d = resp.json()
+    except Exception:
+        d = None
+    if isinstance(d, dict) and not d.get("ok", True):
+        return {"code": d.get("error_code"), "description": str(d.get("description") or "")[:300],
+                "parameters": d.get("parameters") or {}}
+    return {"code": getattr(resp, "status_code", None), "description": "", "parameters": {}}
+
+def _tg_log_error(method, chat_id, err):
+    print(f"TG ERROR {method} chat={chat_id} code={err.get('code')} desc={err.get('description')!r} params={err.get('parameters')}", flush=True)
+
+def _normalize_daily_channel(raw):
+    """Normalizza canale/gruppo post giornaliero. Ritorna (valore, errore).
+    Accetta: @username, username, t.me/username, https://t.me/username,
+    ID numerico (-100... supergruppo/canale, -... gruppo), link interno
+    t.me/c/<id>/... dei gruppi privati (-> -100<id>). Il link invito
+    t.me/+hash NON contiene l'ID: errore chiaro con la via giusta."""
+    ch = str(raw or "").strip().replace(" ", "")
+    if not ch:
+        return "", None
+    m = re.fullmatch(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/c/(\d+)(?:/\d+)?/?(?:\?.*)?", ch)
+    if m:
+        return "-100" + m.group(1), None
+    if re.fullmatch(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/\+.+", ch) or "joinchat/" in ch:
+        return None, ("Questo è un link di invito: non contiene l'ID del gruppo. "
+                      "Rendi il bot admin del gruppo, poi in Admin scegli il gruppo dall'elenco rilevato "
+                      "oppure scrivi nel gruppo /idgruppo@RainbowServiceShopBot e incolla l'ID numerico che risponde.")
+    m = re.fullmatch(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/([A-Za-z][A-Za-z0-9_]{3,})/?(?:\?.*)?", ch)
+    if m:
+        return "@" + m.group(1), None
+    if re.fullmatch(r"-?\d+", ch):
+        if len(ch.lstrip("-")) >= 5:
+            return ch, None
+        return None, "ID numerico troppo corto: per gruppi/canali serve l'ID completo (di solito inizia con -100)."
+    name = ch[1:] if ch.startswith("@") else ch
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", name):
+        return "@" + name, None
+    return None, ("Canale/gruppo non valido: usa @username (solo canali/gruppi pubblici), "
+                  "ID numerico (gruppi privati, di solito -100...) oppure scegli il gruppo rilevato dal bot.")
+
+def _daily_error_message(channel, err):
+    """Messaggio Admin in italiano dall'errore Telegram esatto."""
+    desc = str((err or {}).get("description") or "")
+    low = desc.lower()
+    base = f"Invio non riuscito a {channel}."
+    if "chat not found" in low:
+        hint = ("Telegram non trova questa chat: se è un gruppo privato non ha @username, "
+                "serve l'ID numerico (scegli il gruppo rilevato dal bot o usa /idgruppo@RainbowServiceShopBot nel gruppo); "
+                "se è pubblico controlla l'@username e che il bot sia dentro il gruppo/canale.")
+    elif "bot was kicked" in low or "bot is not a member" in low or "not a member" in low:
+        hint = "Il bot non è (più) dentro il gruppo/canale: aggiungilo di nuovo e rendilo admin."
+    elif "not enough rights" in low or "need administrator rights" in low or "chat_admin_required" in low or "have no rights" in low:
+        hint = ("Il bot è dentro ma senza permessi di invio: rendilo admin con permesso di inviare messaggi"
+                + (" e foto." if "photo" in low or "media" in low else "."))
+    elif "group chat was upgraded" in low or (err or {}).get("parameters", {}).get("migrate_to_chat_id"):
+        hint = "Il gruppo è diventato supergruppo e l'ID è cambiato: riprova, aggiorno l'ID da solo."
+    elif "message is too long" in low or "caption is too long" in low:
+        hint = "Testo troppo lungo per Telegram: accorcia il modello del post."
+    elif "can't parse entities" in low:
+        hint = "Formattazione del modello non valida per Telegram: togli eventuali < > dal modello."
+    elif (err or {}).get("code") == 429:
+        hint = "Telegram sta limitando gli invii: riprova tra poco."
+    elif desc:
+        hint = f"Telegram risponde: {desc}"
+    else:
+        hint = "Controlla canale/gruppo e che il bot sia admin con permesso di inviare messaggi."
+    return base + " " + hint
+
+def notify_telegram(chat_id, text, reply_markup=None, _detail=None):
     if not BOT_TOKEN or not chat_id: return False
     # dn: retry limitato su 429/rete e fallback testo piano su HTML
     # invalido: una notifica ordine non deve perdersi in silenzio.
@@ -1329,12 +1409,16 @@ def notify_telegram(chat_id, text, reply_markup=None):
                     try: _wait = min(10, int((_r.json().get("parameters") or {}).get("retry_after") or 2))
                     except Exception: _wait = 2
                     time.sleep(_wait); continue
+                if _detail is not None:
+                    _detail.clear(); _detail.update(_tg_error(_r)); _tg_log_error("sendMessage", chat_id, _detail)
                 if _r.status_code == 400 and payload.get("parse_mode"):
                     payload = {"chat_id": chat_id, "text": re.sub(r"<[^>]+>", "", _chunk)}
                     if reply_markup and _i == len(_tg_chunks(text)) - 1: payload["reply_markup"] = reply_markup
                     continue
                 break
-            except Exception:
+            except Exception as _e:
+                if _detail is not None:
+                    _detail.clear(); _detail.update({"code": None, "description": f"rete: {_e}"[:200], "parameters": {}})
                 time.sleep(1 + _try)
         _ok = _ok and _sent
     return _ok
@@ -3175,7 +3259,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fa"
+_REF_CARD_VERSION = "20261214fb"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -3221,6 +3305,8 @@ def _send_referral_photo(chat_id, png, caption, link, en=False):
                           files={"photo": ("rainbow-invito.png", png, "image/png")}, timeout=30)
             if _r.status_code == 200:
                 return True
+            if _detail is not None:
+                _detail.clear(); _detail.update(_tg_error(_r)); _tg_log_error("sendPhoto", channel, _detail)
             if _r.status_code == 429 and _try == 0:
                 try:
                     _wait = min(10, int((_r.json().get("parameters") or {}).get("retry_after") or 2))
@@ -3454,20 +3540,28 @@ def _public_settings(st):
     out = dict(st or {})
     out.pop("matches_auto_json", None)
     out.pop("matches_auto_schema", None)
-    out.pop("daily_post_channel", None); out.pop("daily_post_last_date", None); out.pop("daily_post_template", None); out.pop("daily_post_style", None)
+    out.pop("daily_post_channel", None); out.pop("daily_post_known_chats", None); out.pop("daily_post_last_date", None); out.pop("daily_post_template", None); out.pop("daily_post_style", None)
     return out
 
 @app.get("/api/settings")
 def settings(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     def _load():
         c = db(); s = get_settings(c); c.close(); return s
-    _full = _cached_swr("settings", 60, _load)
     try:
         _admin, _tg = current_admin(authorization, x_telegram_init_data)
     except Exception:
         _admin = None
     if _admin and _admin["role"] == "owner":
-        return _full
+        # fb: owner legge SEMPRE fresco dal DB (tabella piccola): la copia
+        # SWR/pubblica senza daily_post_channel faceva sparire il canale
+        # dopo salvataggio e riapertura Admin.
+        try:
+            _full = _load()
+            _resp_cache["settings"] = (time.time(), _full)
+            return _full
+        except Exception:
+            pass
+    _full = _cached_swr("settings", 60, _load)
     return _public_settings(_full)
 
 # ds: calendario partite automatico (TheSportsDB, chiave test gratuita).
@@ -4030,7 +4124,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fa", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fb", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -4052,12 +4146,8 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
     data = body.model_dump(exclude_none=True)
     # er: validazioni post giornaliero / contest (default spenti, termini owner)
     if "daily_post_channel" in data:
-        _ch = str(data["daily_post_channel"] or "").strip().replace(" ", "")
-        _m = re.fullmatch(r"(?:https?://)?t\.me/([A-Za-z0-9_]{4,})", _ch)
-        if _m: _ch = "@" + _m.group(1)
-        elif _ch and not _ch.startswith("@") and not _ch.lstrip("-").isdigit() and all(ch.isalnum() or ch == "_" for ch in _ch): _ch = "@" + _ch
-        if _ch and not (_ch.startswith("@") and len(_ch) >= 5 and all(ch.isalnum() or ch == "_" for ch in _ch[1:]) or (_ch.lstrip("-").isdigit() and len(_ch) >= 6)):
-            raise HTTPException(400, "Canale non valido: usa @username oppure ID numerico del canale/gruppo")
+        _ch, _ch_err = _normalize_daily_channel(data["daily_post_channel"])
+        if _ch_err: raise HTTPException(400, _ch_err)
         data["daily_post_channel"] = _ch
     if "daily_post_template" in data:
         _tpl = str(data["daily_post_template"] or "").strip()[:2000]
@@ -6271,9 +6361,11 @@ def _daily_collage_render(st, style=None):
     except Exception:
         return None
 
-def _send_daily_photo(channel, png, caption, reply_markup=None):
+def _send_daily_photo(channel, png, caption, reply_markup=None, _detail=None):
     """sendPhoto collage; caption HTML <=1024. False -> fallback testo."""
     if not BOT_TOKEN or not channel or not png or len(caption or "") > 1024:
+        if _detail is not None and len(caption or "") > 1024:
+            _detail.clear(); _detail.update({"code": None, "description": "caption is too long", "parameters": {}})
         return False
     import httpx as _hx
     for _try in range(2):
@@ -6292,17 +6384,65 @@ def _send_daily_photo(channel, png, caption, reply_markup=None):
                     _wait = 2
                 time.sleep(_wait); continue
             return False
-        except Exception:
+        except Exception as _e:
+            if _detail is not None:
+                _detail.clear(); _detail.update({"code": None, "description": f"rete: {_e}"[:200], "parameters": {}})
             return False
     return False
+
+def _daily_preflight(channel):
+    """getChat + getChatMember(bot): diagnosi prima dell'invio.
+    Ritorna (ok, err, chat_info). Se getChat fallisce l'errore e' gia'
+    quello esatto (chat not found ecc.) e non si tenta l'invio."""
+    if not BOT_TOKEN:
+        return False, {"code": None, "description": "bot token mancante", "parameters": {}}, {}
+    import httpx as _hx
+    try:
+        _r = _hx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/getChat",
+                      json={"chat_id": channel}, timeout=10)
+        _d = _r.json() if _r.headers.get("content-type", "").startswith("application/json") else {}
+        if not (isinstance(_d, dict) and _d.get("ok")):
+            _err = _tg_error(_r); _tg_log_error("getChat", channel, _err)
+            return False, _err, {}
+        _chat = _d.get("result") or {}
+        _me = _hx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/getMe", json={}, timeout=10).json()
+        _bot_id = ((_me or {}).get("result") or {}).get("id")
+        if _bot_id:
+            _r2 = _hx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/getChatMember",
+                           json={"chat_id": _chat.get("id") or channel, "user_id": _bot_id}, timeout=10)
+            _d2 = _r2.json()
+            if isinstance(_d2, dict) and _d2.get("ok"):
+                _mem = _d2.get("result") or {}
+                _status = str(_mem.get("status") or "")
+                _chat["_bot_status"] = _status
+                if _status in ("left", "kicked"):
+                    _err = {"code": 403, "description": "Forbidden: bot is not a member of the chat", "parameters": {}}
+                    _tg_log_error("getChatMember", channel, _err)
+                    return False, _err, _chat
+                if _chat.get("type") == "channel" and _status not in ("administrator", "creator"):
+                    _err = {"code": 403, "description": "Forbidden: not enough rights to send messages to the chat", "parameters": {}}
+                    _tg_log_error("getChatMember", channel, _err)
+                    return False, _err, _chat
+                if _status == "administrator" and _chat.get("type") == "channel" and not _mem.get("can_post_messages", True):
+                    _err = {"code": 403, "description": "Forbidden: not enough rights to send messages to the chat", "parameters": {}}
+                    _tg_log_error("getChatMember", channel, _err)
+                    return False, _err, _chat
+            else:
+                _err = _tg_error(_r2); _tg_log_error("getChatMember", channel, _err)
+                return False, _err, _chat
+        return True, {}, _chat
+    except Exception as _e:
+        return False, {"code": None, "description": f"rete: {_e}"[:200], "parameters": {}}, {}
 
 def _send_daily_post(force=False):
     c = db()
     try:
         st = get_settings(c)
         if str(st.get("daily_post_enabled") or "0") != "1" and not force: return {"ok": False, "skipped": "off"}
-        channel = str(st.get("daily_post_channel") or "").strip()
-        if not channel: return {"ok": False, "error": "channel_missing"}
+        channel, _ch_err = _normalize_daily_channel(st.get("daily_post_channel") or "")
+        if _ch_err: return {"ok": False, "error": "channel_invalid", "message": _ch_err}
+        if not channel: return {"ok": False, "error": "channel_missing",
+                                 "message": "Inserisci prima il canale/gruppo (o scegli quello rilevato dal bot) e salva."}
         import datetime as _dt
         try:
             from zoneinfo import ZoneInfo; tz = ZoneInfo("Europe/Rome")
@@ -6323,16 +6463,49 @@ def _send_daily_post(force=False):
     _kb = {"inline_keyboard": [[{"text": "📅 Apri Eventi", "url": "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-canale"}]]}
     # foto collage tutti gli sport + didascalia modello esistente;
     # qualsiasi problema foto -> post solo testo, mai perso
-    _png = _daily_collage_png(st)
-    _ok = _send_daily_photo(channel, _png, text, _kb) if _png else False
-    if not _ok:
-        _ok = notify_telegram(channel, text, _kb)
+    _detail = {}
+    _pf_ok, _pf_err, _chat = _daily_preflight(channel)
+    if not _pf_ok:
+        _detail = _pf_err
+        _ok = False
+    else:
+        # ID canonico dalla chat vera (username -> -100...): invio e
+        # salvataggio restano stabili anche se il gruppo cambia nome.
+        if _chat.get("id"):
+            channel = str(_chat["id"])
+        _png = _daily_collage_png(st)
+        _ok = _send_daily_photo(channel, _png, text, _kb, _detail=_detail) if _png else False
+        if not _ok:
+            _ok = notify_telegram(channel, text, _kb, _detail=_detail)
+    # gruppo migrato a supergruppo: Telegram da il nuovo ID, salvalo e
+    # riprova una volta da solo invece di fallire ogni giorno.
+    _mig = ((_detail or {}).get("parameters") or {}).get("migrate_to_chat_id")
+    if not _ok and _mig:
+        print(f"DAILY POST migrate {channel} -> {_mig}", flush=True)
+        channel = str(_mig)
+        try:
+            c = db(); set_setting(c, "daily_post_channel", channel); c.commit(); c.close()
+            _cache_bust("settings")
+        except Exception:
+            pass
+        _detail = {}
+        _png = _daily_collage_png(st)
+        _ok = _send_daily_photo(channel, _png, text, _kb, _detail=_detail) if _png else False
+        if not _ok:
+            _ok = notify_telegram(channel, text, _kb, _detail=_detail)
     if not _ok and not force:
         # invio fallito: libera il giorno per riprovare al prossimo giro
         try:
             c = db(); c.execute("UPDATE settings SET value='' WHERE key='daily_post_last_date' AND value=?", (today,)); c.commit(); c.close()
         except Exception: pass
-    return {"ok": bool(_ok), "events": n, "channel": channel}
+    _out = {"ok": bool(_ok), "events": n, "channel": channel}
+    if not _ok:
+        _out["tg_error"] = _detail
+        _out["message"] = _daily_error_message(channel, _detail)
+        print(f"DAILY POST FAIL chat={channel} err={_detail}", flush=True)
+    else:
+        print(f"DAILY POST OK chat={channel} events={n}", flush=True)
+    return _out
 
 @app.post("/api/admin/daily-post/preview")
 def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -6352,10 +6525,33 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     return {"ok": True, "events": n, "text": plain, "photo": bool(_imgs), "images": _imgs, "style": str(st.get("daily_post_style") or "neon")}
 
 @app.post("/api/admin/daily-post/test")
-def admin_daily_post_test(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    # fb: la prova usa i valori ORA nel modulo (canale/stile/modello) e li
+    # salva: prima leggeva solo quelli salvati, cosi' un canale appena
+    # scritto ma non salvato faceva fallire la prova sul vecchio valore.
+    _b = body or {}
+    _upd = {}
+    if "channel" in _b:
+        _ch, _ch_err = _normalize_daily_channel(_b.get("channel"))
+        if _ch_err: raise HTTPException(400, _ch_err)
+        _upd["daily_post_channel"] = _ch
+    if "style" in _b:
+        _upd["daily_post_style"] = "elegant" if str(_b.get("style") or "") == "elegant" else "neon"
+    if "template" in _b:
+        _tpl = str(_b.get("template") or "").strip()[:2000]
+        if _tpl and "{partite}" not in _tpl: raise HTTPException(400, "Nel modello post deve restare {partite}")
+        _upd["daily_post_template"] = _tpl
+    if _upd:
+        def _save_upd():
+            c = db()
+            for _k, _v in _upd.items():
+                set_setting(c, _k, _v)
+            c.commit(); c.close()
+        _db_retry(_save_upd); _cache_bust("settings")
     out = _send_daily_post(force=True)
-    if not out.get("ok"): raise HTTPException(400, "Invio non riuscito: controlla canale e che il bot sia admin del canale/gruppo")
+    if not out.get("ok"):
+        raise HTTPException(400, out.get("message") or "Invio non riuscito: controlla canale/gruppo e permessi del bot")
     return out
 
 def _daily_post_loop():
@@ -7444,7 +7640,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fa", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fb", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -7456,7 +7652,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fa"
+    out["version"] = "20261214fb"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -7590,7 +7786,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fa", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fb", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),

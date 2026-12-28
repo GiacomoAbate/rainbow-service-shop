@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214fa") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fb") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -444,6 +444,43 @@ def settings():
         c.close(); _st_cache.update(t=now, d=d); return d
     except Exception:
         return _st_cache["d"]
+
+
+# fb: gruppi/canali dove il bot e' presente/admin, rilevati da
+# my_chat_member (aggiunta/promozione), channel_post e comando
+# /idgruppo nel gruppo. Servono in Admin per scegliere il gruppo JoyTV
+# con un tocco: i gruppi privati non hanno @username e l'ID numerico
+# non e' visibile nell'app, era la causa probabile dell'invio fallito.
+def record_known_chat(chat, status=""):
+    try:
+        _id = str((chat or {}).get("id") or "")
+        _type = str((chat or {}).get("type") or "")
+        if not _id or _type not in ("group", "supergroup", "channel"):
+            return
+        c = db()
+        try:
+            _row = c.execute("SELECT value FROM settings WHERE key='daily_post_known_chats'").fetchone()
+            _lst = json.loads(_row["value"]) if _row and _row["value"] else []
+            if not isinstance(_lst, list):
+                _lst = []
+        except Exception:
+            _lst = []
+        _lst = [x for x in _lst if isinstance(x, dict) and str(x.get("id")) != _id]
+        if status not in ("left", "kicked"):
+            _lst.insert(0, {"id": _id, "title": str((chat or {}).get("title") or "")[:80],
+                            "type": _type, "username": str((chat or {}).get("username") or ""),
+                            "status": status or "", "at": int(time.time())})
+        _lst = _lst[:10]
+        _val = json.dumps(_lst, ensure_ascii=False)
+        try:
+            c.execute("INSERT INTO settings(key,value) VALUES('daily_post_known_chats',?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (_val,))
+        except Exception:
+            c.execute("UPDATE settings SET value=? WHERE key='daily_post_known_chats'", (_val,))
+        c.commit(); c.close()
+        print(f"KNOWN CHAT {_type} {_id} status={status}", flush=True)
+    except Exception as _e:
+        print("KNOWN CHAT errore:", _e, flush=True)
 
 def eur(cents):
     return f"{cents/100:.2f}€".replace(".", ",")
@@ -1096,6 +1133,14 @@ def run_bot():
             try: _handle_update(upd)
             except Exception as e: print("Errore update:", e)
     def _handle_update(upd):
+                if upd.get("my_chat_member"):
+                    _mcm = upd["my_chat_member"] or {}
+                    _st = str(((_mcm.get("new_chat_member") or {}).get("status")) or "")
+                    record_known_chat(_mcm.get("chat") or {}, _st)
+                    return
+                if upd.get("channel_post"):
+                    record_known_chat((upd["channel_post"] or {}).get("chat") or {}, "administrator")
+                    return
                 if upd.get("callback_query"):
                     handle_callback(upd["callback_query"]); return
                 msg = upd.get("message") or {}
@@ -1104,6 +1149,14 @@ def run_bot():
                 text = (msg.get("text") or "").strip()
                 if not chat: return
                 if not flood_ok(user.get("id")): return
+                if re.match(r"^/idgruppo(?:@\w+)?\b", text):
+                    _chat_obj = msg.get("chat") or {}
+                    record_known_chat(_chat_obj, "")
+                    if str(_chat_obj.get("type") or "") in ("group", "supergroup", "channel"):
+                        send(chat, f"🆔 ID di questo gruppo/canale: <code>{chat}</code>\nIncollalo in Admin → Post giornaliero, oppure scegli il gruppo dall'elenco rilevato.")
+                    else:
+                        send(chat, f"🆔 ID di questa chat: <code>{chat}</code>")
+                    return
                 _sm = re.match(r"^/start(?:@\w+)?(?:\s+(\S+))?", text)
                 payload = (_sm.group(1) or "") if _sm else ""
                 threading.Thread(target=record_user, args=(user, payload), daemon=True).start()
@@ -1269,7 +1322,7 @@ def run_bot():
     _poll_fails = 0
     while True:
         try:
-            r = _http.get(f"{API}/getUpdates", params={"offset": offset, "timeout": 25, "allowed_updates": '["message","callback_query"]'}, timeout=35)
+            r = _http.get(f"{API}/getUpdates", params={"offset": offset, "timeout": 25, "allowed_updates": '["message","callback_query","my_chat_member","channel_post"]'}, timeout=35)
             data = r.json()
             if not isinstance(data, dict) or not data.get("ok"):
                 # 409 = altra istanza in polling (deploy in corso): attesa
