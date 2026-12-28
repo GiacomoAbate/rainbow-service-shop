@@ -959,7 +959,7 @@ def init_db():
                 "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Scrivici in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming).\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%), Platinum da 500€ (15%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
                 "support_url": "https://t.me/RainbowServiceShopBot", "matches_auto_enabled": "1",
-                "daily_post_enabled": "0", "daily_post_channel": "", "daily_post_hour": "9", "daily_post_lead_hours": "2", "daily_post_style": "neon", "daily_post_last_date": "", "daily_post_template": "📅 Eventi di oggi — {data}\n\n{partite}\n\n🔁 Hai JoyTV in scadenza? Rinnova dal negozio in un tocco, i giorni residui restano.\n🍿 Con JoyTV hai già live, film e serie TV. ⚽ NOWPTV ha live, film e serie TV anche su iPhone/iPad e Smart TV Samsung/LG.\n\n👉 Negozio ed Eventi: {link}",
+                "daily_post_enabled": "0", "daily_post_channel": "", "daily_post_hour": "9", "daily_post_lead_hours": "2", "daily_post_style": "neon", "daily_post_last_date": "", "daily_post_template": "📅 Eventi di oggi — {data}\n\n🔁 JoyTV in scadenza? Rinnova dal negozio: i giorni residui restano.\n🍿 JoyTV: live, film e serie TV. NOWPTV anche su iPhone/iPad e Samsung/LG.",
                 "contest_enabled": "0", "contest_title": "", "contest_title_en": "", "contest_prize": "", "contest_prize_en": "", "contest_ends_at": "0",
                 "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. Message us in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order (on streaming services).\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%), Platinum from €500 (15%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
                 "payment_text_en": "Payment methods:\n• PayPal: via donation link (ask in support)\n• Bank transfer: ask for the IBAN in support\n• Amazon gift card: send the redemption code or link in support\n• Crypto: we accept almost all major coins (BTC, ETH, USDT, LTC...): support will give you the right address for coin and network\n\nAfter paying, message support with your proof of payment: we activate your service right away. Your shop balance grows with bonuses and referrals and can be used to pay for orders, even partially.",
@@ -1183,6 +1183,7 @@ def _init_db_background():
     while True:
         try:
             init_db()
+            _repair_owner_provenance_once()
             try:
                 import dbconn as _dbc_mig
                 _dbc_mig.migrate_to_pg()
@@ -1791,6 +1792,14 @@ def log_admin(c, actor, action, detail=""):
     try: c.execute("INSERT INTO admin_logs(actor,action,detail,created_at) VALUES(?,?,?,?)", (str(actor), action, str(detail)[:500], int(time.time())))
     except Exception: pass
 
+def _log_event(actor, action, detail=""):
+    """ff: eventi sistema/cliente consequenziali nel Log Admin, con
+    connessione propria e commit immediato (mai dati sensibili)."""
+    try:
+        c = db(); log_admin(c, actor, action, detail); c.commit(); c.close()
+    except Exception:
+        pass
+
 def customer_spent(c, customer_id):
     r = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (customer_id,)).fetchone()
     return int(r["s"])
@@ -1814,7 +1823,7 @@ def promo_credit_bonus(st, qty):
 
 
 # --- ei: link diretti + provenienza + offerta a tempo ---
-_DL_RE = re.compile(r"^dl_([pte])(?:_(\d{1,9}))?(?:_(\d{1,3}))?(?:_c-([a-z0-9][a-z0-9-]{0,23}))?$")
+_DL_RE = re.compile(r"^dl_([ptes])(?:_(\d{1,9}))?(?:_(\d{1,3}))?(?:_c-([a-z0-9][a-z0-9-]{0,23}))?$")
 def _clean_channel(v):
     return re.sub(r"[^a-z0-9-]", "", str(v or "").strip().lower())[:24].strip("-")
 def _parse_deep_link(payload):
@@ -1823,11 +1832,11 @@ def _parse_deep_link(payload):
     try:
         m = _DL_RE.match(str(payload or "").strip()[:64])
         if not m: return None
-        kind = {"p": "product", "t": "trial", "e": "events"}[m.group(1)]
+        kind = {"p": "product", "t": "trial", "e": "events", "s": "shop"}[m.group(1)]
         pid = int(m.group(2)) if m.group(2) else 0
         plan = int(m.group(3)) if m.group(3) else -1
         if kind in ("product", "trial") and pid <= 0: return None
-        if kind == "events": pid, plan = 0, -1
+        if kind in ("events", "shop"): pid, plan = 0, -1
         return {"kind": kind, "product_id": pid, "plan": plan,
                 "channel": _clean_channel(m.group(4) or "")}
     except Exception:
@@ -1858,7 +1867,7 @@ def _eff_price(prod, cents, st=None, now=None):
 def _source_tables(c):
     c.execute("CREATE TABLE IF NOT EXISTS source_touches(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, channel TEXT NOT NULL, target TEXT DEFAULT '', at INTEGER NOT NULL DEFAULT 0, via TEXT DEFAULT '')")
     c.execute("CREATE INDEX IF NOT EXISTS ix_source_touches_user ON source_touches(telegram_id, at DESC)")
-    for _col, _typ in (("last_source_channel", "TEXT DEFAULT ''"), ("last_source_target", "TEXT DEFAULT ''"), ("last_source_at", "INTEGER DEFAULT 0")):
+    for _col, _typ in (("last_source_channel", "TEXT DEFAULT ''"), ("last_source_target", "TEXT DEFAULT ''"), ("last_source_at", "INTEGER DEFAULT 0"), ("provenance_reset_at", "INTEGER DEFAULT 0")):
         try: c.execute(f"ALTER TABLE bot_users ADD COLUMN {_col} {_typ}")
         except Exception: pass
 
@@ -1872,10 +1881,34 @@ def _record_provenance(tg_id, channel, target="", via="miniapp"):
         c = db()
         try:
             _source_tables(c)
+            # ff: "diretto" e un vero first-touch, non un vuoto. Prima
+            # source_channel restava '' per chi era gia entrato senza
+            # link, cosi il primo link tracciato (es. gruppo-joytv del
+            # proprietario) diventava Primo e cancellava la storia.
+            _row = c.execute("SELECT COALESCE(source_channel,'') sc, COALESCE(provenance_reset_at,0) reset_at FROM bot_users WHERE telegram_id=?", (str(tg_id),)).fetchone()
+            _preexisting = bool(_row)
+            if not _preexisting:
+                try: _preexisting = bool(c.execute("SELECT 1 FROM customers WHERE telegram_id=? LIMIT 1", (str(tg_id),)).fetchone())
+                except Exception: pass
+            if not _preexisting:
+                try: _preexisting = bool(c.execute("SELECT 1 FROM admins WHERE telegram_id=? LIMIT 1", (str(tg_id),)).fetchone())
+                except Exception: pass
             c.execute("INSERT INTO bot_users(telegram_id,last_seen) VALUES(?,?) ON CONFLICT(telegram_id) DO NOTHING",
                       (str(tg_id), now))
-            c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=? WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
-                      (ch, tgt, now, str(tg_id)))
+            if ch == "diretto":
+                c.execute("UPDATE bot_users SET source_channel='diretto',source_target='diretto',source_at=?,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
+                          (now, str(tg_id)))
+                c.commit(); return
+            if _row is None or not str(_row["sc"] or ""):
+                if _preexisting and not int((_row["reset_at"] if _row else 0) or 0):
+                    # Gia conosciuto prima di questo link: primo arrivo
+                    # diretto (data ignota = 0, nessuna data inventata),
+                    # il link resta Ultimo + storico.
+                    c.execute("UPDATE bot_users SET source_channel='diretto',source_target='diretto',source_at=0,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
+                              (str(tg_id),))
+                else:
+                    c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=?,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
+                              (ch, tgt, now, str(tg_id)))
             c.execute("UPDATE bot_users SET last_source_channel=?,last_source_target=?,last_source_at=? WHERE telegram_id=?",
                       (ch, tgt, now, str(tg_id)))
             # Stesso clic bot->mini app entro 2 minuti = un solo arrivo.
@@ -1884,6 +1917,36 @@ def _record_provenance(tg_id, channel, target="", via="miniapp"):
             if not _dup:
                 c.execute("INSERT INTO source_touches(telegram_id,channel,target,at,via) VALUES(?,?,?,?,?)",
                           (str(tg_id), ch, tgt, now, str(via or "")[:20]))
+            c.commit()
+        finally:
+            c.close()
+    try: _db_retry(_w)
+    except Exception: pass
+def _repair_owner_provenance_once():
+    """ff una tantum: il proprietario e entrato diretto prima di ogni
+    link; se un link tracciato gli e diventato Primo (gruppo-joytv),
+    ripristina Primo=Diretto tenendo Ultimo/storico. Marker dedicato:
+    un successivo Azzera provenienza per ritestare non viene annullato."""
+    def _w():
+        c = db()
+        try:
+            _source_tables(c)
+            if c.execute("SELECT value FROM settings WHERE key='ff_owner_direct_v1'").fetchone():
+                return
+            _tids = set()
+            if str(OWNER_TELEGRAM_ID or "").strip(): _tids.add(str(OWNER_TELEGRAM_ID).strip())
+            for _r in c.execute("SELECT telegram_id FROM admins WHERE role='owner' AND telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
+                _tids.add(str(_r["telegram_id"]))
+            for _tid in _tids:
+                _row = c.execute("SELECT COALESCE(source_channel,'') sc,COALESCE(source_target,'') st,COALESCE(source_at,0) sa,COALESCE(last_source_channel,'') lc,COALESCE(provenance_reset_at,0) reset_at FROM bot_users WHERE telegram_id=?", (_tid,)).fetchone()
+                if not _row or int(_row["reset_at"] or 0):
+                    continue
+                if str(_row["sc"] or "") not in ("", "diretto") and not str(_row["lc"] or ""):
+                    c.execute("UPDATE bot_users SET last_source_channel=?,last_source_target=?,last_source_at=? WHERE telegram_id=?",
+                              (_row["sc"], _row["st"], int(_row["sa"] or 0), _tid))
+                c.execute("UPDATE bot_users SET source_channel='diretto',source_target='diretto',source_at=0 WHERE telegram_id=?", (_tid,))
+                log_admin(c, "sistema", "provenance_repair", f"proprietario {_tid}: primo canale ripristinato Diretto")
+            c.execute("INSERT INTO settings(key,value) VALUES('ff_owner_direct_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
             c.commit()
         finally:
             c.close()
@@ -2448,12 +2511,16 @@ def broadcast_job():
                     if _tried and ok == len(_done) and _net_fail == _tried:
                         # Rete giu per tutti: non e un invio, riprova piu tardi.
                         raise RuntimeError("broadcast: rete non raggiungibile")
-                    c.execute("UPDATE scheduled_broadcasts SET sent=1 WHERE id=?", (b["id"],)); c.commit()
+                    c.execute("UPDATE scheduled_broadcasts SET sent=1 WHERE id=?", (b["id"],))
+                    log_admin(c, "sistema", "broadcast_sent", f"broadcast {b['id']} · segmento {b['segment']} · consegnato {ok}")
+                    c.commit()
                     oc = _owner_chat_id(c)
                     if oc: notify_telegram(oc, f"📣 <b>Broadcast programmato inviato</b>\nSegmento: {esc_html(_segment_label(b['segment'] or 'all'))}\nConsegnato a {ok} utenti.")
-                except Exception:
+                except Exception as _bc_e:
                     try:
-                        c.execute("UPDATE scheduled_broadcasts SET sent=0 WHERE id=? AND sent=2", (b["id"],)); c.commit()
+                        c.execute("UPDATE scheduled_broadcasts SET sent=0 WHERE id=? AND sent=2", (b["id"],))
+                        log_admin(c, "sistema", "broadcast_failed", f"broadcast {b['id']} · segmento {b['segment']} · riproverà")
+                        c.commit()
                     except Exception:
                         pass
             try:
@@ -2534,6 +2601,11 @@ def _trial_followup(c, sub, now=None, notify=None):
         _ok = False
     if not _ok:
         _unclaim(); return "retry"
+    try:
+        log_admin(c, "sistema", "trial_followup_sent", f"fine prova {sub['product_name']} · cliente {sub['customer_id']}")
+        c.commit()
+    except Exception:
+        pass
     return "sent"
 
 def expiry_job():
@@ -3536,7 +3608,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fe"
+_REF_CARD_VERSION = "20261214ff"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -3678,6 +3750,7 @@ def referral_send(body: dict = None, x_telegram_init_data: Optional[str] = Heade
     with _REF_SEND_LOCK:
         if len(_REF_SEND_LAST) > 500: _REF_SEND_LAST.clear()
         _REF_SEND_LAST[_tid] = time.time()
+    _log_event("customer:" + _tid, "referral_card_sent", "immagine invito + messaggio con link inviati in chat")
     return {"ok": True, "deduped": False, "code": code, "link": link}
 
 @app.get("/api/events.ics")
@@ -4412,7 +4485,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fe", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ff", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -4439,9 +4512,7 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
         if _ch_err: raise HTTPException(400, _ch_err)
         data["daily_post_channel"] = _ch
     if "daily_post_template" in data:
-        _tpl = str(data["daily_post_template"] or "").strip()[:2000]
-        if _tpl and "{partite}" not in _tpl: raise HTTPException(400, "Nel modello post deve restare {partite}: viene sostituito con gli eventi del giorno")
-        data["daily_post_template"] = _tpl
+        data["daily_post_template"] = _clean_daily_template(data["daily_post_template"])
     if "daily_post_style" in data:
         data["daily_post_style"] = "elegant" if str(data["daily_post_style"] or "") == "elegant" else "neon"
     if "daily_post_hour" in data:
@@ -4496,12 +4567,21 @@ def _me_core(admin, tg):
     _me_cache[_mk] = (time.time(), _res)
     return _res
 
+_direct_seen = {}
 def _identity_bg(tg):
     # Scritture di identita in background: l'avvio non deve mai aspettare il database.
     try:
         _dl = _parse_deep_link((tg or {}).get("_start_param") or "")
         if _dl and _dl.get("channel"):
             _record_provenance(tg.get("id"), _dl["channel"], _dl["kind"] + ((":" + str(_dl["product_id"])) if _dl.get("product_id") else ""))
+        elif tg and tg.get("id"):
+            # ff: apertura senza link = first-touch Diretto esplicito
+            # (throttle 1h per persona, niente scritture a ogni tap).
+            _tid = str(tg.get("id")); _now = time.time()
+            if _now - _direct_seen.get(_tid, 0) > 3600:
+                _direct_seen[_tid] = _now
+                if len(_direct_seen) > 2000: _direct_seen.clear()
+                _record_provenance(_tid, "diretto", "diretto")
     except Exception:
         pass
     try:
@@ -4575,6 +4655,7 @@ def bind_telegram(body: BindTelegram, x_telegram_init_data: Optional[str] = Head
     if other:
         c.close(); raise HTTPException(409, "Questo ID Telegram è già collegato a un altro accesso")
     c.execute("UPDATE admins SET telegram_id=? WHERE id=?", (tid, owner["id"]))
+    log_admin(c, owner["username"], "owner_bind_telegram", f"ID Telegram {tid} collegato")
     tok = secrets.token_urlsafe(32)
     c.execute("INSERT INTO sessions(token,admin_id,expires) VALUES(?,?,?)", (tok, owner["id"], int(time.time()) + 7*86400))
     c.commit(); admin = c.execute("SELECT * FROM admins WHERE id=?", (owner["id"],)).fetchone(); c.close()
@@ -4600,6 +4681,7 @@ def login(body: Login, request: Request):
     LOGIN_FAILS.pop(key, None)
     tok = secrets.token_urlsafe(32)
     c.execute("INSERT INTO sessions(token,admin_id,expires) VALUES(?,?,?)", (tok, r["id"], int(time.time()) + 7*86400))
+    log_admin(c, r["username"], "admin_login", "accesso Admin con PIN")
     c.commit(); c.close()
     return {"token": tok, "admin": admin_public(r)}
 
@@ -4615,6 +4697,7 @@ def set_my_pin(body: PinIn, authorization: Optional[str] = Header(None), x_teleg
     # dn: cambio PIN = revoca delle sessioni esistenti (tranne eventuale corrente)
     _cur_tok = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
     c.execute("DELETE FROM sessions WHERE admin_id=? AND token<>?", (admin["id"], _cur_tok))
+    log_admin(c, admin["username"], "pin_change", "PIN impostato" if body.pin else "PIN rimosso")
     c.commit(); r = c.execute("SELECT * FROM admins WHERE id=?", (admin["id"],)).fetchone(); c.close()
     if r and r["telegram_id"]: _admin_cache.pop(str(r["telegram_id"]), None)
     return {"admin": admin_public(r)}
@@ -4930,6 +5013,7 @@ def _event_reminders_run(now=None):
             sent_n += 1
         elif int(r["ts"]) > now + 120:
             c = db(); c.execute("UPDATE event_reminders SET sent=0 WHERE id=?", (r["id"],)); c.commit(); c.close()
+    if sent_n: _log_event("sistema", "event_reminders_sent", f"{sent_n} promemoria evento inviati")
     return sent_n
 
 def _event_reminder_loop():
@@ -5043,12 +5127,24 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
             c.execute("UPDATE products SET offer_kind=?,offer_value=?,offer_ends_at=? WHERE id=?", (_ok, _ov, _oe, pid))
         except Exception:
             c.close(); raise HTTPException(503, "Offerta non salvata: riprova tra qualche secondo")
-    log_admin(c, admin["username"], "product_update", body.name)
+    _chg = []
+    if _old:
+        if str(_old["name"] or "") != body.name: _chg.append("nome")
+        if int(_old["price_cents"] or 0) != int(price or 0): _chg.append(f"prezzo {eur_fmt(int(_old['price_cents'] or 0))} → {eur_fmt(int(price or 0))}")
+        if int(_old["stock"] or 0) != int(stock or 0): _chg.append(f"stock {_old['stock']} → {stock}")
+        if int(_old["visible"] or 0) != int(bool(body.visible)): _chg.append("visibile" if body.visible else "nascosto")
+        if "maint_on" in _old.keys() and int(_old["maint_on"] or 0) != int(bool(body.maint_on)): _chg.append("manutenzione on" if body.maint_on else "manutenzione off")
+        if "offer_kind" in _old.keys() and (str(_old["offer_kind"] or ""), int(_old["offer_value"] or 0), int(_old["offer_ends_at"] or 0)) != (_ok, _ov, _oe): _chg.append("offerta a tempo " + (f"{_ok} {_ov}" if _ok else "rimossa"))
+        if "trial_hours" in _old.keys() and int(_old["trial_hours"] or 0) != int(body.trial_hours or 0): _chg.append(f"prova {body.trial_hours}h")
+    log_admin(c, admin["username"], "product_update", body.name + ((" · " + ", ".join(_chg)) if _chg else ""))
     if _old and int(_old["stock"] or 0) == 0 and stock != 0:
         try:
-            for a in c.execute("SELECT ra.*, cu.lang clang FROM restock_alerts ra LEFT JOIN customers cu ON cu.id=ra.customer_id WHERE ra.product_id=? AND ra.notified=0", (pid,)).fetchall():
+            _restock_rows = c.execute("SELECT ra.*, cu.lang clang FROM restock_alerts ra LEFT JOIN customers cu ON cu.id=ra.customer_id WHERE ra.product_id=? AND ra.notified=0", (pid,)).fetchall()
+            _restock_sent = 0
+            for a in _restock_rows:
                 _en = (a["clang"] or "it") == "en"
-                notify_telegram(a["telegram_id"], (f"🔔 <b>Back in stock!</b>\n\n<b>{esc_html(body.name)}</b> is available again in the shop." if _en else f"🔔 <b>Di nuovo disponibile!</b>\n\n<b>{esc_html(body.name)}</b> è tornato disponibile nel negozio."), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?add=" + str(pid)}}]]} if PUBLIC_URL else None)
+                if notify_telegram(a["telegram_id"], (f"🔔 <b>Back in stock!</b>\n\n<b>{esc_html(body.name)}</b> is available again in the shop." if _en else f"🔔 <b>Di nuovo disponibile!</b>\n\n<b>{esc_html(body.name)}</b> è tornato disponibile nel negozio."), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?add=" + str(pid)}}]]} if PUBLIC_URL else None): _restock_sent += 1
+            if _restock_rows: log_admin(c, "sistema", "restock_alerts_sent", f"{body.name}: {_restock_sent}/{len(_restock_rows)} avvisi disponibilità")
             c.execute("DELETE FROM restock_alerts WHERE product_id=? AND notified=0", (pid,))
         except Exception: pass
     # eq: avviso calo prezzo (prezzo effettivo minimo sceso sotto la base registrata)
@@ -5057,11 +5153,14 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
         _newrow = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone()
         _newmin = _prod_min_eff_cents(_newrow) if _newrow else 0
         if _newmin > 0:
-            for a in c.execute("SELECT pa.*, cu.lang clang FROM price_alerts pa LEFT JOIN customers cu ON cu.id=pa.customer_id WHERE pa.product_id=? AND pa.notified=0 AND pa.base_cents>?", (pid, _newmin)).fetchall():
+            _price_rows = c.execute("SELECT pa.*, cu.lang clang FROM price_alerts pa LEFT JOIN customers cu ON cu.id=pa.customer_id WHERE pa.product_id=? AND pa.notified=0 AND pa.base_cents>?", (pid, _newmin)).fetchall()
+            _price_sent = 0
+            for a in _price_rows:
                 _en = (a["clang"] or "it") == "en"
                 _sent = notify_telegram(a["telegram_id"], (f"🔔 <b>Price drop!</b>\n\n<b>{esc_html(body.name)}</b> now starts at <b>{eur_fmt(_newmin)}</b> (was {eur_fmt(int(a['base_cents']))})." if _en else f"🔔 <b>Prezzo calato!</b>\n\n<b>{esc_html(body.name)}</b> ora parte da <b>{eur_fmt(_newmin)}</b> (prima {eur_fmt(int(a['base_cents']))})."), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?dl=dl_p_" + str(pid) + "_c-prezzo"}}]]} if PUBLIC_URL else None)
-                if _sent: c.execute("DELETE FROM price_alerts WHERE id=?", (a["id"],))
+                if _sent: _price_sent += 1; c.execute("DELETE FROM price_alerts WHERE id=?", (a["id"],))
                 else: c.execute("UPDATE price_alerts SET base_cents=? WHERE id=?", (_newmin, a["id"]))
+            if _price_rows: log_admin(c, "sistema", "price_alerts_sent", f"{body.name}: {_price_sent}/{len(_price_rows)} avvisi calo prezzo a {eur_fmt(_newmin)}")
     except Exception: pass
     c.commit(); r = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone(); c.close()
     _cache_bust("categories_list")
@@ -5117,8 +5216,11 @@ def upload_photo(pid: int, body: PhotoIn, authorization: Optional[str] = Header(
 @app.delete("/api/products/{pid}/photo")
 def delete_photo(pid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "products")
-    c = db(); c.execute("DELETE FROM product_photos WHERE product_id=?", (pid,))
-    c.execute("UPDATE products SET photo_url='' WHERE id=?", (pid,)); c.commit(); c.close()
+    c = db(); _pr = c.execute("SELECT name FROM products WHERE id=?", (pid,)).fetchone()
+    c.execute("DELETE FROM product_photos WHERE product_id=?", (pid,))
+    c.execute("UPDATE products SET photo_url='' WHERE id=?", (pid,))
+    log_admin(c, admin["username"], "product_photo_delete", (_pr["name"] if _pr else f"prodotto {pid}"))
+    c.commit(); c.close()
     return {"ok": True}
 
 @app.get("/api/photos/{pid}")
@@ -5130,9 +5232,13 @@ def get_photo(pid: int):
 
 @app.delete("/api/products/{pid}")
 def delete_product(pid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_perm(require_admin(authorization, x_telegram_init_data), "products")
+    _admin = require_admin(authorization, x_telegram_init_data); require_perm(_admin, "products")
     def _del():
-        c = db(); c.execute("DELETE FROM products WHERE id=?", (pid,)); c.execute("DELETE FROM product_photos WHERE product_id=?", (pid,)); c.execute("DELETE FROM restock_alerts WHERE product_id=?", (pid,)); c.commit(); c.close()
+        c = db(); _pr = c.execute("SELECT name FROM products WHERE id=?", (pid,)).fetchone()
+        c.execute("DELETE FROM products WHERE id=?", (pid,)); c.execute("DELETE FROM product_photos WHERE product_id=?", (pid,)); c.execute("DELETE FROM restock_alerts WHERE product_id=?", (pid,))
+        c.execute("DELETE FROM price_alerts WHERE product_id=?", (pid,))
+        log_admin(c, _admin["username"], "product_delete", (_pr["name"] if _pr else f"prodotto {pid}"))
+        c.commit(); c.close()
     _db_retry(_del)
     _bust_lists(); _cache_bust("products_pub"); _cache_bust("products_owner")
     return {"ok": True}
@@ -5279,9 +5385,11 @@ def customer_identities(cid: int, authorization: Optional[str] = Header(None), x
 
 @app.patch("/api/customers/{cid}/note")
 def set_customer_note(cid: int, body: NoteIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    _admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     _bust_lists()
-    c = db(); c.execute("UPDATE customers SET admin_note=? WHERE id=?", (body.note[:500], cid)); c.commit(); c.close()
+    c = db(); c.execute("UPDATE customers SET admin_note=? WHERE id=?", (body.note[:500], cid))
+    log_admin(c, _admin["username"], "customer_note", f"cliente {cid}: nota Admin {'aggiornata' if body.note.strip() else 'rimossa'}")
+    c.commit(); c.close()
     return {"ok": True}
 
 class TagsIn(BaseModel):
@@ -5802,10 +5910,12 @@ def _stock_alerts(c, alerts):
         _och = _owner_chat_id(c)
         if not _och: return
         for _nm, _new in alerts:
+            log_admin(c, "sistema", "stock_alert", f"{_nm}: {'esaurito' if _new == 0 else str(_new) + ' pezzi rimasti'}")
             if _new == 0:
                 notify_telegram(_och, f"🔴 <b>Prodotto esaurito</b>\n\n<b>{esc_html(_nm)}</b> ha raggiunto 0 pezzi: non è più acquistabile finché non ricarichi le scorte in Admin → Prodotti.")
             else:
                 notify_telegram(_och, f"🟠 <b>Scorte basse</b>\n\n<b>{esc_html(_nm)}</b>: restano solo <b>{_new}</b> pezzi.")
+        c.commit()
     except Exception:
         pass
 
@@ -5817,11 +5927,14 @@ def _notify_restock(product_id):
         if not _pr or int(_pr["stock"] or 0) == 0:
             c.close(); return
         _rows = c.execute("SELECT ra.id, ra.telegram_id, cu.lang clang FROM restock_alerts ra LEFT JOIN customers cu ON cu.id=ra.customer_id WHERE ra.product_id=? AND ra.notified=0", (product_id,)).fetchall()
+        _sent_n = 0
         for _ra in _rows:
             _en = (_ra["clang"] or "it") == "en"
             _sent = notify_telegram(_ra["telegram_id"], (f"🔔 <b>Back in stock!</b>\n\n<b>{esc_html(_pr['name'])}</b> is available again in the shop: hurry, places are limited!" if _en else f"🔔 <b>Di nuovo disponibile!</b>\n\n<b>{esc_html(_pr['name'])}</b> è tornato disponibile nel negozio: affrettati, i posti sono limitati!"), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?add=" + str(product_id)}}]]} if PUBLIC_URL else None)
             if _sent:
+                _sent_n += 1
                 c.execute("DELETE FROM restock_alerts WHERE id=?", (_ra["id"],))
+        if _rows: log_admin(c, "sistema", "restock_alerts_sent", f"{_pr['name']}: {_sent_n}/{len(_rows)} avvisi disponibilità")
         c.commit(); c.close()
     except Exception:
         pass
@@ -6064,7 +6177,7 @@ def announcements_create(body: AnnouncementIn, authorization: Optional[str] = He
     if _pub and _pub <= int(time.time()): _pub = 0
     if int(body.ends_at or 0) and _pub and int(body.ends_at) <= _pub: raise HTTPException(400, "La scadenza deve essere dopo la pubblicazione")
     c = db(); cur = c.execute("INSERT INTO announcements(title,text,title_en,text_en,pinned,active,created_by,created_at,publish_at,ends_at) VALUES(?,?,?,?,?,1,?,?,?,?)", (_title, _text, _title_en or "", _text_en or "", 1 if body.pinned else 0, admin["username"], int(time.time()), _pub, int(body.ends_at or 0)))
-    log_admin(c, admin["username"], "announcement", f"#{cur.lastrowid}")
+    log_admin(c, admin["username"], "announcement", f"annuncio {cur.lastrowid}" + (f" «{_title}»" if _title else "") + (f" · programmato {_pub}" if _pub else " · pubblicato ora") + (f" · scade {int(body.ends_at)}" if int(body.ends_at or 0) else ""))
     c.commit(); c.close(); _cache_bust("announcements", "ann_admin"); _bust_lists()
     return {"ok": True, "id": cur.lastrowid}
 
@@ -6080,7 +6193,12 @@ def announcements_patch(aid: int, body: dict, authorization: Optional[str] = Hea
         if _np and _np <= int(time.time()): _np = 0
         c.execute("UPDATE announcements SET publish_at=? WHERE id=?", (_np, aid))
     if "ends_at" in body: c.execute("UPDATE announcements SET ends_at=? WHERE id=?", (int(body["ends_at"] or 0), aid))
-    log_admin(c, admin["username"], "announcement_patch", f"#{aid}")
+    _what = []
+    if "active" in body: _what.append("attivato" if body["active"] else "disattivato")
+    if "pinned" in body: _what.append("fissato" if body["pinned"] else "non fissato")
+    if "publish_at" in body: _what.append("pubblica ora" if not int(body["publish_at"] or 0) else f"riprogrammato {int(body['publish_at'])}")
+    if "ends_at" in body: _what.append(f"scadenza {int(body['ends_at'] or 0)}")
+    log_admin(c, admin["username"], "announcement_patch", f"annuncio {aid}" + ((" · " + ", ".join(_what)) if _what else ""))
     c.commit(); c.close(); _cache_bust("announcements", "ann_admin"); _bust_lists()
     return {"ok": True, "id": aid}
 
@@ -6088,8 +6206,11 @@ def announcements_patch(aid: int, body: dict, authorization: Optional[str] = Hea
 def announcements_delete(aid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
     c = db()
-    if not c.execute("SELECT id FROM announcements WHERE id=?", (aid,)).fetchone(): c.close(); raise HTTPException(404, "Annuncio non trovato")
-    c.execute("DELETE FROM announcements WHERE id=?", (aid,)); c.commit(); c.close(); _cache_bust("announcements", "ann_admin"); _bust_lists()
+    _ann = c.execute("SELECT title FROM announcements WHERE id=?", (aid,)).fetchone()
+    if not _ann: c.close(); raise HTTPException(404, "Annuncio non trovato")
+    c.execute("DELETE FROM announcements WHERE id=?", (aid,))
+    log_admin(c, admin["username"], "announcement_delete", f"annuncio {aid}" + (f" «{_ann['title']}»" if _ann["title"] else ""))
+    c.commit(); c.close(); _cache_bust("announcements", "ann_admin"); _bust_lists()
     return {"ok": True}
 
 
@@ -6107,12 +6228,15 @@ def _notify_new_product(pid, name):
     try:
         c = db(); _er_tables(c)
         rows = c.execute("SELECT telegram_id, lang FROM new_product_alerts WHERE COALESCE(last_product_id,0)<>?", (int(pid),)).fetchall()
+        _sent_np = 0
         for r in rows:
             _en = (r["lang"] or "it") == "en"
             _kb = {"inline_keyboard": [[{"text": "🛍️ View product" if _en else "🛍️ Vedi prodotto", "web_app": {"url": PUBLIC_URL + "/?dl=dl_p_" + str(pid) + "_c-novita"}}]]} if PUBLIC_URL else None
             _ok = notify_telegram(r["telegram_id"], (f"🆕 <b>New in the shop!</b>\n\n<b>{esc_html(name)}</b> is now available." if _en else f"🆕 <b>Novità nel negozio!</b>\n\n<b>{esc_html(name)}</b> è ora disponibile."), _kb)
             if _ok:
+                _sent_np += 1
                 c.execute("UPDATE new_product_alerts SET last_product_id=? WHERE telegram_id=?", (int(pid), r["telegram_id"])); c.commit()
+        if rows: log_admin(c, "sistema", "new_product_alerts_sent", f"{name}: {_sent_np}/{len(rows)} avvisi novità"); c.commit()
         c.close()
     except Exception:
         pass
@@ -6167,7 +6291,7 @@ def admin_qa_answer(qid: int, body: QaAnswerIn, authorization: Optional[str] = H
         row = c.execute("SELECT q.*, p.name product_name FROM product_qa q LEFT JOIN products p ON p.id=q.product_id WHERE q.id=?", (qid,)).fetchone()
         if not row: raise HTTPException(404, "Domanda non trovata")
         c.execute("UPDATE product_qa SET answer=?, visible=?, answered_at=?, answered_by=? WHERE id=?", (ans, 1 if body.visible else 0, int(time.time()) if ans else 0, admin["username"], qid))
-        log_admin(c, admin["username"], "qa_answer", f"#{qid}")
+        log_admin(c, admin["username"], "qa_answer", f"domanda {qid} · {row['product_name'] or 'prodotto'} · {'risposta pubblicata' if ans and body.visible else 'risposta nascosta' if ans else 'risposta rimossa'}")
         c.commit(); tid = row["telegram_id"]; pname = row["product_name"] or ""
     finally: c.close()
     if ans and tid: notify_telegram(tid, f"❓ <b>Risposta alla tua domanda</b>\n<b>{esc_html(pname)}</b>\n{esc_html(ans)}")
@@ -6178,7 +6302,8 @@ def admin_qa_delete(qid: int, authorization: Optional[str] = Header(None), x_tel
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db()
     try:
-        _er_tables(c); c.execute("DELETE FROM product_qa WHERE id=?", (qid,)); log_admin(c, admin["username"], "qa_delete", f"#{qid}"); c.commit(); return {"ok": True}
+        _er_tables(c); _qr = c.execute("SELECT p.name product_name FROM product_qa q LEFT JOIN products p ON p.id=q.product_id WHERE q.id=?", (qid,)).fetchone()
+        c.execute("DELETE FROM product_qa WHERE id=?", (qid,)); log_admin(c, admin["username"], "qa_delete", f"domanda {qid}" + (f" · {_qr['product_name']}" if _qr and _qr["product_name"] else "")); c.commit(); return {"ok": True}
     finally: c.close()
 
 @app.get("/api/new-product-alert")
@@ -6290,31 +6415,52 @@ def _daily_schedule(st, now=None):
                     "events": len(ms), "preferred": preferred, "lead_hours": lead})
     return out
 
+_DAILY_CAPTION_DEFAULT = "📅 Eventi di oggi — {data}\n\n🔁 JoyTV in scadenza? Rinnova dal negozio: i giorni residui restano.\n🍿 JoyTV: live, film e serie TV. NOWPTV anche su iPhone/iPad e Samsung/LG."
+_DAILY_KB = {"inline_keyboard": [[
+    {"text": "🛍️ Apri Shop", "url": "https://t.me/RainbowServiceShopBot?startapp=dl_s_c-gruppo-joytv"},
+    {"text": "📅 Apri Eventi", "url": "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-gruppo-joytv"}]]}
+
+def _clean_daily_template(tpl):
+    _keep = [ln.rstrip() for ln in str(tpl or "").splitlines()
+             if "{partite}" not in ln and "{link}" not in ln
+             and "t.me/RainbowServiceShopBot" not in ln]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(_keep)).strip()[:2000]
+
 def _daily_post_text(st, template_override=None, target_date=None):
+    """ff: didascalia CORTA. Gli eventi sono gia' nella foto: niente
+    lista duplicata, niente link nel testo (due pulsanti Shop/Eventi).
+    Modelli vecchi con {partite}/{link}: quelle righe vengono tolte e
+    gli spazi collassati (niente buchi vuoti se non ci sono eventi)."""
     import datetime as _dt
     ms, now, tz = _daily_events(st, target_date)
     _label = _daily_day_label(now, _dt.datetime.now(tz))
-    if ms:
-        _lines = []
-        for m in ms[:20]:
-            _t = _dt.datetime.fromtimestamp(int(m["ts"]), tz).strftime("%H:%M")
-            _lines.append(f"{_SPORT_ICON.get(m.get('sport') or 'calcio','⚽')} {_t} {m.get('teams') or ''}" + (f" · {m.get('comp')}" if m.get("comp") else ""))
-        partite = "\n".join(_lines)
-    else:
-        partite = f"Nessun evento in programma {_label}."
     tpl = str(template_override if template_override is not None else ((st or {}).get("daily_post_template") or "")).strip()
     if not tpl:
-        tpl = "📅 Eventi di oggi — {data}\n\n{partite}\n\n🔁 Hai JoyTV in scadenza? Rinnova dal negozio in un tocco, i giorni residui restano.\n🍿 Con JoyTV hai già live, film e serie TV. ⚽ NOWPTV ha live, film e serie TV anche su iPhone/iPad e Smart TV Samsung/LG.\n\n👉 Negozio ed Eventi: {link}"
-    link = "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-gruppo-joytv"
+        tpl = _DAILY_CAPTION_DEFAULT
+    # via righe con lista eventi/link (duplicati della foto/pulsanti)
+    tpl = _clean_daily_template(tpl)
+    if not tpl:
+        tpl = _DAILY_CAPTION_DEFAULT
     if _label in ("oggi", "domani"):
         tpl = tpl.replace("Eventi di oggi", f"Eventi di {_label}").replace("eventi di oggi", f"eventi di {_label}")
-    text = tpl.replace("{data}", now.strftime("%d/%m/%Y")).replace("{partite}", partite).replace("{link}", link).replace("{ora}", _dt.datetime.now(tz).strftime("%H:%M"))
-    # testo owner in HTML Telegram: escape tutto, poi grassetto prima riga
+    text = tpl.replace("{data}", now.strftime("%d/%m/%Y")).replace("{ora}", _dt.datetime.now(tz).strftime("%H:%M"))
+    if not ms:
+        # nessun evento: riga compatta subito sotto il titolo, senza
+        # spazi vuoti doppi/tripli
+        _lines = [ln for ln in text.splitlines()]
+        _note = f"Nessun evento in programma {_label}."
+        if _lines and _note not in text:
+            _lines.insert(1, _note)
+            text = "\n".join(_lines)
+    # collasso spazi: max una riga vuota, niente spazi a fine riga
+    text = "\n".join(ln.rstrip() for ln in text.splitlines())
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) > 1000:
+        text = text[:1000].rstrip()
     text = esc_html(text)
     _first, _sep, _rest = text.partition("\n")
     if _first: text = f"<b>{_first}</b>" + (_sep + _rest if _sep else "")
     return text, len(ms)
-
 
 # er (emendamento collage, Giacomo "bello" 2026-12-27): foto unica del
 # post gruppo = poster neon JoyTV di TUTTI gli sport del giorno, sezioni
@@ -6785,7 +6931,7 @@ def _daily_preflight(channel):
     except Exception as _e:
         return False, {"code": None, "description": f"rete: {_e}"[:200], "parameters": {}}, {}
 
-def _send_daily_post(force=False, target_date=None):
+def _send_daily_post(force=False, target_date=None, actor="sistema"):
     c = db()
     try:
         st = get_settings(c)
@@ -6810,7 +6956,7 @@ def _send_daily_post(force=False, target_date=None):
             if not _claim: return {"ok": False, "skipped": "claimed"}
         text, n = _daily_post_text(st, target_date=today)
     finally: c.close()
-    _kb = {"inline_keyboard": [[{"text": "📅 Apri Eventi", "url": "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-canale"}]]}
+    _kb = _DAILY_KB
     # foto collage tutti gli sport + didascalia modello esistente;
     # qualsiasi problema foto -> post solo testo, mai perso
     _detail = {}
@@ -6853,34 +6999,54 @@ def _send_daily_post(force=False, target_date=None):
         _out["tg_error"] = _detail
         _out["message"] = _daily_error_message(channel, _detail)
         print(f"DAILY POST FAIL chat={channel} err={_detail}", flush=True)
+        _log_event(actor, "daily_post_test_failed" if force else "daily_post_failed", f"eventi {today}: {_out['message']}")
     else:
         print(f"DAILY POST OK chat={channel} events={n}", flush=True)
+        _log_event(actor, "daily_post_test" if force else "daily_post_sent", f"eventi {today} · {n} eventi · stile {st.get('daily_post_style') or 'neon'}")
     return _out
 
 @app.post("/api/admin/daily-post/preview")
 def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     tpl = str((body or {}).get("template") or "")[:2000]
-    if tpl and "{partite}" not in tpl: raise HTTPException(400, "Nel modello deve restare {partite}")
     c = db(); st = get_settings(c); c.close()
-    text, n = _daily_post_text(st, template_override=tpl or None)
+    import datetime as _dt
+    _tz = _rome_tz(); _now = _dt.datetime.now(_tz)
+    _today = _now.date(); _tomorrow = _today + _dt.timedelta(days=1)
+    _sched_raw = []
+    try: _sched_raw = _daily_schedule(st, _now)
+    except Exception: _sched_raw = []
+    _req = str((body or {}).get("target_date") or "").strip()
+    if _req in (_today.isoformat(), _tomorrow.isoformat()):
+        _target = _req
+    else:
+        # Default = prossimo invio automatico non ancora pubblicato:
+        # la sera (post 21:00 per domani) l'anteprima mostra gia domani,
+        # foto e didascalia comprese, non gli eventi di oggi finiti.
+        _target = _today.isoformat()
+        for _sc in _sched_raw:
+            if str(st.get("daily_post_last_date") or "") == _sc["target_date"]:
+                continue
+            if _sc["due"] >= _now - _dt.timedelta(hours=1):
+                _target = _sc["target_date"]; break
+    text, n = _daily_post_text(st, template_override=tpl or None, target_date=_target)
     # anteprima in testo semplice per Admin (niente tag)
     import re as _re
     plain = _re.sub(r"</?b>", "", text)
     import base64 as _b64
     _imgs = {}
     for _sty in ("neon", "elegant"):
-        _png = _daily_collage_png(st, style=_sty)
+        _png = _daily_collage_png(st, style=_sty, target_date=_target)
         if _png: _imgs[_sty] = "data:image/png;base64," + _b64.b64encode(_png).decode()
-    _sched = []
-    try:
-        for _sc in _daily_schedule(st):
-            _sched.append({"target_date": _sc["target_date"], "due": _sc["due"].strftime("%d/%m %H:%M"),
-                           "first": _sc["first"].strftime("%H:%M") if _sc["first"] else "",
-                           "events": _sc["events"], "lead_hours": _sc["lead_hours"]})
-    except Exception:
-        _sched = []
-    return {"ok": True, "events": n, "text": plain, "photo": bool(_imgs), "images": _imgs, "style": str(st.get("daily_post_style") or "neon"), "schedule": _sched}
+    _sched = [{"target_date": _sc["target_date"], "due": _sc["due"].strftime("%d/%m %H:%M"),
+               "first": _sc["first"].strftime("%H:%M") if _sc["first"] else "",
+               "events": _sc["events"], "lead_hours": _sc["lead_hours"]} for _sc in _sched_raw]
+    _td = _dt.date.fromisoformat(_target)
+    return {"ok": True, "events": n, "text": plain, "photo": bool(_imgs), "images": _imgs,
+            "style": str(st.get("daily_post_style") or "neon"), "schedule": _sched,
+            "target_date": _target, "target_date_it": _td.strftime("%d/%m/%Y"),
+            "day_label": "domani" if _target == _tomorrow.isoformat() else "oggi",
+            "today": _today.isoformat(), "tomorrow": _tomorrow.isoformat()}
 
 @app.post("/api/admin/daily-post/test")
 def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -6897,9 +7063,7 @@ def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Head
     if "style" in _b:
         _upd["daily_post_style"] = "elegant" if str(_b.get("style") or "") == "elegant" else "neon"
     if "template" in _b:
-        _tpl = str(_b.get("template") or "").strip()[:2000]
-        if _tpl and "{partite}" not in _tpl: raise HTTPException(400, "Nel modello post deve restare {partite}")
-        _upd["daily_post_template"] = _tpl
+        _upd["daily_post_template"] = _clean_daily_template(_b.get("template"))
     if _upd:
         def _save_upd():
             c = db()
@@ -6907,7 +7071,9 @@ def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Head
                 set_setting(c, _k, _v)
             c.commit(); c.close()
         _db_retry(_save_upd); _cache_bust("settings")
-    out = _send_daily_post(force=True)
+    if _upd:
+        _log_event(admin["username"], "daily_post_config", "configurazione post giornaliero aggiornata: " + ", ".join(sorted(_upd.keys())))
+    out = _send_daily_post(force=True, actor=admin["username"])
     if not out.get("ok"):
         raise HTTPException(400, out.get("message") or "Invio non riuscito: controlla canale/gruppo e permessi del bot")
     return out
@@ -7050,7 +7216,10 @@ def broadcast_scheduled(authorization: Optional[str] = Header(None), x_telegram_
 @app.delete("/api/broadcast/scheduled/{bid}")
 def broadcast_cancel(bid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
-    c = db(); c.execute("DELETE FROM scheduled_broadcasts WHERE id=? AND sent=0", (bid,)); c.commit(); c.close()
+    c = db(); _br = c.execute("SELECT segment,send_at FROM scheduled_broadcasts WHERE id=? AND sent=0", (bid,)).fetchone()
+    c.execute("DELETE FROM scheduled_broadcasts WHERE id=? AND sent=0", (bid,))
+    if _br: log_admin(c, admin["username"], "broadcast_cancel", f"broadcast {bid} · segmento {_br['segment']}")
+    c.commit(); c.close()
     return {"ok": True}
 
 @app.post("/api/orders/manual")
@@ -7268,7 +7437,9 @@ def block_customer(cid: int, body: Optional[BlockIn] = None, authorization: Opti
     c = db(); r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Cliente non trovato")
     new_val = (1 if body.blocked else 0) if (body is not None and body.blocked is not None) else (0 if r["blocked"] else 1)
-    c.execute("UPDATE customers SET blocked=? WHERE id=?", (new_val, cid)); c.commit()
+    c.execute("UPDATE customers SET blocked=? WHERE id=?", (new_val, cid))
+    log_admin(c, _admin["username"], "customer_block" if new_val else "customer_unblock", f"cliente {cid}")
+    c.commit()
     r = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone(); c.close()
     _d = dict(r)
     if _admin["role"] != "owner":
@@ -7300,7 +7471,7 @@ def _admins_load():
 @app.post("/api/admins")
 def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     _bust_lists()
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    _me = require_admin(authorization, x_telegram_init_data, owner_only=True)
     tid = (body.telegram_id or "").strip()
     if tid and not tid.isdigit(): raise HTTPException(400, "ID Telegram non valido: deve essere un numero")
     c = db()
@@ -7329,6 +7500,7 @@ def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_t
                         (username, body.name, pin_hash, "subadmin", code, tid or None, body.chat_id or tid or None, has_pin, json.dumps([p for p in (body.permissions or []) if p in PERMS])))
     except sqlite3.IntegrityError:
         c.close(); raise HTTPException(409, "Nome utente già esistente")
+    log_admin(c, _me["username"], "helper_create", f"aiutante {body.name} (@{username}) · permessi {', '.join([p for p in (body.permissions or []) if p in PERMS]) or 'base'}")
     c.commit(); r = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     return admin_public(r)
 
@@ -7349,6 +7521,13 @@ def patch_admin(aid: int, body: AdminPatch, authorization: Optional[str] = Heade
     # dn: disattivazione/cambio PIN/ID = revoca immediata sessioni e cache.
     if (body.active is False or body.pin or body.telegram_id is not None) and aid != _me["id"]:
         c.execute("DELETE FROM sessions WHERE admin_id=?", (aid,))
+    _chg = []
+    if body.name: _chg.append("nome")
+    if body.active is not None: _chg.append("attivato" if body.active else "disattivato")
+    if body.permissions is not None: _chg.append("permessi " + (", ".join([p for p in body.permissions if p in PERMS]) or "nessuno"))
+    if body.pin: _chg.append("PIN cambiato")
+    if body.telegram_id is not None: _chg.append("ID Telegram cambiato")
+    if _chg: log_admin(c, _me["username"], "helper_update", f"aiutante {r['name']} (@{r['username']}) · " + ", ".join(_chg))
     c.commit(); r = c.execute("SELECT * FROM admins WHERE id=?", (aid,)).fetchone(); c.close()
     for _t in (r["telegram_id"] if r else None,):
         if _t: _admin_cache.pop(str(_t), None)
@@ -7360,10 +7539,13 @@ def delete_admin(aid: int, authorization: Optional[str] = Header(None), x_telegr
     _bust_lists()
     admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     if aid == admin["id"]: raise HTTPException(400, "Non puoi eliminare te stesso")
-    c = db(); c.execute("UPDATE orders SET seller_admin_id=NULL WHERE seller_admin_id=?", (aid,))
+    c = db(); _hr = c.execute("SELECT name,username FROM admins WHERE id=? AND role='subadmin'", (aid,)).fetchone()
+    c.execute("UPDATE orders SET seller_admin_id=NULL WHERE seller_admin_id=?", (aid,))
     c.execute("UPDATE customers SET seller_admin_id=NULL WHERE seller_admin_id=?", (aid,))
     c.execute("DELETE FROM sessions WHERE admin_id=?", (aid,))
-    c.execute("DELETE FROM admins WHERE id=? AND role='subadmin'", (aid,)); c.commit(); c.close()
+    c.execute("DELETE FROM admins WHERE id=? AND role='subadmin'", (aid,))
+    if _hr: log_admin(c, admin["username"], "helper_delete", f"aiutante {_hr['name']} (@{_hr['username']}) eliminato")
+    c.commit(); c.close()
     _admin_cache.clear()
     return {"ok": True}
 
@@ -8037,7 +8219,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fe", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ff", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -8049,7 +8231,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fe"
+    out["version"] = "20261214ff"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -8192,7 +8374,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fe", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ff", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
@@ -8262,6 +8444,7 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
             if kind == "trial": return "🎁 Prova gratuita" + ((" · " + pname) if pname else "")
             if kind == "product": return "🛍️ " + (pname or "Prodotto")
             if kind == "events": return "📅 Eventi"
+            if kind == "shop": return "🛍️ Shop"
             if kind == "referral": return "🎁 Referral"
             if channel == "diretto": return "🔗 Diretto (nessun link)"
             return "🔗 Link"
@@ -8300,8 +8483,10 @@ def admin_sources_reset(body: SourceResetIn, authorization: Optional[str] = Head
                 raise HTTPException(400, "Il tuo account non ha un ID Telegram collegato")
         if not tid.isdigit():
             raise HTTPException(400, "ID Telegram non valido")
-        c.execute("UPDATE bot_users SET source_channel='',source_target='',source_at=0,last_source_channel='',last_source_target='',last_source_at=0 WHERE telegram_id=?", (tid,))
+        c.execute("INSERT INTO bot_users(telegram_id,last_seen) VALUES(?,?) ON CONFLICT(telegram_id) DO NOTHING", (tid, int(time.time())))
+        c.execute("UPDATE bot_users SET source_channel='',source_target='',source_at=0,last_source_channel='',last_source_target='',last_source_at=0,provenance_reset_at=? WHERE telegram_id=?", (int(time.time()), tid))
         c.execute("DELETE FROM source_touches WHERE telegram_id=?", (tid,))
+        log_admin(c, admin["username"], "sources_reset", f"provenienza azzerata per ID {tid}" + (" (propria)" if body.mine or not str(body.telegram_id or "").strip() else ""))
         c.commit()
     finally:
         c.close()
@@ -8369,10 +8554,14 @@ def admin_search_misses(authorization: Optional[str] = Header(None), x_telegram_
 
 @app.delete("/api/admin/search-misses")
 def admin_search_misses_clear(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    _admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
     c = db()
     try:
-        _search_miss_table(c); c.execute("DELETE FROM search_misses"); c.commit()
+        _search_miss_table(c)
+        _n = c.execute("SELECT COUNT(*) n FROM search_misses").fetchone()["n"]
+        c.execute("DELETE FROM search_misses")
+        log_admin(c, _admin["username"], "search_misses_clear", f"{_n} ricerche senza risultato cancellate")
+        c.commit()
     finally:
         c.close()
     return {"ok": True}
@@ -8380,11 +8569,11 @@ def admin_search_misses_clear(authorization: Optional[str] = Header(None), x_tel
 @app.get("/api/logs")
 def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
-    return _cached_swr("logs_list", 30, _logs_load)
+    return _logs_load()  # ff: mai Log vecchio in cache dopo un'azione
 
 def _logs_load():
     import re as _re
-    c = db(); rows = c.execute("SELECT * FROM admin_logs ORDER BY id DESC LIMIT 100").fetchall()
+    c = db(); rows = c.execute("SELECT * FROM admin_logs ORDER BY id DESC LIMIT 200").fetchall()
     _cust = {}
     try:
         for _r in c.execute("SELECT cu.id, cu.name, bu.username FROM customers cu LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id").fetchall():
@@ -8410,7 +8599,7 @@ def _logs_load():
         if m:
             _cid = int(m.group(1)); det = det.replace(f"cliente {_cid}", _cname(_cid))
         m = _re.search(r"#(\d+)\b", det)
-        if m and d.get("action") not in ("announcement", "backup_create", "coupon_delete", "product_photo"):
+        if m and d.get("action") not in ("announcement", "announcement_patch", "announcement_delete", "backup_create", "backup_download", "coupon_delete", "product_photo", "product_photo_delete", "product_delete", "qa_answer", "qa_delete", "review_mod", "review_del", "daily_post_sent", "daily_post_test", "daily_post_failed", "daily_post_test_failed", "broadcast_sent", "broadcast_failed", "broadcast_cancel"):
             _oid = int(m.group(1))
             _o = _ord.get(_oid)
             if _o and _o.get("public_code"):
@@ -8445,7 +8634,8 @@ def export_orders_csv(authorization: Optional[str] = Header(None), x_telegram_in
     if admin["role"] != "owner": raise HTTPException(403, "Solo il proprietario esporta")
     import csv as _csv, io as _io
     from fastapi.responses import Response as _Resp
-    c = db(); rows = c.execute("SELECT o.id, o.public_code, o.created_at, o.customer_name, o.status, o.total_cents, o.discount_cents, o.payment_method, o.balance_used_cents, o.coupon_code, bu.username, cu.telegram_id FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY o.id DESC").fetchall(); c.close()
+    c = db(); rows = c.execute("SELECT o.id, o.public_code, o.created_at, o.customer_name, o.status, o.total_cents, o.discount_cents, o.payment_method, o.balance_used_cents, o.coupon_code, bu.username, cu.telegram_id FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY o.id DESC").fetchall()
+    log_admin(c, admin["username"], "export_download", f"ordini.csv · {len(rows)} righe"); c.commit(); c.close()
     buf = _io.StringIO(); w = _csv.writer(buf, delimiter=";")
     w.writerow(["Ordine", "Data", "Cliente", "Username", "Telegram ID", "Stato", "Totale EUR", "Sconto EUR", "Pagamento", "Saldo usato EUR", "Coupon"])
     for r in rows:
@@ -8458,7 +8648,8 @@ def export_customers_csv(authorization: Optional[str] = Header(None), x_telegram
     if admin["role"] != "owner": raise HTTPException(403, "Solo il proprietario esporta")
     import csv as _csv, io as _io
     from fastapi.responses import Response as _Resp
-    c = db(); rows = c.execute("SELECT cu.name, bu.username, cu.telegram_id, cu.balance_cents, cu.created_at, (SELECT COUNT(*) FROM orders o WHERE o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') orders_n, (SELECT COALESCE(SUM(o.total_cents),0) FROM orders o WHERE o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') spent FROM customers cu LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY spent DESC").fetchall(); c.close()
+    c = db(); rows = c.execute("SELECT cu.name, bu.username, cu.telegram_id, cu.balance_cents, cu.created_at, (SELECT COUNT(*) FROM orders o WHERE o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') orders_n, (SELECT COALESCE(SUM(o.total_cents),0) FROM orders o WHERE o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') spent FROM customers cu LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY spent DESC").fetchall()
+    log_admin(c, admin["username"], "export_download", f"clienti.csv · {len(rows)} righe"); c.commit(); c.close()
     buf = _io.StringIO(); w = _csv.writer(buf, delimiter=";")
     w.writerow(["Nome", "Username", "Telegram ID", "Cliente dal", "Ordini validi", "Speso EUR", "Saldo EUR"])
     for r in rows:
@@ -8467,8 +8658,8 @@ def export_customers_csv(authorization: Optional[str] = Header(None), x_telegram
 
 @app.get("/api/export.json")
 def export_json(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
-    c = db(); out = build_backup(c); c.close(); return out
+    _admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); out = build_backup(c); log_admin(c, _admin["username"], "export_download", "export.json completo"); c.commit(); c.close(); return out
 
 @app.get("/api/orders/by-key/{key}")
 def order_by_key(key: str, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -8655,8 +8846,10 @@ def create_backup(authorization: Optional[str] = Header(None), x_telegram_init_d
 
 @app.get("/api/backups/{bid}")
 def download_backup(bid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    require_admin(authorization, x_telegram_init_data, owner_only=True)
-    c = db(); r = c.execute("SELECT payload FROM backups WHERE id=?", (bid,)).fetchone(); c.close()
+    _admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    c = db(); r = c.execute("SELECT payload FROM backups WHERE id=?", (bid,)).fetchone()
+    if r: log_admin(c, _admin["username"], "backup_download", f"backup {bid} scaricato"); c.commit()
+    c.close()
     if not r: raise HTTPException(404, "Backup non trovato")
     return JSONResponse(content=json.loads(r["payload"]))
 

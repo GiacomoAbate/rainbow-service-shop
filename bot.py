@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214fe") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214ff") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -60,20 +60,20 @@ _rec_tables_ready = {"v": False}
 _rec_seen = {}
 
 
-_DL_RE = re.compile(r"^dl_([pte])(?:_(\d{1,9}))?(?:_(\d{1,3}))?(?:_c-([a-z0-9][a-z0-9-]{0,23}))?$")
+_DL_RE = re.compile(r"^dl_([ptes])(?:_(\d{1,9}))?(?:_(\d{1,3}))?(?:_c-([a-z0-9][a-z0-9-]{0,23}))?$")
 def _parse_dl(payload):
     """Link diretto ei: dl_p_<id>[_<plan>][_c-<canale>], dl_t_<id> prova,
     dl_e eventi. Ricostruisce il payload canonico (niente input sporco)."""
     try:
         m = _DL_RE.match(str(payload or "").strip()[:64])
         if not m: return None
-        kind = {"p": "product", "t": "trial", "e": "events"}[m.group(1)]
+        kind = {"p": "product", "t": "trial", "e": "events", "s": "shop"}[m.group(1)]
         pid = int(m.group(2)) if m.group(2) else 0
         plan = int(m.group(3)) if m.group(3) else -1
         if kind in ("product", "trial") and pid <= 0: return None
         ch = re.sub(r"[^a-z0-9-]", "", (m.group(4) or "").lower())[:24].strip("-")
         canon = "dl_" + m.group(1)
-        if kind != "events": canon += "_" + str(pid)
+        if kind not in ("events", "shop"): canon += "_" + str(pid)
         if kind == "product" and plan >= 0: canon += "_" + str(plan)
         if ch: canon += "_c-" + ch
         return {"kind": kind, "product_id": pid, "plan": plan, "channel": ch, "payload": canon}
@@ -103,7 +103,7 @@ def record_user(user, start_payload="", chat_type="private"):
         if not _rec_tables_ready["v"]:
             c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
             c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
-            for _sc, _st2 in (("source_channel", "TEXT DEFAULT ''"), ("source_target", "TEXT DEFAULT ''"), ("source_at", "INTEGER DEFAULT 0")):
+            for _sc, _st2 in (("source_channel", "TEXT DEFAULT ''"), ("source_target", "TEXT DEFAULT ''"), ("source_at", "INTEGER DEFAULT 0"), ("last_source_channel", "TEXT DEFAULT ''"), ("last_source_target", "TEXT DEFAULT ''"), ("last_source_at", "INTEGER DEFAULT 0"), ("provenance_reset_at", "INTEGER DEFAULT 0")):
                 try: c.execute(f"ALTER TABLE bot_users ADD COLUMN {_sc} {_st2}")
                 except Exception: pass
             _rec_tables_ready["v"] = True
@@ -135,16 +135,30 @@ def record_user(user, start_payload="", chat_type="private"):
             pass
         _dl = _parse_dl(start_payload)
         _src_ch = (_dl or {}).get("channel") or ("referral" if start_payload.startswith("ref_") else "")
+        if not _src_ch:
+            # ff: chat privata senza link = first-touch Diretto esplicito,
+            # mai sovrascritto da un link successivo.
+            try:
+                c.execute("UPDATE bot_users SET source_channel='diretto',source_target='diretto',source_at=?,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
+                          (int(time.time()), tid))
+            except Exception:
+                pass
         if _src_ch:
             try:
                 _tgt = (((_dl or {}).get("kind") or "referral") + (((":" + str(_dl["product_id"])) if (_dl or {}).get("product_id") else "")))
                 _now_s = int(time.time())
                 c.execute("CREATE TABLE IF NOT EXISTS source_touches(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, channel TEXT NOT NULL, target TEXT DEFAULT '', at INTEGER NOT NULL DEFAULT 0, via TEXT DEFAULT '')")
-                for _col, _typ in (("last_source_channel", "TEXT DEFAULT ''"), ("last_source_target", "TEXT DEFAULT ''"), ("last_source_at", "INTEGER DEFAULT 0")):
+                for _col, _typ in (("last_source_channel", "TEXT DEFAULT ''"), ("last_source_target", "TEXT DEFAULT ''"), ("last_source_at", "INTEGER DEFAULT 0"), ("provenance_reset_at", "INTEGER DEFAULT 0")):
                     try: c.execute(f"ALTER TABLE bot_users ADD COLUMN {_col} {_typ}")
                     except Exception: pass
-                c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=? WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
-                          (_src_ch, _tgt, _now_s, tid))
+                _srow = c.execute("SELECT COALESCE(source_channel,'') sc,COALESCE(provenance_reset_at,0) reset_at FROM bot_users WHERE telegram_id=?", (tid,)).fetchone()
+                if _srow and not str(_srow["sc"] or ""):
+                    if existing and not int(_srow["reset_at"] or 0):
+                        # Gia conosciuto: Primo resta Diretto, link = Ultimo.
+                        c.execute("UPDATE bot_users SET source_channel='diretto',source_target='diretto',source_at=0,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''", (tid,))
+                    else:
+                        c.execute("UPDATE bot_users SET source_channel=?,source_target=?,source_at=?,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
+                                  (_src_ch, _tgt, _now_s, tid))
                 c.execute("UPDATE bot_users SET last_source_channel=?,last_source_target=?,last_source_at=? WHERE telegram_id=?",
                           (_src_ch, _tgt, _now_s, tid))
                 _dup = c.execute("SELECT id FROM source_touches WHERE telegram_id=? AND channel=? AND target=? AND at>? LIMIT 1",
@@ -377,6 +391,14 @@ def _ocode(oid):
     except Exception:
         return str(oid)
 
+def _bot_log(actor, action, detail=""):
+    try:
+        c = db()
+        c.execute("INSERT INTO admin_logs(actor,action,detail,created_at) VALUES(?,?,?,?)", (str(actor), action, str(detail)[:500], int(time.time())))
+        c.commit(); c.close()
+    except Exception:
+        pass
+
 def do_broadcast(chat_id, pending, mid=None, has_photo=False):
     # dn: testo grezzo -> fmt_to_html una sola volta (come broadcast programmato).
     try:
@@ -397,6 +419,7 @@ def do_broadcast(chat_id, pending, mid=None, has_photo=False):
         if r and r.get("ok"): ok += 1
         else: fail += 1
         time.sleep(0.05)
+    _bot_log("bot:" + str(chat_id), "broadcast_sent", f"da bot · segmento {pending.get('segment','all')} · consegnato {ok}/{len(targets)}")
     report = f"📣 <b>Broadcast completato</b>\n\n✅ Inviati: {ok}\n❌ Non recapitati: {fail}\n👥 Totale destinatari: {len(targets)}"
     if mid: edit_msg(chat_id, mid, report, welcome_keyboard("owner"), has_photo)
     else: send(chat_id, report, welcome_keyboard("owner"))
@@ -475,6 +498,7 @@ def record_known_chat(chat, status=""):
                 _lst = []
         except Exception:
             _lst = []
+        _was_known = any(isinstance(x, dict) and str(x.get("id")) == _id for x in _lst)
         _lst = [x for x in _lst if isinstance(x, dict) and str(x.get("id")) != _id]
         if status not in ("left", "kicked"):
             _lst.insert(0, {"id": _id, "title": str((chat or {}).get("title") or "")[:80],
@@ -487,6 +511,9 @@ def record_known_chat(chat, status=""):
                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (_val,))
         except Exception:
             c.execute("UPDATE settings SET value=? WHERE key='daily_post_known_chats'", (_val,))
+        if not _was_known and status not in ("left", "kicked"):
+            try: c.execute("INSERT INTO admin_logs(actor,action,detail,created_at) VALUES('sistema','daily_chat_detected',?,?)", (f"gruppo rilevato dal bot: {str((chat or {}).get('title') or _id)[:80]} ({_id})", int(time.time())))
+            except Exception: pass
         c.commit(); c.close()
         print(f"KNOWN CHAT {_type} {_id} status={status}", flush=True)
     except Exception as _e:
@@ -666,6 +693,9 @@ def send_dl(chat_id, user, dl):
         txt = (f"🎁 <b>Free trial{(' · ' + html.escape(name)) if name else ''}</b>\nTap the button: the shop opens right on the product, then tap 🎁 Free trial." if en else f"🎁 <b>Prova gratuita{(' · ' + html.escape(name)) if name else ''}</b>\nTocca il pulsante: il negozio si apre già sul prodotto, poi tocca 🎁 Prova gratuita.")
         txt += _note
         btn = "🎁 Open the free trial" if en else "🎁 Apri la prova gratuita"
+    elif dl["kind"] == "shop":
+        txt = "🛍️ <b>Rainbow Service Shop</b>\nTap the button to open the shop." if en else "🛍️ <b>Rainbow Service Shop</b>\nTocca il pulsante per aprire il negozio."
+        btn = "🛍️ Open the shop" if en else "🛍️ Apri lo Shop"
     elif dl["kind"] == "events":
         txt = "📅 <b>Events</b>\nTap the button to open the match calendar." if en else "📅 <b>Eventi</b>\nTocca il pulsante per aprire il calendario partite."
         btn = "📅 Open Events" if en else "📅 Apri gli Eventi"
@@ -979,7 +1009,10 @@ def handle_callback(cq):
             else:
                 send_at = _tomorrow_10am_rome_ts()
             try:
-                c = db(); c.execute("INSERT INTO scheduled_broadcasts(text,photo,segment,send_at,created_by,created_at) VALUES(?,?,?,?,?,?)", (pending.get("text", ""), pending.get("photo", "") or "", pending.get("segment", "all"), send_at, str(user.get("id")), now)); c.commit(); c.close()
+                c = db(); _cur = c.execute("INSERT INTO scheduled_broadcasts(text,photo,segment,send_at,created_by,created_at) VALUES(?,?,?,?,?,?)", (pending.get("text", ""), pending.get("photo", "") or "", pending.get("segment", "all"), send_at, str(user.get("id")), now))
+                try: c.execute("INSERT INTO admin_logs(actor,action,detail,created_at) VALUES(?,?,?,?)", ("bot:" + str(user.get("id")), "broadcast", f"broadcast {_cur.lastrowid} da bot · segmento {pending.get('segment','all')} · programmato {send_at}", now))
+                except Exception: pass
+                c.commit(); c.close()
                 try:
                     import app as _app_bc; _app_bc._broadcast_wake.set()
                 except Exception: pass
