@@ -338,6 +338,8 @@ async def _guarded(request, call_next, ip):
         return _JR({"detail": "Troppi tentativi di accesso: riprova tra poco"}, status_code=429)
     if path.endswith("/notify-me") and request.method == "POST" and not _rate_ok(f"notify:{ip}", 20):
         return _JR({"detail": "Troppe richieste, riprova tra poco"}, status_code=429)
+    if path == "/api/referral-card.png" and not _rate_ok(f"refcard:{ip}", 30):
+        return _JR({"detail": "Troppe richieste: riprova tra poco"}, status_code=429)
     if path == "/api/events/calendar-file" and request.method == "POST" and not _rate_ok(f"evcal:{ip}", 20):
         return _JR({"detail": "Troppe richieste, riprova tra poco"}, status_code=429)
     if path == "/api/events/reminder" and request.method == "POST" and not _rate_ok(f"evrem:{ip}", 30):
@@ -2737,6 +2739,138 @@ def event_ics(ts: int = 0, teams: str = "", comp: str = "", lang: str = "it", sp
                  headers={"Content-Disposition": f'inline; filename="{slug}.ics"',
                           "Cache-Control": "public, max-age=3600"})
 
+
+# ev (Giacomo 2026-12-28): referral = UNA sola immagine bella con tutto
+# dentro (testo, importo, QR personale e link scritto). Niente immagine
+# + testo separati nella condivisione. QR generato sul server per il
+# codice personale: inquadrandolo il referral viene riconosciuto.
+_REF_CARD_CACHE = {}
+
+def _referral_card_png(code, lang="it", amount_cents=100):
+    key = (code, lang, int(amount_cents or 100))
+    if key in _REF_CARD_CACHE:
+        return _REF_CARD_CACHE[key]
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter
+    import io as _io, math as _math
+    import qrcode as _qr
+    en = lang == "en"
+    cents = max(0, int(amount_cents or 100))
+    if en:
+        amt = ("€%d" % (cents // 100)) if cents % 100 == 0 else ("€%d.%02d" % (cents // 100, cents % 100))
+    else:
+        amt = ("%d€" % (cents // 100)) if cents % 100 == 0 else ("%d,%02d€" % (cents // 100, cents % 100))
+    link = "https://t.me/RainbowServiceShopBot?start=ref_" + code
+    W, H = 1080, 1500
+    img = Image.new("RGB", (W, H), (7, 9, 28))
+    dr = ImageDraw.Draw(img, "RGBA")
+    for y in range(H):
+        t = y / H
+        dr.line([(0, y), (W, y)], fill=(int(7 + 16 * t), int(9 + 8 * t), int(34 + 26 * t)))
+    # bagliori morbidi (overlay piccolo, memoria leggera)
+    _ov = Image.new("RGBA", (270, 375), (0, 0, 0, 0)); _od = ImageDraw.Draw(_ov)
+    _od.ellipse([-90, -70, 150, 170], fill=(124, 58, 237, 120))
+    _od.ellipse([130, 40, 360, 270], fill=(14, 116, 233, 105))
+    _od.ellipse([40, 250, 250, 460], fill=(233, 180, 76, 62))
+    img = Image.alpha_composite(img.convert("RGBA"), _ov.filter(ImageFilter.GaussianBlur(28)).resize((W, H))).convert("RGB")
+    dr = ImageDraw.Draw(img, "RGBA")
+    # stelline deterministiche
+    for i in range(110):
+        px = (i * 197 + 43) % W; py = (i * 311 + 71) % H; r = 1 + (i % 3)
+        dr.ellipse([px, py, px + r, py + r], fill=(255, 255, 255, 55 + (i % 5) * 22))
+    _FONTS = [(True, ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]),
+              (False, ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"])]
+    def font(sz, bold=False):
+        for _b, _paths in _FONTS:
+            if _b == bold:
+                for _p in _paths:
+                    try: return ImageFont.truetype(_p, sz)
+                    except Exception: pass
+        try: return ImageFont.load_default(size=sz)
+        except Exception: return ImageFont.load_default()
+    def fit(text, sz, maxw, bold=False):
+        while sz > 16 and dr.textlength(text, font=font(sz, bold)) > maxw: sz -= 2
+        return font(sz, bold)
+    # cornice premium + arcobaleno
+    dr.rounded_rectangle([22, 22, W - 22, H - 22], radius=42, outline=(233, 180, 76, 190), width=3)
+    dr.rounded_rectangle([34, 34, W - 34, H - 34], radius=36, outline=(255, 255, 255, 52), width=1)
+    _rb = [(239, 68, 68), (249, 115, 22), (234, 179, 8), (34, 197, 94), (59, 130, 246), (168, 85, 247)]
+    for i, col in enumerate(_rb):
+        _r = 168 - i * 17
+        dr.arc([W // 2 - _r, 176 - _r, W // 2 + _r, 176 + _r], 180, 360, fill=col + (255,), width=13)
+    dr.ellipse([W // 2 - 34, 142, W // 2 + 34, 210], fill=(255, 255, 255, 235))
+    dr.ellipse([W // 2 - 34, 142, W // 2 + 34, 210], outline=(233, 180, 76, 255), width=4)
+    dr.text((W // 2, 177), "R", font=font(42, True), fill=(20, 16, 48), anchor="mm")
+    # pillola invito
+    _pill = "SPECIAL INVITE" if en else "INVITO SPECIALE"
+    _pf = font(30, True); _pw = dr.textlength(_pill, font=_pf) + 64
+    dr.rounded_rectangle([W // 2 - _pw / 2, 238, W // 2 + _pw / 2, 296], radius=29, fill=(233, 180, 76, 255))
+    dr.text((W // 2, 268), _pill, font=_pf, fill=(26, 18, 4), anchor="mm")
+    dr.text((W // 2, 372), "Rainbow", font=font(96, True), fill=(255, 255, 255), anchor="mm")
+    dr.text((W // 2, 458), "Service Shop", font=font(82, True), fill=(233, 180, 76), anchor="mm")
+    dr.text((W // 2, 528), "Live, film & TV series" if en else "Live, film e serie TV", font=font(38), fill=(214, 219, 238), anchor="mm")
+    # chip servizi
+    _chips = ["JoyTV", "NOWPTV", "Emby"]; _cw = [190, 230, 170]; _x = (W - sum(_cw) - 32) // 2
+    for _label, _w in zip(_chips, _cw):
+        dr.rounded_rectangle([_x, 566, _x + _w, 626], radius=30, fill=(255, 255, 255, 24), outline=(255, 255, 255, 90), width=2)
+        dr.text((_x + _w / 2, 597), _label, font=font(32, True), fill=(255, 255, 255), anchor="mm"); _x += _w + 16
+    # pannello regalo
+    dr.rounded_rectangle([86, 662, W - 86, 872], radius=38, fill=(18, 22, 58, 218), outline=(233, 180, 76, 210), width=3)
+    dr.ellipse([141, 692, 291, 842], fill=(233, 180, 76, 255))
+    dr.ellipse([141, 692, 291, 842], outline=(255, 255, 255, 160), width=3)
+    dr.text((216, 750), amt, font=fit(amt, 58, 150, True), fill=(26, 18, 4), anchor="mm")
+    dr.text((216, 798), "FREE" if en else "GRATIS", font=font(27, True), fill=(26, 18, 4), anchor="mm")
+    _tx = 344
+    dr.text((_tx, 710), "A gift for you" if en else "Un regalo per te", font=font(50, True), fill=(255, 255, 255), anchor="lm")
+    _l1 = ("Get %s balance on your" % amt) if en else ("Al primo acquisto ricevi")
+    _l2 = "first purchase." if en else ("%s di saldo gratis." % amt)
+    _l3 = ("Your friend gets %s too." % amt) if en else ("Anche chi ti ha invitato")
+    _l4 = "" if en else ("riceve %s." % amt)
+    dr.text((_tx, 762), _l1, font=fit(_l1, 36, 610), fill=(224, 228, 245), anchor="lm")
+    dr.text((_tx, 802), _l2, font=fit(_l2, 36, 610), fill=(224, 228, 245), anchor="lm")
+    _small = (_l3 + " " + _l4).strip()
+    dr.text((_tx, 840), _small, font=fit(_small, 29, 610), fill=(178, 186, 214), anchor="lm")
+    # QR personale in card bianca
+    dr.rounded_rectangle([292, 906, 788, 1286], radius=42, fill=(255, 255, 255, 255))
+    dr.rounded_rectangle([292, 906, 788, 1286], radius=42, outline=(233, 180, 76, 255), width=5)
+    dr.text((W // 2, 948), "Scan the QR code" if en else "Inquadra il QR", font=font(38, True), fill=(17, 24, 39), anchor="mm")
+    _q = _qr.QRCode(error_correction=_qr.constants.ERROR_CORRECT_M, border=2, box_size=12)
+    _q.add_data(link); _q.make(fit=True)
+    _qim = _q.make_image(fill_color="#111827", back_color="white").convert("RGB").resize((292, 292), Image.NEAREST)
+    img.paste(_qim, (W // 2 - 146, 980))
+    dr = ImageDraw.Draw(img, "RGBA")
+    # link scritto dentro l'immagine, leggibile senza QR
+    dr.text((W // 2, 1342), "t.me/RainbowServiceShopBot", font=font(42, True), fill=(233, 180, 76), anchor="mm")
+    dr.text((W // 2, 1396), "?start=ref_" + code, font=font(36), fill=(255, 255, 255), anchor="mm")
+    dr.text((W // 2, 1442), "Open Telegram and start the bot" if en else "Apri Telegram e avvia il bot", font=font(29), fill=(178, 186, 214), anchor="mm")
+    _seg = (W - 172) // 6
+    for i, col in enumerate(_rb):
+        dr.rounded_rectangle([86 + i * _seg, H - 34, 86 + (i + 1) * _seg - 6, H - 26], radius=4, fill=col + (255,))
+    _buf = _io.BytesIO(); img.save(_buf, "PNG", optimize=True); _png = _buf.getvalue()
+    if len(_REF_CARD_CACHE) > 40: _REF_CARD_CACHE.clear()
+    _REF_CARD_CACHE[key] = _png
+    return _png
+
+@app.get("/api/referral-card.png")
+def referral_card(code: str = "", lang: str = "it"):
+    from fastapi.responses import Response as _Resp
+    code = str(code or "").strip()
+    if not re.fullmatch(r"r[0-9a-f]{6}", code):
+        raise HTTPException(400, "Codice invito non valido")
+    lang = "en" if str(lang or "").lower().startswith("en") else "it"
+    def _load():
+        c = db(); s = get_settings(c); c.close(); return s
+    try: _st = _cached_swr("settings", 60, _load) or {}
+    except Exception: _st = {}
+    try: _amt = int(_st.get("referral_amount_cents") or 100)
+    except Exception: _amt = 100
+    try:
+        _png = _referral_card_png(code, lang, _amt)
+    except Exception:
+        raise HTTPException(503, "Immagine invito non disponibile, riprova tra poco")
+    return _Resp(content=_png, media_type="image/png",
+                 headers={"Content-Disposition": 'inline; filename="rainbow-invito.png"',
+                          "Cache-Control": "public, max-age=86400"})
+
 @app.get("/api/events.ics")
 def events_feed(lang: str = "it"):
     """eo: feed iscrizione Calendario Rainbow (sola lettura).
@@ -3438,7 +3572,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214eu", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ev", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -6790,7 +6924,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214eu", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ev", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -6802,7 +6936,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214eu"
+    out["version"] = "20261214ev"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -6940,7 +7074,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214eu", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ev", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
