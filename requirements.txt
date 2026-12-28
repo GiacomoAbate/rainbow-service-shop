@@ -5,3 +5,4 @@ pydantic==2.10.4
 libsql==0.1.11
 psycopg[binary]==3.3.10
 Pillow==11.3.0
+qrcode==8.3.1
