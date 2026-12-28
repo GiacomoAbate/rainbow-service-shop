@@ -15,6 +15,13 @@ TURSO_AUTH_TOKEN.
 import os, sqlite3, threading
 import threading as _threading
 _DB_SEM = _threading.Semaphore(3)  # fa anti-abort: max 3 operazioni DB native insieme
+_CONNECT_SEM = _threading.Semaphore(2)  # fc: creazioni native limitate, fuori dal semaforo query
+class _DbBusy(TimeoutError):
+    """Attesa pool/semaforo scaduta: la connessione NON e' stata toccata.
+    fc: in fa un timeout di coda cadeva nel rebuild: chiudeva una
+    connessione sana, ne creava un'altra in coda sullo stesso semaforo
+    e, se scadeva anche quella, rimetteva nel pool la connessione
+    chiusa. Il pool si saturava da solo (settings 10s, boot degraded)."""
 _tls = _threading.local()
 def set_deadline(ts):
     _tls.deadline = ts
@@ -25,7 +32,8 @@ def _budget_left():
     return None if d is None else d - __import__("time").time()
 _fail_times = []
 _fail_lock = _threading.Lock()
-def _note_failure():
+_last_pool_reset = [0.0]
+def _note_failure(reason=""):
     import time as _t
     now = _t.time()
     with _fail_lock:
@@ -33,10 +41,21 @@ def _note_failure():
         while _fail_times and _fail_times[0] < now - 60:
             _fail_times.pop(0)
         n = len(_fail_times)
+        _reset = n >= 10 and now - _last_pool_reset[0] >= 30
+        if _reset: _last_pool_reset[0] = now
     if n >= 30:
-        print("WATCHDOG RESTART: troppi fallimenti DB in 60s", flush=True)
+        print(f"WATCHDOG RESTART: troppi fallimenti DB in 60s ({reason})", flush=True)
         __import__("os")._exit(3)
-
+    if _reset:
+        print(f"WATCHDOG POOL RESET: {n} fallimenti DB in 60s ({reason})", flush=True)
+        try: reset_pool()
+        except Exception: pass
+def _note_success():
+    import time as _t
+    now = _t.time()
+    with _fail_lock:
+        while _fail_times and _fail_times[0] < now - 10:
+            _fail_times.pop(0)
 
 NEON_URL = os.environ.get("NEON_DATABASE_URL", "") or (os.environ.get("DATABASE_URL", "") if os.environ.get("DATABASE_URL", "").startswith("postgres") else "")
 PG_MODE = bool(NEON_URL)
@@ -268,50 +287,63 @@ class _TursoConn:
 import queue as _queue
 _pool = _queue.Queue()
 _pool_lock = threading.Lock()
-_pool_size = 4  # fa: pool ridotto (prima 8 + overflow)
+_pool_size = 5  # fc: niente overflow; 5 slot, max 3 query native (sem)
 _pool_made = [0]
-_overflow_sem = threading.Semaphore(1)  # fa: un solo overflow temporaneo
-
-def _pool_acquire(make):
+_pool_gen = [0]
+def _conn_broken(conn):
     try:
-        return _pool.get_nowait()
-    except _queue.Empty:
-        pass
-    _reserve = False
+        inner = getattr(conn, "_conn", None)
+        return bool(getattr(inner, "closed", False) or getattr(inner, "broken", False))
+    except Exception: return True
+def _pool_discard(conn):
+    """Chiude e deconta UNA volta sola (fc accounting idempotente)."""
+    if conn is None or getattr(conn, "_fc_discarded", False): return
+    conn._fc_discarded = True; conn._fc_idle = False
+    if getattr(conn, "_fc_gen", _pool_gen[0]) == _pool_gen[0]:
+        with _pool_lock: _pool_made[0] = max(0, _pool_made[0] - 1)
+    try: conn.close()
+    except Exception: pass
+def _pool_acquire(make):
+    import time as _t
+    _bl = _budget_left()
+    _cap = 2.5 if _bl is None else max(0.05, min(2.5, _bl))
+    _until = _t.time() + _cap
+    while True:
+        try: conn = _pool.get_nowait()
+        except _queue.Empty: break
+        conn._fc_idle = False
+        if getattr(conn, "_fc_gen", None) == _pool_gen[0] and not _conn_broken(conn): return conn
+        _pool_discard(conn)
+    _reserve = False; _gen = _pool_gen[0]
     with _pool_lock:
         if _pool_made[0] < _pool_size:
-            _pool_made[0] += 1
-            _reserve = True
+            _pool_made[0] += 1; _reserve = True; _gen = _pool_gen[0]
     if _reserve:
         try:
-            return make()
+            if not _CONNECT_SEM.acquire(timeout=max(0.05, _until - _t.time())):
+                raise _DbBusy("pool connect saturated")
+            try: conn = make()
+            finally: _CONNECT_SEM.release()
         except BaseException:
             with _pool_lock:
-                _pool_made[0] = max(0, _pool_made[0] - 1)
-            raise
-    _bl = _budget_left()
-    _wait = 2.0 if _bl is None else max(0.05, min(2.0, _bl))
-    try:
-        return _pool.get(timeout=_wait)
-    except _queue.Empty:
-        if not _overflow_sem.acquire(timeout=_wait):
-            raise TimeoutError("pool overflow saturated")
-        try:
-            conn = make()
-        except BaseException:
-            _overflow_sem.release()
-            raise
-        conn._overflow = True
+                if _gen == _pool_gen[0]: _pool_made[0] = max(0, _pool_made[0] - 1)
+            _note_failure("connect"); raise _DbBusy("db busy")
+        conn._fc_gen = _gen; conn._fc_discarded = False; conn._fc_idle = False
+        if _gen != _pool_gen[0]:
+            _pool_discard(conn); raise _DbBusy("db busy")
         return conn
-
+    try: conn = _pool.get(timeout=max(0.05, _until - _t.time()))
+    except _queue.Empty:
+        _note_failure("pool overflow saturated"); raise _DbBusy("pool overflow saturated")
+    conn._fc_idle = False
+    if getattr(conn, "_fc_gen", None) != _pool_gen[0] or _conn_broken(conn):
+        _pool_discard(conn); return _pool_acquire(make)
+    return conn
 def _pool_release(conn):
-    if getattr(conn, "_overflow", False):
-        try: conn.close()
-        except Exception: pass
-        try: _overflow_sem.release()
-        except Exception: pass
-        return
-    _pool.put(conn)
+    if conn is None or getattr(conn, "_fc_discarded", False) or getattr(conn, "_fc_idle", False): return
+    if getattr(conn, "_fc_gen", None) != _pool_gen[0] or _conn_broken(conn):
+        _pool_discard(conn); return
+    conn._fc_idle = True; _pool.put(conn)
 
 _WRITE_LOCK = _threading.Lock()
 _writer_conn = [None]
@@ -333,9 +365,9 @@ if PG_MODE:
 class _SharedTurso:
     """A pooled Turso connection: up to 4 in parallel, each with hard timeouts."""
     def __init__(self):
-        self._c = _pool_acquire(lambda: self._run_timed(lambda: (_PgConn() if PG_MODE else _TursoConn()), timeout=5))
-        self._closed = False
-        self._wlock = False
+        self._c = None; self._closed = False; self._wlock = False
+        self._dirty = False; self._poisoned = False
+        self._c = _pool_acquire(lambda: (_PgConn() if PG_MODE else _TursoConn()))
     def _acquire_wlock(self):
         if PG_MODE or self._wlock or _replica_mode[0] != "replica": return
         _bl = _budget_left()
@@ -377,109 +409,80 @@ class _SharedTurso:
         timeout veri sono lato Postgres (statement/lock/connect).
         """
         _bl = _budget_left()
-        if _bl is not None and _bl <= 0.2:
-            raise TimeoutError("db busy")
+        if _bl is not None and _bl <= 0.2: raise _DbBusy("db busy")
         _wait = timeout if _bl is None else max(0.05, min(timeout, _bl))
         if not _DB_SEM.acquire(timeout=_wait):
-            _note_failure()
-            raise TimeoutError("db busy")
+            _note_failure("semaphore"); raise _DbBusy("db busy")
         try:
-            return fn()
-        finally:
-            _DB_SEM.release()
+            _out = fn(); _note_success(); return _out
+        finally: _DB_SEM.release()
 
     def execute(self, sql, params=()):
+        if self._c is None: raise _DbBusy("db busy")
         _w = sql.lstrip()[:6].upper() in ("INSERT", "UPDATE", "DELETE", "REPLAC")
         if _w: self._acquire_wlock()
         try:
             _r = self._run_timed(lambda: self._c.execute(sql, params))
             if _w: self._dirty = True
             return _r
+        except _DbBusy:
+            raise  # fc: coda scaduta, connessione sana: niente rebuild
         except sqlite3.IntegrityError:
             raise
         except BaseException as _e:
-            if isinstance(_e, (KeyboardInterrupt, SystemExit)):
-                raise
+            if isinstance(_e, (KeyboardInterrupt, SystemExit)): raise
+            _note_failure("driver")
             if getattr(self, "_rebuilt", False):
-                # One rebuild per request is enough: further failures fail
-                # fast so the request budget, not a rebuild tax per query,
-                # decides when to stop.
-                raise TimeoutError("db busy")
+                self._poisoned = True; raise TimeoutError("db busy")
             self._rebuilt = True
-            # Dead/stuck connection (error or hang): discard it, rebuild, retry once.
             if getattr(self, "_wlock", False):
                 _drop_writer_conn()
                 try:
-                    self._c = self._run_timed(lambda: _get_writer_conn(), timeout=5)
+                    self._c = _get_writer_conn()
                     _r = self._run_timed(lambda: self._c.execute(sql, params))
                     if _w: self._dirty = True
                     return _r
                 except BaseException as _e3:
-                    if isinstance(_e3, (KeyboardInterrupt, SystemExit, sqlite3.IntegrityError)):
-                        raise
+                    if isinstance(_e3, (KeyboardInterrupt, SystemExit, sqlite3.IntegrityError)): raise
                     raise TimeoutError("db busy")
-            try: self._c.close()
-            except Exception: pass
-            _ovf = getattr(self._c, "_overflow", False)
+            _pool_discard(self._c); self._c = None
             try:
-                self._c = self._run_timed(lambda: (_PgConn() if PG_MODE else _TursoConn()), timeout=5)
-                self._c._overflow = _ovf
+                self._c = _pool_acquire(lambda: (_PgConn() if PG_MODE else _TursoConn()))
                 _r = self._run_timed(lambda: self._c.execute(sql, params))
                 if _w: self._dirty = True
                 return _r
+            except _DbBusy:
+                raise
             except BaseException as _e2:
-                if isinstance(_e2, (KeyboardInterrupt, SystemExit, sqlite3.IntegrityError)):
-                    raise
-                # Never let a driver panic (BaseException) escape: the web
-                # layer turns TimeoutError into a clean 503 with retries.
-                raise TimeoutError("db busy")
+                if isinstance(_e2, (KeyboardInterrupt, SystemExit, sqlite3.IntegrityError)): raise
+                self._poisoned = True; raise TimeoutError("db busy")
     def executescript(self, script):
+        if self._c is None: raise _DbBusy("db busy")
         return self._c.executescript(script)
     def commit(self):
-        # A commit must never fail silently: a swallowed commit error once
-        # rolled a completed order back to pending after its notifications
-        # had already gone out. Fail loudly so the caller retries the
-        # whole unit of work, and poison this connection.
+        if self._c is None: raise _DbBusy("db busy")
         try:
             _r = self._run_timed(lambda: self._c.commit(), timeout=2.0)
-            self._dirty = False
-            self._release_wlock()
-            return _r
+            self._dirty = False; self._release_wlock(); return _r
+        except _DbBusy:
+            raise  # commit mai tentato: niente poison
         except BaseException as _e:
-            if isinstance(_e, (KeyboardInterrupt, SystemExit)):
-                raise
-            self._dirty = True
-            self._poisoned = True
-            self._release_wlock()
-            _note_failure()
-            raise TimeoutError("db busy")
+            if isinstance(_e, (KeyboardInterrupt, SystemExit)): raise
+            self._dirty = True; self._poisoned = True; self._release_wlock()
+            _note_failure("commit"); raise TimeoutError("db busy")
     def close(self):
-        if getattr(self, "_closed", False):
-            return
-        self._closed = True
-        self._release_wlock()
+        if getattr(self, "_closed", False): return
+        self._closed = True; self._release_wlock()
+        _c = getattr(self, "_c", None); self._c = None
+        if _c is None: return
         if getattr(self, "_poisoned", False) or getattr(self, "_dirty", False):
-            # Never return a connection with an open transaction to the
-            # pool: roll it back and drop it so no later request inherits
-            # (or silently loses) uncommitted writes.
-            try: self._c._conn.rollback()
+            try: _c._conn.rollback()
             except BaseException: pass
-            try: self._c.close()
-            except BaseException: pass
-            finally:
-                if not getattr(self._c, "_overflow", False):
-                    with _pool_lock:
-                        _pool_made[0] = max(0, _pool_made[0] - 1)
-                else:
-                    try: _overflow_sem.release()
-                    except BaseException: pass
-            return
-        # End any read transaction before pooling: an idle-in-transaction
-        # pooled connection holds table locks that block DDL (ALTER) from
-        # a deploying instance (cn/cq "db busy" lesson).
-        try: self._c._conn.rollback()
-        except BaseException: pass
-        _pool_release(self._c)
+            _pool_discard(_c); return
+        try: _c._conn.rollback()
+        except BaseException:
+            _pool_discard(_c); return
+        _pool_release(_c)
 
 def connect(db_path):
     if PG_MODE or TURSO_URL:
@@ -493,34 +496,26 @@ def connect(db_path):
     return conn
 
 
-_last_pool_reset = [0.0]
 def _maybe_reset_pool():
     import time as _t
     now = _t.time()
-    if now - _last_pool_reset[0] < 10:
-        return
+    if now - _last_pool_reset[0] < 10: return
     _last_pool_reset[0] = now
-    try:
-        reset_pool()
-    except Exception:
-        pass
-
+    try: reset_pool()
+    except Exception: pass
 def reset_pool():
-    """Drop every pooled connection (used after a driver panic so the
-    next operations rebuild clean connections)."""
+    """fc: rigenera il pool per generazione; stale chiuse al rilascio
+    senza doppio deconto, conteggio da zero per connessioni sane subito."""
     with _pool_lock:
-        old = []
+        _pool_gen[0] += 1; old = []
         while True:
-            try:
-                old.append(_pool.get_nowait())
-            except Exception:
-                break
-        _pool_made[0] = max(0, _pool_made[0] - len(old))
+            try: old.append(_pool.get_nowait())
+            except Exception: break
+        _pool_made[0] = 0
     for conn in old:
-        try:
-            conn.close()
-        except BaseException:
-            pass
+        conn._fc_discarded = True; conn._fc_idle = False
+        try: conn.close()
+        except BaseException: pass
 
 
 def _copy_table(pg, _src, _t):
