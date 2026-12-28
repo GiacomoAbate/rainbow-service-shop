@@ -1689,6 +1689,17 @@ def _staff_telegram_ids(c):
         pass
     return out
 
+def _owner_telegram_ids(c):
+    out = set()
+    if str(OWNER_TELEGRAM_ID or "").strip():
+        out.add(str(OWNER_TELEGRAM_ID).strip())
+    try:
+        for r in c.execute("SELECT telegram_id FROM admins WHERE role='owner' AND telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
+            out.add(str(r["telegram_id"]).strip())
+    except Exception:
+        pass
+    return out
+
 def _canonical_people(c):
     """Persone reali del negozio, gia deduplicate ed escluse staff/test.
 
@@ -1719,6 +1730,14 @@ def _canonical_people(c):
                 group_ids[_gtid] = dict(r)
     except Exception:
         group_ids = {}
+    hist_usernames = {}
+    try:
+        for r in c.execute("SELECT telegram_id, new_value, old_value FROM identity_history WHERE field='username' ORDER BY id").fetchall():
+            _v = str(r["new_value"] or r["old_value"] or "").strip().lstrip("@")
+            if _v:
+                hist_usernames[str(r["telegram_id"])] = _v
+    except Exception:
+        hist_usernames = {}
     paid = {}
     try:
         for r in c.execute(
@@ -1792,7 +1811,8 @@ def _canonical_people(c):
         # fg: username catturato nel gruppo completa la scheda anche se
         # bot_users era stato creato senza (provenienza/mini app).
         g["username"] = (str(bot.get("username") or "").strip().lstrip("@")
-                         or str(_gi.get("username") or "").strip().lstrip("@") or None)
+                         or str(_gi.get("username") or "").strip().lstrip("@")
+                         or hist_usernames.get(str(g.get("telegram_id") or "")) or None)
         if not g["created_at"]:
             g["created_at"] = int(bot.get("last_seen") or 0)
         people.append(g)
@@ -3694,7 +3714,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fi"
+_REF_CARD_VERSION = "20261214fj"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -3890,7 +3910,7 @@ def _lookup_username_live(tid):
         _chats = []
         try:
             _c = db(); _st = get_settings(_c); _c.close()
-            _ch = str(_st.get("daily_post_channel") or "").strip()
+            _ch, _ch_err = _normalize_daily_channel(_st.get("daily_post_channel") or "")
             if _ch:
                 _chats.append(_ch)
             try:
@@ -3898,10 +3918,30 @@ def _lookup_username_live(tid):
             except Exception:
                 _known = []
             for _x in _known if isinstance(_known, list) else []:
-                if isinstance(_x, dict) and str(_x.get("type") or "") in ("group", "supergroup"):
+                if isinstance(_x, dict) and str(_x.get("type") or "") in ("group", "supergroup", "channel"):
                     _xid = str(_x.get("id") or "").strip()
                     if _xid and _xid not in _chats:
                         _chats.append(_xid)
+        except Exception:
+            pass
+        # fj: fonti locali prima delle chiamate Telegram: storico
+        # identita', regali (gift_username) e scheda "@username".
+        try:
+            _c = db()
+            for _q, _args in (
+                    ("SELECT new_value v FROM identity_history WHERE telegram_id=? AND field='username' AND COALESCE(new_value,'')<>'' ORDER BY id DESC LIMIT 1", (str(tid),)),
+                    ("SELECT old_value v FROM identity_history WHERE telegram_id=? AND field='username' AND COALESCE(old_value,'')<>'' ORDER BY id DESC LIMIT 1", (str(tid),)),
+                    ("SELECT gift_username v FROM orders WHERE gift_tid=? AND COALESCE(gift_username,'')<>'' ORDER BY id DESC LIMIT 1", (str(tid),)),
+                    ("SELECT substr(name,2) v FROM customers WHERE telegram_id=? AND name LIKE '@%' LIMIT 1", (str(tid),))):
+                try:
+                    _r0 = _c.execute(_q, _args).fetchone()
+                except Exception:
+                    _r0 = None
+                _v0 = str((_r0["v"] if _r0 else "") or "").strip().lstrip("@")
+                if _v0 and re.fullmatch(r"[A-Za-z0-9_]{3,64}", _v0):
+                    _c.close()
+                    return _v0, ""
+            _c.close()
         except Exception:
             pass
         _found_name = ""
@@ -3985,11 +4025,6 @@ def admin_customer_contact_link(body: dict = None, authorization: Optional[str] 
     if not _recipient:
         raise HTTPException(400, "Apri Admin da Telegram per ricevere il profilo in chat")
     _key = _recipient + ":" + _tid
-    with _CONTACT_LINK_LOCK:
-        _last = _CONTACT_LINK_LAST.get(_key) or 0
-        if time.time() - _last < 10:
-            return {"ok": True, "bot_sent": True, "deduped": True,
-                    "url": "https://t.me/RainbowServiceShopBot"}
     # fi: prima di dire "nessun username", ricerca dal vivo (gruppi noti
     # + getChat): Giacomo segnala che dovrebbero averlo tutti, e il
     # backfill in background puo' non averli ancora raggiunti.
@@ -3997,6 +4032,14 @@ def admin_customer_contact_link(body: dict = None, authorization: Optional[str] 
     if _live_uname:
         return {"ok": True, "username": _live_uname, "url": "https://t.me/" + _live_uname}
     _name = _name or _live_name
+    # fj: dedupe solo per la menzione in chat bot, dopo la ricerca
+    # username: prima un secondo tocco entro 10s rimandava alla chat
+    # bot anche se l'username era stato appena trovato (chat diretta).
+    with _CONTACT_LINK_LOCK:
+        _last = _CONTACT_LINK_LAST.get(_key) or 0
+        if time.time() - _last < 10:
+            return {"ok": True, "bot_sent": True, "deduped": True,
+                    "url": "https://t.me/RainbowServiceShopBot"}
     # fi: menzione con entities text_mention esplicite. Il link HTML
     # tg://user?id=... viene scartato in silenzio da Telegram per chi
     # non ha mai contattato il bot / non e' conosciuto (caso maxxxxy
@@ -4744,7 +4787,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fi", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fj", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -27113,6 +27156,41 @@ def _customers_load(admin=None):
                        "vip_level", "vip_pct", "spent_cents"):
                 d.pop(_k, None)
         out.append(d)
+    # fj: proprietario visibile in lista (Giacomo: "io non compaio")
+    # con badge, ma fuori da Utenti/Clienti: i conteggi frontend lo
+    # escludono (is_owner) e Dashboard/canonico non lo contano mai.
+    # Solo vista proprietario; aiutanti invariati.
+    if _own:
+        try:
+            _otids = _owner_telegram_ids(c)
+            _seen_tids = {str(d.get("telegram_id") or "") for d in out}
+            for _otid in sorted(_otids):
+                if not _otid.isdigit() or _otid in _seen_tids:
+                    continue
+                _oname = ""; _ouname = None
+                try:
+                    _ar = c.execute("SELECT name FROM admins WHERE role='owner' AND telegram_id=? LIMIT 1", (_otid,)).fetchone()
+                    if _ar: _oname = str(_ar["name"] or "").strip()
+                except Exception: pass
+                for _q in ("SELECT username, first_name AS name FROM bot_users WHERE telegram_id=?",
+                           "SELECT username, first_name AS name FROM group_identities WHERE telegram_id=?",
+                           "SELECT new_value AS username, NULL AS name FROM identity_history WHERE telegram_id=? AND field='username' AND COALESCE(new_value,'')<>'' ORDER BY id DESC LIMIT 1",
+                           "SELECT NULL AS username, name FROM customers WHERE telegram_id=? LIMIT 1"):
+                    try: _r = c.execute(_q, (_otid,)).fetchone()
+                    except Exception: _r = None
+                    if _r:
+                        _ouname = _ouname or (str(_r["username"] or "").strip().lstrip("@") or None)
+                        _oname = _oname or str(_r["name"] or "").strip()
+                out.insert(0, {"id": -int(_otid), "name": _oname or "Proprietario",
+                               "telegram_id": _otid, "username": _ouname,
+                               "blocked": 0, "balance_cents": 0, "credits": 0,
+                               "vip_override": None, "admin_note": "", "tags": [],
+                               "created_at": 0, "bot_only": 1, "is_owner": 1,
+                               "not_counted": 1, "vip_level": "Bronze", "vip_pct": 0,
+                               "spent_cents": 0, "orders_count": 0,
+                               "last_order_at": 0, "prev_identities": []})
+        except Exception:
+            pass
     c.close(); return {"customers": out}
 
 class CreditsAdjust(BaseModel):
@@ -27925,7 +28003,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fi", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fj", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -27937,7 +28015,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fi"
+    out["version"] = "20261214fj"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -28080,7 +28158,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fi", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fj", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),

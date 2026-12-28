@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214fi") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fj") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -169,12 +169,31 @@ def capture_group_identity(user, chat, fetch=True):
             pass
     return _store_group_identity(_merged, _chat_id)
 
+def _norm_chat_ref(v):
+    """fj: normalizza riferimento chat in ogni formato salvato:
+    -100..., @username, t.me/username, t.me/c/<id>/... -> -100<id>."""
+    v = str(v or "").strip().replace(" ", "")
+    if not v:
+        return ""
+    m = re.fullmatch(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/c/(\d+)(?:/\d+)?/?(?:\?.*)?", v)
+    if m:
+        return "-100" + m.group(1)
+    m = re.fullmatch(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/([A-Za-z][A-Za-z0-9_]{3,})/?(?:\?.*)?", v)
+    if m:
+        return "@" + m.group(1)
+    if re.fullmatch(r"-?\d+", v):
+        return v
+    name = v[1:] if v.startswith("@") else v
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", name):
+        return "@" + name
+    return ""
+
 def _backfill_chats():
-    """fh: gruppo configurato + tutti i gruppi noti rilevati dal bot."""
+    """fh/fj: gruppo configurato + tutti i gruppi/canali noti."""
     _st = settings()
     _chats = []
     def _add(v):
-        v = str(v or "").strip()
+        v = _norm_chat_ref(v)
         if v and v not in _chats:
             _chats.append(v)
     _add(_st.get("daily_post_channel"))
@@ -183,8 +202,9 @@ def _backfill_chats():
     except Exception:
         _known = []
     for _x in _known if isinstance(_known, list) else []:
-        if isinstance(_x, dict) and str(_x.get("type") or "") in ("group", "supergroup"):
+        if isinstance(_x, dict) and str(_x.get("type") or "") in ("group", "supergroup", "channel"):
             _add(_x.get("id"))
+            _add(_x.get("username"))
     return _chats
 
 def backfill_group_usernames(limit=None, force=False):
@@ -203,8 +223,19 @@ def backfill_group_usernames(limit=None, force=False):
         if not TOKEN:
             return 0
         _chats = _backfill_chats()
-        if not _chats:
-            return 0
+        # fj: niente uscita anticipata senza gruppi noti: restano fonti
+        # locali e getChat(id). Ricontrollo forzato una tantum: i
+        # controlli fi "no_username" freschi bloccavano per 7 giorni
+        # persone che l'username ce l'hanno (Giacomo).
+        if not force:
+            try:
+                if str(settings().get("fj_username_recheck") or "") != "1":
+                    force = True
+                    c0 = db()
+                    c0.execute("INSERT INTO settings(key,value) VALUES('fj_username_recheck','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+                    c0.commit(); c0.close()
+            except Exception:
+                pass
         c = db()
         c.execute("CREATE TABLE IF NOT EXISTS group_identities(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, chat_id TEXT, updated_at INTEGER DEFAULT 0)")
         c.execute("CREATE TABLE IF NOT EXISTS username_backfill_checks(telegram_id TEXT NOT NULL, chat_id TEXT NOT NULL, checked_at INTEGER DEFAULT 0, result TEXT DEFAULT '', PRIMARY KEY(telegram_id, chat_id))")
@@ -220,7 +251,11 @@ def backfill_group_usernames(limit=None, force=False):
                 _p["name"] = str(name).strip()
         for _q in ("SELECT telegram_id, username, first_name FROM bot_users",
                    "SELECT telegram_id, NULL AS username, name AS first_name FROM customers WHERE COALESCE(telegram_id,'')<>''",
-                   "SELECT telegram_id, username, first_name FROM group_identities"):
+                   "SELECT telegram_id, username, first_name FROM group_identities",
+                   "SELECT telegram_id, new_value AS username, NULL AS first_name FROM identity_history WHERE field='username' ORDER BY id DESC",
+                   "SELECT telegram_id, old_value AS username, NULL AS first_name FROM identity_history WHERE field='username' ORDER BY id DESC",
+                   "SELECT gift_tid AS telegram_id, gift_username AS username, NULL AS first_name FROM orders WHERE COALESCE(gift_tid,'')<>'' AND COALESCE(gift_username,'')<>''",
+                   "SELECT telegram_id, substr(name,2) AS username, NULL AS first_name FROM customers WHERE COALESCE(telegram_id,'')<>'' AND name LIKE '@%'"):
             try:
                 for _r in c.execute(_q).fetchall():
                     _note(_r["telegram_id"], _r["username"], _r["first_name"])
@@ -252,15 +287,37 @@ def backfill_group_usernames(limit=None, force=False):
             _todo = _todo[:1000]
         _now = int(time.time())
         _found = _checked = _no_uname = _not_member = _errors = 0
+        # fj: username gia' in fonti locali (storico/regali/scheda @)
+        # ma non in bot_users/group_identities: persistili, cosi' la
+        # scheda si completa senza chiamate Telegram.
+        _stored_uname = set()
+        try:
+            c = db()
+            for _q in ("SELECT telegram_id FROM bot_users WHERE COALESCE(username,'')<>''",
+                       "SELECT telegram_id FROM group_identities WHERE COALESCE(username,'')<>''"):
+                for _r in c.execute(_q).fetchall():
+                    _stored_uname.add(str(_r["telegram_id"]))
+            c.close()
+        except Exception:
+            pass
+        for _tid, _p in _people.items():
+            if _p["username"] and _tid not in _stored_uname and _real_tg_user({"id": _tid, "username": _p["username"], "first_name": _p["name"]}):
+                try:
+                    if True:
+                        if _store_group_identity({"id": int(_tid), "username": _p["username"],
+                                                  "first_name": _p["name"] or "Cliente"}, ""):
+                            _found += 1
+                except Exception:
+                    pass
         for _tid in _todo:
             _result = ""
             for _chat in _chats:
                 _prev = _checks.get((_tid, str(_chat)))
                 if _prev and not force:
                     _age = _now - _prev[0]
-                    if _prev[1] in ("no_username", "not_member") and _age < 7 * 86400:
+                    if _prev[1] in ("no_username", "not_member") and _age < 86400:
                         continue
-                    if _prev[1] == "error" and _age < 3600:
+                    if _prev[1] == "error" and _age < 900:
                         continue
                 _chat_id = int(_chat) if re.fullmatch(r"-?\d+", str(_chat)) else _chat
                 _result = "error"
@@ -307,7 +364,7 @@ def backfill_group_usernames(limit=None, force=False):
             # e' membro dei gruppi noti ma il bot conosce. Controllo
             # registrato come chat "getchat", finestra 7 giorni.
             _prev_gc = _checks.get((_tid, "getchat"))
-            _gc_fresh = bool(_prev_gc and not force and _now - _prev_gc[0] < 7 * 86400
+            _gc_fresh = bool(_prev_gc and not force and _now - _prev_gc[0] < 86400
                              and _prev_gc[1] in ("no_username", "not_member"))
             _already = any(_ctid == _tid and _res == "found" for (_ctid, _cchat), (_cat, _res) in _checks.items())
             if not _gc_fresh and not _already and _result != "found":
