@@ -959,7 +959,7 @@ def init_db():
                 "faq_text": "🛍️ Come funziona il negozio?\nApri il negozio dal bot, scegli il prodotto e il piano (1, 3, 6 o 12 mesi), aggiungilo al carrello e conferma l'ordine. Scrivici in assistenza per pagamento e credenziali.\n\n💳 Come pago?\nPayPal, bonifico, carte regalo Amazon o crypto: i dettagli te li diamo in assistenza dopo l'ordine. Puoi anche usare il saldo interno, tutto o in parte.\n\n🔑 Quando ricevo le credenziali?\nDopo il pagamento, direttamente in chat con l'assistenza. Nel Profilo trovi i tuoi servizi attivi e le scadenze.\n\n🔁 Come rinnovo?\nAcquista di nuovo lo stesso servizio, anche dal pulsante Rinnova nel Profilo: i giorni residui vengono conservati. Ti avvisiamo noi prima della scadenza.\n\n🎟️ Come uso un coupon?\nNel carrello tocca uno dei coupon disponibili oppure inserisci il codice e premi Applica. BENVENUTO10 dà il 10% di sconto sul primo ordine (sui servizi streaming).\n\n👑 VIP\nSilver da 50€ di spesa (5% di sconto), Gold da 150€ (10%), Platinum da 500€ (15%). Lo sconto si applica da solo.\n\n🎁 Referral\nInvita un amico con il tuo link nel Profilo: 1€ per te e 1€ per lui al primo acquisto.\n\n🪙 Crediti Reseller\nI crediti sono la valuta dei pannelli rivenditori: ogni servizio ha il suo pannello, e con i crediti attivi e rinnovi i servizi dei tuoi clienti. Li acquisti a quantità come un prodotto (il prezzo a credito cambia in base alla quantità e al livello raggiunto: i dettagli sono nella scheda del prodotto): dopo l'ordine ti diamo in assistenza le credenziali di accesso al pannello con i crediti caricati.\n\n🎧 Serve aiuto?\nTocca Scrivi all'assistenza: ti rispondiamo in chat il prima possibile.",
                 "support_text": "Scrivici qui su Telegram: rispondiamo il prima possibile.",
                 "support_url": "https://t.me/RainbowServiceShopBot", "matches_auto_enabled": "1",
-                "daily_post_enabled": "0", "daily_post_channel": "", "daily_post_hour": "9", "daily_post_style": "neon", "daily_post_last_date": "", "daily_post_template": "📅 Eventi di oggi — {data}\n\n{partite}\n\n🔁 Hai JoyTV in scadenza? Rinnova dal negozio in un tocco, i giorni residui restano.\n🍿 Con JoyTV hai già live, film e serie TV. ⚽ NOWPTV ha live, film e serie TV anche su iPhone/iPad e Smart TV Samsung/LG.\n\n👉 Negozio ed Eventi: {link}",
+                "daily_post_enabled": "0", "daily_post_channel": "", "daily_post_hour": "9", "daily_post_lead_hours": "2", "daily_post_style": "neon", "daily_post_last_date": "", "daily_post_template": "📅 Eventi di oggi — {data}\n\n{partite}\n\n🔁 Hai JoyTV in scadenza? Rinnova dal negozio in un tocco, i giorni residui restano.\n🍿 Con JoyTV hai già live, film e serie TV. ⚽ NOWPTV ha live, film e serie TV anche su iPhone/iPad e Smart TV Samsung/LG.\n\n👉 Negozio ed Eventi: {link}",
                 "contest_enabled": "0", "contest_title": "", "contest_title_en": "", "contest_prize": "", "contest_prize_en": "", "contest_ends_at": "0",
                 "faq_text_en": "🛍️ How does the shop work?\nOpen the shop from the bot, pick a product and plan (1, 3, 6 or 12 months), add it to the cart and confirm your order. Message us in support for payment and credentials.\n\n💳 How do I pay?\nPayPal, bank transfer, Amazon gift cards or crypto: we share the details in support after your order. You can also use your shop balance, fully or partially.\n\n🔑 When do I get my credentials?\nAfter payment, directly in the support chat. Your active services and expiry dates are in your Profile.\n\n🔁 How do I renew?\nBuy the same service again, or use the Renew button in your Profile: remaining days are kept. We remind you before expiry.\n\n🎟️ How do I use a coupon?\nIn the cart, tap one of the available coupons or enter the code and tap Apply. BENVENUTO10 gives 10% off your first order (on streaming services).\n\n👑 VIP\nSilver from €50 spent (5% off), Gold from €150 (10%), Platinum from €500 (15%). Discounts apply automatically.\n\n🎁 Referral\nInvite a friend with your Profile link: €1 for you and €1 for them on their first purchase.\n\n🪙 Reseller credits\nCredits are the currency of reseller panels: each service has its own panel, and credits let you activate and renew your clients' services. You buy them by quantity, like a product (the price per credit depends on the quantity and level reached: details are on the product page): after your order we send you the panel login credentials with your credits loaded, via support.\n\n🎧 Need help?\nTap Message support: we reply in chat as soon as possible.",
                 "payment_text_en": "Payment methods:\n• PayPal: via donation link (ask in support)\n• Bank transfer: ask for the IBAN in support\n• Amazon gift card: send the redemption code or link in support\n• Crypto: we accept almost all major coins (BTC, ETH, USDT, LTC...): support will give you the right address for coin and network\n\nAfter paying, message support with your proof of payment: we activate your service right away. Your shop balance grows with bonuses and referrals and can be used to pay for orders, even partially.",
@@ -1610,6 +1610,172 @@ def prev_identities(c, tid, limit=3):
     return out
 
 
+
+# fe: UNA sola popolazione canonica per Dashboard, lista Utenti/clienti,
+# bot e conteggi collegati. Una persona = un ID Telegram (scheda cliente
+# e/o identita bot unite, duplicati fusi) oppure una scheda manuale senza
+# Telegram. Proprietario, aiutanti e identita di prova non sono utenti del
+# negozio: prima Dashboard contava bot_users+customers (6, staff inclusi)
+# mentre la lista mostrava solo customers (4).
+_SALE_STATUSES_SQL = "('Completato','Confermato','In lavorazione','Pronto','Consegnato')"
+_TEST_IDENTITY_NAMES = {"test", "prova", "demo", "test user", "utente test",
+                        "cliente test", "test cliente", "utente prova",
+                        "cliente prova", "demo user", "utente demo"}
+
+def _is_test_identity(telegram_id="", name="", username=""):
+    tid = str(telegram_id or "").strip()
+    if tid and not re.fullmatch(r"[1-9][0-9]*", tid):
+        return True
+    for raw in (name, username):
+        v = re.sub(r"[\s_-]+", " ", str(raw or "").strip().lstrip("@").lower()).strip()
+        if v in _TEST_IDENTITY_NAMES or v.startswith(("test ", "prova ", "demo ")):
+            return True
+    return False
+
+_TELEGRAM_SYSTEM_BOT_IDS = {"1087968824", "777000", "136817688"}
+_KNOWN_SPAM_USERNAMES = {"futuresolution"}
+def _is_bot_identity(telegram_id="", name="", username="", is_bot=False):
+    """fe: bot Telegram/sistema e spam noti non sono utenti negozio.
+    GroupAnonymousBot (admin anonimo nei gruppi) e futuresolution
+    comparivano in provenienza come bot-only in piu rispetto alle
+    persone reali. Username bot Telegram terminano per 'bot'."""
+    if is_bot in (True, 1, "1", "true", "True"):
+        return True
+    tid = str(telegram_id or "").strip()
+    if tid in _TELEGRAM_SYSTEM_BOT_IDS:
+        return True
+    uname = str(username or "").strip().lstrip("@").lower()
+    if uname in _KNOWN_SPAM_USERNAMES or (len(uname) > 3 and uname.endswith("bot")):
+        return True
+    nname = re.sub(r"[\s_-]+", "", str(name or "").strip().lower())
+    return nname in {"groupanonymousbot", "channelbot", "futuresolution"}
+
+def _staff_telegram_ids(c):
+    out = set()
+    if str(OWNER_TELEGRAM_ID or "").strip():
+        out.add(str(OWNER_TELEGRAM_ID).strip())
+    try:
+        for r in c.execute("SELECT telegram_id FROM admins WHERE telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
+            out.add(str(r["telegram_id"]).strip())
+    except Exception:
+        pass
+    return out
+
+def _canonical_people(c):
+    """Persone reali del negozio, gia deduplicate ed escluse staff/test.
+
+    Ogni elemento porta la scheda cliente rappresentativa (o None per chi
+    ha solo l'identita bot), gli id cliente fusi e gli aggregati acquisti
+    pagati non-prova. Dashboard e lista leggono entrambi da qui, quindi
+    Utenti == Tutti e Clienti == filtro Clienti per costruzione.
+    """
+    staff = _staff_telegram_ids(c)
+    try:
+        ensure_identity_tables(c)
+    except Exception:
+        pass
+    try:
+        bot_rows = c.execute("SELECT * FROM bot_users").fetchall()
+    except Exception:
+        bot_rows = []
+    bots = {}
+    for r in bot_rows:
+        tid = str(r["telegram_id"] or "").strip()
+        if tid:
+            bots[tid] = dict(r)
+    paid = {}
+    try:
+        for r in c.execute(
+            "SELECT customer_id, COUNT(*) n, COALESCE(SUM(total_cents),0) spent, "
+            "COALESCE(MAX(COALESCE(NULLIF(completed_at,0), created_at)),0) last_at "
+            f"FROM orders WHERE status IN {_SALE_STATUSES_SQL} "
+            "AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id").fetchall():
+            paid[int(r["customer_id"])] = {"orders_count": int(r["n"] or 0),
+                                           "spent_cents": int(r["spent"] or 0),
+                                           "last_order_at": int(r["last_at"] or 0)}
+    except Exception:
+        paid = {}
+    groups = {}
+    for r in c.execute("SELECT * FROM customers ORDER BY id DESC").fetchall():
+        d = dict(r)
+        tid = str(d.get("telegram_id") or "").strip()
+        bot = bots.get(tid) if tid else None
+        if tid and tid in staff:
+            continue
+        if _is_test_identity(tid, d.get("name"), (bot or {}).get("username")):
+            continue
+        if tid and _is_bot_identity(tid, d.get("name") or (bot or {}).get("first_name"),
+                                    (bot or {}).get("username"), (bot or {}).get("is_bot")):
+            continue
+        key = ("tg:" + tid) if tid else ("customer:" + str(d["id"]))
+        g = groups.setdefault(key, {"key": key, "telegram_id": tid or None,
+                                    "rows": [], "bot": bot, "customer_ids": [],
+                                    "orders_count": 0, "spent_cents": 0,
+                                    "last_order_at": 0, "created_at": 0})
+        g["rows"].append(d); g["customer_ids"].append(int(d["id"]))
+        p = paid.get(int(d["id"]), {})
+        g["orders_count"] += int(p.get("orders_count") or 0)
+        g["spent_cents"] += int(p.get("spent_cents") or 0)
+        g["last_order_at"] = max(g["last_order_at"], int(p.get("last_order_at") or 0))
+        created = int(d.get("created_at") or 0)
+        if created and (not g["created_at"] or created < g["created_at"]):
+            g["created_at"] = created
+    for tid, bot in bots.items():
+        key = "tg:" + tid
+        if key in groups or tid in staff:
+            continue
+        if _is_test_identity(tid, bot.get("first_name"), bot.get("username")):
+            continue
+        if _is_bot_identity(tid, bot.get("first_name"), bot.get("username"), bot.get("is_bot")):
+            continue
+        created = int(bot.get("created_at") or 0) if "created_at" in bot else 0
+        groups[key] = {"key": key, "telegram_id": tid, "rows": [], "bot": bot,
+                       "customer_ids": [], "orders_count": 0, "spent_cents": 0,
+                       "last_order_at": 0, "created_at": created}
+    people = []
+    for g in groups.values():
+        rows = g.pop("rows")
+        # Scheda rappresentativa: prima chi ha comprato, poi saldo/id piu
+        # recente. Le altre schede dello stesso ID restano fuse negli
+        # aggregati, non compaiono come persone in piu.
+        rep = min(rows, key=lambda d: (-paid.get(int(d["id"]), {}).get("orders_count", 0),
+                                       int(d["id"]))) if rows else None
+        g["customer"] = rep
+        g["buyer"] = g["orders_count"] > 0
+        g["blocked"] = bool(rep and int(rep.get("blocked") or 0))
+        g["balance_cents"] = sum(int(d.get("balance_cents") or 0) for d in rows)
+        g["vip_override"] = next((d.get("vip_override") for d in rows if d.get("vip_override")), None)
+        _tags = []
+        for d in rows:
+            for _t in _parse_tags(d.get("tags")) if "_parse_tags" in globals() else []:
+                if _t not in _tags: _tags.append(_t)
+        g["tags"] = _tags
+        bot = g.get("bot") or {}
+        g["name"] = ((rep or {}).get("name") or bot.get("first_name") or "Utente").strip() or "Utente"
+        g["username"] = (bot.get("username") or None)
+        if not g["created_at"]:
+            g["created_at"] = int(bot.get("last_seen") or 0)
+        people.append(g)
+    people.sort(key=lambda g: (-(g["customer"]["id"] if g["customer"] else 0),
+                               -(g["created_at"] or 0), g["name"].lower()))
+    return people
+
+def _canonical_counts(c):
+    people = _canonical_people(c)
+    return {"users": len(people),
+            "buyers": sum(1 for p in people if p["buyer"]),
+            "blocked": sum(1 for p in people if p["blocked"]),
+            "people": people}
+
+def _canonical_vip_level(person, st):
+    if person.get("vip_override"):
+        return "Platinum" if person["vip_override"] == "Reseller" else person["vip_override"]
+    spent = int(person.get("spent_cents") or 0)
+    if spent >= int(st.get("vip_platinum_cents", 50000)): return "Platinum"
+    if spent >= int(st.get("vip_gold_cents", 15000)): return "Gold"
+    if spent >= int(st.get("vip_silver_cents", 5000)): return "Silver"
+    return "Bronze"
+
 # ---------- V3 helpers ----------
 def get_settings(c=None):
     own = c is None
@@ -1700,7 +1866,7 @@ def _record_provenance(tg_id, channel, target="", via="miniapp"):
     """Attribuzione principale first-touch (mai sovrascritta) + last-touch
     e storico arrivi: ogni link successivo resta visibile in Dashboard."""
     ch = _clean_channel(channel)
-    if not tg_id or not ch: return
+    if not tg_id or not ch or _is_bot_identity(tg_id): return
     tgt = str(target or "")[:40]; now = int(time.time())
     def _w():
         c = db()
@@ -2538,8 +2704,14 @@ def expiry_job():
                     pend = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
                     lav = c.execute("SELECT COUNT(*) n FROM orders WHERE status='In lavorazione'").fetchone()["n"]
                     exp3 = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (now_ts + 3*86400,)).fetchone()["n"]
-                    newc = c.execute("SELECT COUNT(*) n FROM (SELECT telegram_id, MIN(fc) mfc FROM (SELECT telegram_id, created_at fc FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'' AND created_at>0 UNION ALL SELECT telegram_id, created_at fc FROM bot_users WHERE created_at>0) GROUP BY telegram_id) WHERE mfc>=?", (day_ago,)).fetchone()["n"]
-                    newb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(COALESCE(NULLIF(completed_at,0), created_at)) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id) WHERE fc>=?", (day_ago,)).fetchone()["n"]
+                    _people_digest = _canonical_people(c)
+                    newc = sum(1 for p in _people_digest if int(p["created_at"] or 0) >= day_ago)
+                    _first_buy = {}
+                    for _p in _people_digest:
+                        if _p["customer_ids"]:
+                            _fb = c.execute("SELECT MIN(COALESCE(NULLIF(completed_at,0), created_at)) fc FROM orders WHERE customer_id IN (%s) AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'" % ",".join("?" * len(_p["customer_ids"])), tuple(_p["customer_ids"])).fetchone()
+                            if _fb and _fb["fc"]: _first_buy[_p["key"]] = int(_fb["fc"])
+                    newb = sum(1 for v in _first_buy.values() if v >= day_ago)
                     try: newr = c.execute("SELECT COUNT(*) n, COALESCE(AVG(stars),0) a FROM reviews WHERE created_at>=?", (day_ago,)).fetchone()
                     except Exception: newr = {"n": 0, "a": 0}
                     try: newt = c.execute("SELECT COUNT(*) n FROM orders WHERE created_at>=? AND COALESCE(payment_method,'')='prova' AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (day_ago,)).fetchone()["n"]
@@ -2921,7 +3093,7 @@ class SettingsIn(BaseModel):
     vip_silver_cents: Optional[str] = None; vip_gold_cents: Optional[str] = None
     vip_silver_pct: Optional[str] = None; vip_gold_pct: Optional[str] = None; vip_reseller_pct: Optional[str] = None; vip_platinum_cents: Optional[str] = None; vip_platinum_pct: Optional[str] = None
     notify_expiry: Optional[str] = None; promo_enabled: Optional[str] = None; promo_name: Optional[str] = None; promo_until: Optional[str] = None; promo_pct: Optional[str] = None; promo_d90: Optional[str] = None; promo_d180: Optional[str] = None; promo_d365: Optional[str] = None; promo_cr_every: Optional[str] = None; promo_cr_bonus: Optional[str] = None; faq_text: Optional[str] = None; support_text: Optional[str] = None; payment_text: Optional[str] = None; pay_instructions_auto: Optional[str] = None; auto_cancel_hours: Optional[str] = None; support_url: Optional[str] = None; faq_text_en: Optional[str] = None; payment_text_en: Optional[str] = None; support_text_en: Optional[str] = None; cart_recovery_enabled: Optional[str] = None; matches_text: Optional[str] = None; matches_auto_enabled: Optional[str] = None; install_guides: Optional[str] = None; support_hours: Optional[str] = None; support_hours_en: Optional[str] = None
-    daily_post_enabled: Optional[str] = None; daily_post_channel: Optional[str] = None; daily_post_hour: Optional[str] = None; daily_post_template: Optional[str] = None; daily_post_style: Optional[str] = None
+    daily_post_enabled: Optional[str] = None; daily_post_channel: Optional[str] = None; daily_post_hour: Optional[str] = None; daily_post_lead_hours: Optional[str] = None; daily_post_template: Optional[str] = None; daily_post_style: Optional[str] = None
     contest_enabled: Optional[str] = None; contest_title: Optional[str] = None; contest_title_en: Optional[str] = None; contest_prize: Optional[str] = None; contest_prize_en: Optional[str] = None; contest_ends_at: Optional[str] = None
 
 # ---------- Routes ----------
@@ -3364,7 +3536,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fd"
+_REF_CARD_VERSION = "20261214fe"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -3647,7 +3819,7 @@ def _public_settings(st):
     out = dict(st or {})
     out.pop("matches_auto_json", None)
     out.pop("matches_auto_schema", None)
-    out.pop("daily_post_channel", None); out.pop("daily_post_known_chats", None); out.pop("daily_post_last_date", None); out.pop("daily_post_template", None); out.pop("daily_post_style", None)
+    out.pop("daily_post_channel", None); out.pop("daily_post_known_chats", None); out.pop("daily_post_last_date", None); out.pop("daily_post_template", None); out.pop("daily_post_style", None); out.pop("daily_post_lead_hours", None)
     return out
 
 @app.get("/api/settings")
@@ -4240,7 +4412,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fd", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fe", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -4277,6 +4449,11 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
         except Exception: raise HTTPException(400, "Ora post giornaliero non valida")
         if not (0 <= _h <= 23): raise HTTPException(400, "Ora post giornaliero: usa 0-23")
         data["daily_post_hour"] = str(_h)
+    if "daily_post_lead_hours" in data:
+        try: _lh = int(data["daily_post_lead_hours"])
+        except Exception: raise HTTPException(400, "Anticipo post giornaliero non valido")
+        if not (1 <= _lh <= 6): raise HTTPException(400, "Anticipo post giornaliero: usa 1-6 ore")
+        data["daily_post_lead_hours"] = str(_lh)
     if str(data.get("daily_post_enabled") or "") == "1" and not str(data.get("daily_post_channel") or "").strip():
         # canale gia salvato? controlla DB prima di rifiutare
         _c0 = db(); _saved = get_settings(_c0).get("daily_post_channel", ""); _c0.close()
@@ -6049,21 +6226,74 @@ def contest_public():
         return {"enabled": True, "title": st.get("contest_title", ""), "title_en": st.get("contest_title_en", ""), "prize": st.get("contest_prize", ""), "prize_en": st.get("contest_prize_en", ""), "ends_at": int(float(st.get("contest_ends_at") or 0)), "items": items}
     finally: c.close()
 
-def _daily_events(st):
-    """Eventi di oggi (Europe/Rome) per post gruppo: tutti gli sport."""
+def _rome_tz():
     import datetime as _dt
     try:
-        from zoneinfo import ZoneInfo; tz = ZoneInfo("Europe/Rome")
+        from zoneinfo import ZoneInfo; return ZoneInfo("Europe/Rome")
     except Exception:
-        tz = _dt.timezone.utc
-    now = _dt.datetime.now(tz); start = now.replace(hour=0, minute=0, second=0, microsecond=0); end = start + _dt.timedelta(days=1)
+        return _dt.timezone.utc
+
+def _daily_events(st, target_date=None):
+    """Eventi del giorno target (Europe/Rome): tutti gli sport.
+    fe: target puo' essere domani quando il primo evento e' notturno/
+    mattutino e il post parte la sera prima."""
+    import datetime as _dt
+    tz = _rome_tz(); now = _dt.datetime.now(tz)
+    if isinstance(target_date, str) and target_date:
+        target = _dt.date.fromisoformat(target_date)
+    elif isinstance(target_date, _dt.datetime):
+        target = target_date.date()
+    elif isinstance(target_date, _dt.date):
+        target = target_date
+    else:
+        target = now.date()
+    start = _dt.datetime.combine(target, _dt.time.min, tzinfo=tz); end = start + _dt.timedelta(days=1)
     ms = [m for m in _matches_list(st or {}) if start.timestamp() <= int(m.get("ts") or 0) < end.timestamp()]
     ms.sort(key=lambda m: int(m.get("ts") or 0))
-    return ms, now, tz
+    # datetime del giorno target (ora corrente) per data/giorno in foto
+    return ms, _dt.datetime.combine(target, now.timetz()), tz
 
-def _daily_post_text(st, template_override=None):
+def _daily_day_label(target, now):
     import datetime as _dt
-    ms, now, tz = _daily_events(st)
+    if isinstance(target, _dt.datetime): target = target.date()
+    if target == now.date(): return "oggi"
+    if target == now.date() + _dt.timedelta(days=1): return "domani"
+    return target.strftime("%d/%m/%Y")
+
+def _daily_schedule(st, now=None):
+    """fe (Giacomo): post PRIMA del primo evento del giorno.
+    Ora abituale = tetto normale (default 9); se il primo evento e'
+    prima, si anticipa di lead ore (default 2). Se l'anticipo cade
+    in notte (23-07) si pubblica alle 21 della sera prima col giorno
+    target = domani, invece di svegliare il gruppo o perdere eventi
+    delle 01:30. Ritorna candidati oggi+domani ordinati."""
+    import datetime as _dt
+    tz = _rome_tz(); now = now or _dt.datetime.now(tz)
+    try: hour = max(0, min(23, int((st or {}).get("daily_post_hour") or 9)))
+    except Exception: hour = 9
+    try: lead = max(1, min(6, int((st or {}).get("daily_post_lead_hours") or 2)))
+    except Exception: lead = 2
+    out = []
+    for offset in (0, 1):
+        target = now.date() + _dt.timedelta(days=offset)
+        ms, _td, _tz = _daily_events(st, target)
+        preferred = _dt.datetime.combine(target, _dt.time(hour, 0), tzinfo=tz)
+        first = _dt.datetime.fromtimestamp(int(ms[0]["ts"]), tz) if ms else None
+        due = min(preferred, first - _dt.timedelta(hours=lead)) if first else preferred
+        if first and due < preferred and (due.hour >= 23 or due.hour < 7):
+            if due.date() == target and first.hour >= 7:
+                # primo evento mattutino: 07:00 basta, niente sera prima
+                due = _dt.datetime.combine(target, _dt.time(7, 0), tzinfo=tz)
+            else:
+                due = _dt.datetime.combine(target - _dt.timedelta(days=1), _dt.time(21, 0), tzinfo=tz)
+        out.append({"target_date": target.isoformat(), "due": due, "first": first,
+                    "events": len(ms), "preferred": preferred, "lead_hours": lead})
+    return out
+
+def _daily_post_text(st, template_override=None, target_date=None):
+    import datetime as _dt
+    ms, now, tz = _daily_events(st, target_date)
+    _label = _daily_day_label(now, _dt.datetime.now(tz))
     if ms:
         _lines = []
         for m in ms[:20]:
@@ -6071,12 +6301,14 @@ def _daily_post_text(st, template_override=None):
             _lines.append(f"{_SPORT_ICON.get(m.get('sport') or 'calcio','⚽')} {_t} {m.get('teams') or ''}" + (f" · {m.get('comp')}" if m.get("comp") else ""))
         partite = "\n".join(_lines)
     else:
-        partite = "Nessun evento in programma oggi."
+        partite = f"Nessun evento in programma {_label}."
     tpl = str(template_override if template_override is not None else ((st or {}).get("daily_post_template") or "")).strip()
     if not tpl:
         tpl = "📅 Eventi di oggi — {data}\n\n{partite}\n\n🔁 Hai JoyTV in scadenza? Rinnova dal negozio in un tocco, i giorni residui restano.\n🍿 Con JoyTV hai già live, film e serie TV. ⚽ NOWPTV ha live, film e serie TV anche su iPhone/iPad e Smart TV Samsung/LG.\n\n👉 Negozio ed Eventi: {link}"
     link = "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-gruppo-joytv"
-    text = tpl.replace("{data}", now.strftime("%d/%m/%Y")).replace("{partite}", partite).replace("{link}", link).replace("{ora}", now.strftime("%H:%M"))
+    if _label in ("oggi", "domani"):
+        tpl = tpl.replace("Eventi di oggi", f"Eventi di {_label}").replace("eventi di oggi", f"eventi di {_label}")
+    text = tpl.replace("{data}", now.strftime("%d/%m/%Y")).replace("{partite}", partite).replace("{link}", link).replace("{ora}", _dt.datetime.now(tz).strftime("%H:%M"))
     # testo owner in HTML Telegram: escape tutto, poi grassetto prima riga
     text = esc_html(text)
     _first, _sep, _rest = text.partition("\n")
@@ -6136,14 +6368,14 @@ _DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Sup
 
 _DAILY_COLLAGE_CACHE = {}
 
-def _daily_collage_png(st, style=None):
+def _daily_collage_png(st, style=None, target_date=None):
     """ex: wrapper anti-crash. Una generazione alla volta (semaforo
     condiviso col referral) e cache per giorno/stile/eventi: anteprima
     Admin (due stili), invio di prova e post automatico riusano la
     stessa immagine invece di rigenerare poster 1080x~3100 in parallelo.
     Occupato oltre il timeout -> None, il post parte solo testo."""
     try:
-        ms, now, _tz = _daily_events(st)
+        ms, now, _tz = _daily_events(st, target_date)
     except Exception:
         return None
     if not ms:
@@ -6164,7 +6396,7 @@ def _daily_collage_png(st, style=None):
             hit = _DAILY_COLLAGE_CACHE.get(_key)
         if hit:
             return hit
-        png = _daily_collage_render(st, style=_style)
+        png = _daily_collage_render(st, style=_style, target_date=target_date)
         if png:
             with _IMG_CACHE_LOCK:
                 while len(_DAILY_COLLAGE_CACHE) >= 4:
@@ -6175,7 +6407,7 @@ def _daily_collage_png(st, style=None):
         _IMG_SEM.release()
         _malloc_trim()
 
-def _daily_collage_render(st, style=None):
+def _daily_collage_render(st, style=None, target_date=None):
     """PNG poster eventi di oggi o None (fallback testo).
 
     Basi fedeli alle prove approvate da Giacomo (2026-12-27 sera):
@@ -6192,7 +6424,8 @@ def _daily_collage_render(st, style=None):
         from PIL import Image, ImageDraw, ImageFont, ImageFilter
         Image.MAX_IMAGE_PIXELS = 4000000  # ey: tetto pixel anti decompression-bomb
         import io as _io, datetime as _dt, math as _math
-        ms, now, tz = _daily_events(st)
+        ms, now, tz = _daily_events(st, target_date)
+        _label = _daily_day_label(now, _dt.datetime.now(tz))
         if not ms:
             return None
         elegant = (str(style or (st or {}).get("daily_post_style") or "neon") == "elegant")
@@ -6351,10 +6584,11 @@ def _daily_collage_render(st, style=None):
         if elegant:
             dr.text((W / 2, 52), "—  P R O G R A M M A  —", font=font(25), fill=(205, 200, 225), anchor="ma")
             dr.text((W / 2, 92), "EVENTI", font=font(104, True, False, True), fill=(248, 248, 252), anchor="ma")
-            _f = font(104, True, False, True); _di = font(52, True, True, True)
-            _tw = dr.textlength("DI ", font=_di) + dr.textlength("OGGI", font=_f); _x = (W - _tw) / 2
+            _word_day = "DOMANI" if _label == "domani" else "OGGI"
+            _f = font(82 if _word_day == "DOMANI" else 104, True, False, True); _di = font(52, True, True, True)
+            _tw = dr.textlength("DI ", font=_di) + dr.textlength(_word_day, font=_f); _x = (W - _tw) / 2
             dr.text((_x, 238), "DI ", font=_di, fill=(150, 140, 255)); _x += dr.textlength("DI ", font=_di)
-            for ch, col in zip("OGGI", [(59, 130, 246), (168, 85, 247), (236, 72, 153), (249, 115, 22)]):
+            for ch, col in zip(_word_day, [(59, 130, 246), (168, 85, 247), (236, 72, 153), (249, 115, 22), (34, 197, 94), (234, 179, 8)]):
                 dr.text((_x, 196), ch, font=_f, fill=col); _x += dr.textlength(ch, font=_f)
             grad_box(216, 316, W - 216, 374, (16, 16, 34), (30, 22, 52), 29, outline=(200, 190, 230, 160))
             calendar_icon(272, 345)
@@ -6383,7 +6617,7 @@ def _daily_collage_render(st, style=None):
             dr.rounded_rectangle([48, 292, W - 48, 374], radius=22, outline=(0, 200, 255, 150), width=2)
             calendar_icon(104, 334)
             dr.text((148, 300), "Eventi in programma", font=font(43, True, True), fill=(255, 255, 255))
-            dr.text((330, 342), "per oggi", font=font(36, True, True), fill=(255, 214, 0))
+            dr.text((330, 342), f"per {_label}", font=font(36, True, True), fill=(255, 214, 0))
             grad_box(692, 300, W - 62, 366, (90, 0, 160), (200, 0, 150), 18, outline=(255, 120, 230), width=3)
             dr.text(((692 + W - 62) / 2, 309), now.strftime("%d/%m/%Y"), font=font(44, True, True), fill=(255, 255, 255), anchor="ma")
         _pal = [((16, 20, 44), (30, 26, 58))] * 8 if elegant else [((0, 90, 60), (0, 140, 90)), ((150, 0, 60), (210, 0, 90)), ((90, 0, 170), (150, 0, 220)), ((0, 80, 180), (0, 150, 230)), ((180, 70, 0), (230, 110, 0)), ((0, 110, 160), (0, 170, 200)), ((170, 0, 0), (220, 30, 30)), ((150, 60, 0), (210, 100, 0))]
@@ -6551,7 +6785,7 @@ def _daily_preflight(channel):
     except Exception as _e:
         return False, {"code": None, "description": f"rete: {_e}"[:200], "parameters": {}}, {}
 
-def _send_daily_post(force=False):
+def _send_daily_post(force=False, target_date=None):
     c = db()
     try:
         st = get_settings(c)
@@ -6561,11 +6795,10 @@ def _send_daily_post(force=False):
         if not channel: return {"ok": False, "error": "channel_missing",
                                  "message": "Inserisci prima il canale/gruppo (o scegli quello rilevato dal bot) e salva."}
         import datetime as _dt
-        try:
-            from zoneinfo import ZoneInfo; tz = ZoneInfo("Europe/Rome")
-        except Exception:
-            tz = _dt.timezone.utc
-        today = _dt.datetime.now(tz).strftime("%Y-%m-%d")
+        tz = _rome_tz()
+        # fe: claim sulla data degli EVENTI, non su quella di invio:
+        # post serale per domani non deve ripubblicare la mattina dopo.
+        today = str(target_date or _dt.datetime.now(tz).date().isoformat())
         if not force and str(st.get("daily_post_last_date") or "") == today: return {"ok": False, "skipped": "already"}
         # claim atomico del giorno prima dell'invio (niente doppioni tra istanze)
         if not force:
@@ -6575,7 +6808,7 @@ def _send_daily_post(force=False):
                 except Exception: _claim = False
             c.commit()
             if not _claim: return {"ok": False, "skipped": "claimed"}
-        text, n = _daily_post_text(st)
+        text, n = _daily_post_text(st, target_date=today)
     finally: c.close()
     _kb = {"inline_keyboard": [[{"text": "📅 Apri Eventi", "url": "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-canale"}]]}
     # foto collage tutti gli sport + didascalia modello esistente;
@@ -6590,7 +6823,7 @@ def _send_daily_post(force=False):
         # salvataggio restano stabili anche se il gruppo cambia nome.
         if _chat.get("id"):
             channel = str(_chat["id"])
-        _png = _daily_collage_png(st)
+        _png = _daily_collage_png(st, target_date=today)
         _ok = _send_daily_photo(channel, _png, text, _kb, _detail=_detail) if _png else False
         if not _ok:
             _ok = notify_telegram(channel, text, _kb, _detail=_detail)
@@ -6606,7 +6839,7 @@ def _send_daily_post(force=False):
         except Exception:
             pass
         _detail = {}
-        _png = _daily_collage_png(st)
+        _png = _daily_collage_png(st, target_date=today)
         _ok = _send_daily_photo(channel, _png, text, _kb, _detail=_detail) if _png else False
         if not _ok:
             _ok = notify_telegram(channel, text, _kb, _detail=_detail)
@@ -6615,7 +6848,7 @@ def _send_daily_post(force=False):
         try:
             c = db(); c.execute("UPDATE settings SET value='' WHERE key='daily_post_last_date' AND value=?", (today,)); c.commit(); c.close()
         except Exception: pass
-    _out = {"ok": bool(_ok), "events": n, "channel": channel}
+    _out = {"ok": bool(_ok), "events": n, "channel": channel, "target_date": today}
     if not _ok:
         _out["tg_error"] = _detail
         _out["message"] = _daily_error_message(channel, _detail)
@@ -6639,7 +6872,15 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     for _sty in ("neon", "elegant"):
         _png = _daily_collage_png(st, style=_sty)
         if _png: _imgs[_sty] = "data:image/png;base64," + _b64.b64encode(_png).decode()
-    return {"ok": True, "events": n, "text": plain, "photo": bool(_imgs), "images": _imgs, "style": str(st.get("daily_post_style") or "neon")}
+    _sched = []
+    try:
+        for _sc in _daily_schedule(st):
+            _sched.append({"target_date": _sc["target_date"], "due": _sc["due"].strftime("%d/%m %H:%M"),
+                           "first": _sc["first"].strftime("%H:%M") if _sc["first"] else "",
+                           "events": _sc["events"], "lead_hours": _sc["lead_hours"]})
+    except Exception:
+        _sched = []
+    return {"ok": True, "events": n, "text": plain, "photo": bool(_imgs), "images": _imgs, "style": str(st.get("daily_post_style") or "neon"), "schedule": _sched}
 
 @app.post("/api/admin/daily-post/test")
 def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -6677,18 +6918,22 @@ def _daily_post_loop():
             c = db(); st = get_settings(c); c.close()
             if str(st.get("daily_post_enabled") or "0") == "1" and str(st.get("daily_post_channel") or "").strip():
                 import datetime as _dt
-                try:
-                    from zoneinfo import ZoneInfo; tz = ZoneInfo("Europe/Rome")
-                except Exception:
-                    tz = _dt.timezone.utc
-                now = _dt.datetime.now(tz)
-                try: hour = int(st.get("daily_post_hour") or 9)
-                except Exception: hour = 9
-                if now.hour >= hour:
-                    _send_daily_post(force=False)
+                tz = _rome_tz(); now = _dt.datetime.now(tz)
+                for _sc in _daily_schedule(st, now):
+                    if now < _sc["due"]:
+                        continue
+                    if str(st.get("daily_post_last_date") or "") == _sc["target_date"]:
+                        continue
+                    # Giorno gia finito (tutti gli eventi passati da ore):
+                    # non pubblicare un post inutile in ritardo.
+                    if _sc["target_date"] < now.date().isoformat():
+                        continue
+                    _out = _send_daily_post(force=False, target_date=_sc["target_date"])
+                    if _out.get("ok"):
+                        st = dict(st); st["daily_post_last_date"] = _sc["target_date"]
         except Exception:
             pass
-        time.sleep(1800)
+        time.sleep(600)
 
 @app.get("/api/broadcast/segments")
 def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -6696,35 +6941,38 @@ def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_i
     return _cached_swr("segments", 20, _segments_load)
 
 def _segments_load():
-    # Counts computed with a handful of aggregate queries on one
-    # connection (the bot helper opened a connection per segment and
-    # one query per customer for VIP tiers, which stalled under load).
+    # fe: conteggi segmenti dalla stessa popolazione canonica Dashboard/
+    # lista (staff/test fuori, duplicati fusi); destinatari bot idem.
     c = db(); now = int(time.time())
     st = get_settings(c)
-    silver_c = int(st.get("vip_silver_cents", 5000)); gold_c = int(st.get("vip_gold_cents", 15000))
-    _paid = "('Completato','Confermato','In lavorazione','Pronto','Consegnato')"
+    people = [p for p in _canonical_people(c) if p["telegram_id"] and not p["blocked"]]
+    by_customer = {}
+    for p in people:
+        for cid in p["customer_ids"]:
+            by_customer[int(cid)] = p
     counts = {}
-    counts["all"] = c.execute("SELECT COUNT(*) n FROM (SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'')").fetchone()["n"]
-    counts["customers"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN %s AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' AND cu.blocked=0" % _paid).fetchone()["n"]
-    _vip = c.execute("SELECT cu.vip_override, COALESCE(SUM(o.total_cents),0) spent FROM customers cu LEFT JOIN orders o ON o.customer_id=cu.id AND o.status IN %s WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' AND cu.blocked=0 GROUP BY cu.id" % _paid).fetchall()
-    def _lvl_of(r):
-        if r["vip_override"]: return "Platinum" if r["vip_override"] == "Reseller" else r["vip_override"]
-        if int(r["spent"]) >= int(st.get("vip_platinum_cents", 50000)): return "Platinum"
-        if int(r["spent"]) >= gold_c: return "Gold"
-        if int(r["spent"]) >= silver_c: return "Silver"
-        return "Bronze"
-    counts["silver"] = sum(1 for r in _vip if _lvl_of(r) in ("Silver", "Gold", "Platinum"))
-    counts["gold"] = sum(1 for r in _vip if _lvl_of(r) in ("Gold", "Platinum"))
-    counts["expiring"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at BETWEEN ? AND ? AND cu.telegram_id IS NOT NULL AND cu.telegram_id<>''", (now, now + 7 * 86400)).fetchone()["n"]
-    counts["expired"] = c.execute("SELECT COUNT(DISTINCT cu.telegram_id) n FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE (s.status='expired' OR s.expires_at<?) AND cu.telegram_id IS NOT NULL AND cu.telegram_id<>''", (now,)).fetchone()["n"]
-    counts["inactive"] = c.execute("SELECT COUNT(*) n FROM (SELECT cu.id FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN %s AND COALESCE(o.payment_method,'')<>'prova' WHERE cu.telegram_id IS NOT NULL AND cu.telegram_id<>'' GROUP BY cu.id HAVING MAX(o.created_at)<?)" % _paid, (now - 30 * 86400,)).fetchone()["n"]
-    _tag_counts = {}
+    counts["all"] = len(people)
+    counts["customers"] = sum(1 for p in people if p["buyer"])
+    counts["silver"] = sum(1 for p in people if _canonical_vip_level(p, st) in ("Silver", "Gold", "Platinum"))
+    counts["gold"] = sum(1 for p in people if _canonical_vip_level(p, st) in ("Gold", "Platinum"))
+    _expiring, _expired = set(), set()
     try:
-        for r in c.execute("SELECT tags FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'' AND blocked=0").fetchall():
-            for _t in _parse_tags(r["tags"] if "tags" in r.keys() else ""):
-                _tag_counts[_t] = _tag_counts.get(_t, 0) + 1
+        for r in c.execute("SELECT customer_id, status, expires_at FROM subscriptions").fetchall():
+            p = by_customer.get(int(r["customer_id"])) if r["customer_id"] is not None else None
+            if not p:
+                continue
+            if r["status"] == "active" and now <= int(r["expires_at"] or 0) <= now + 7 * 86400:
+                _expiring.add(p["key"])
+            if r["status"] == "expired" or int(r["expires_at"] or 0) < now:
+                _expired.add(p["key"])
     except Exception:
-        _tag_counts = {}
+        pass
+    counts["expiring"] = len(_expiring); counts["expired"] = len(_expired)
+    counts["inactive"] = sum(1 for p in people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * 86400)
+    _tag_counts = {}
+    for p in people:
+        for _t in p.get("tags") or []:
+            _tag_counts[_t] = _tag_counts.get(_t, 0) + 1
     c.close()
     _segs = [{"key": k, "label": v, "count": int(counts.get(k, 0))} for k, v in SEGMENT_LABELS.items()]
     _segs += [{"key": "tag:" + _t, "label": "🏷️ Tag: " + _t, "count": _n} for _t, _n in sorted(_tag_counts.items(), key=lambda x: x[0].lower())]
@@ -6938,25 +7186,57 @@ def customers(authorization: Optional[str] = Header(None), x_telegram_init_data:
 def _customers_load(admin=None):
     _own = bool(admin and admin["role"] == "owner")
     c = db()
-    rows = c.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
     out = []
-    for r in rows:
-        d = dict(r); d["tags"] = _parse_tags(d.get("tags")); lvl, pct = vip_level(c, r)
-        d["vip_level"] = lvl; d["vip_pct"] = pct; d["spent_cents"] = customer_spent(c, r["id"])
-        d["orders_count"] = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (r["id"],)).fetchone()["n"]
-        d["last_order_at"] = int(c.execute("SELECT COALESCE(MAX(COALESCE(NULLIF(completed_at,0), created_at)),0) m FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (r["id"],)).fetchone()["m"] or 0)
+    # fe: stessa popolazione canonica della Dashboard. Chi ha solo
+    # l'identita bot (aperto mini app/bot, nessuna scheda cliente) compare
+    # come utente con id negativo e bot_only=1: la UI mostra solo Scrivi,
+    # niente azioni che richiedono una scheda cliente vera.
+    for person in _canonical_people(c):
+        r = person["customer"]
+        if r is None:
+            d = {"id": -int(person["telegram_id"]), "name": person["name"],
+                 "telegram_id": person["telegram_id"], "blocked": 0,
+                 "balance_cents": 0, "credits": 0, "vip_override": None,
+                 "admin_note": "", "tags": [], "created_at": person["created_at"],
+                 "bot_only": 1}
+        else:
+            d = dict(r); d["bot_only"] = 0
+            # Duplicati stesso ID Telegram: saldo/tag/note fusi nella scheda
+            # rappresentativa, aggregati acquisti gia sommati da canonico.
+            if len(person["customer_ids"]) > 1:
+                _rows = c.execute(
+                    "SELECT * FROM customers WHERE id IN (%s)" % ",".join("?" * len(person["customer_ids"])),
+                    tuple(person["customer_ids"])).fetchall()
+                d["balance_cents"] = sum(int(x["balance_cents"] or 0) for x in _rows if "balance_cents" in x.keys())
+                _tags = []
+                for x in _rows:
+                    for _t in _parse_tags(x["tags"] if "tags" in x.keys() else ""):
+                        if _t not in _tags: _tags.append(_t)
+                d["tags"] = _tags
+                if not d.get("vip_override"):
+                    d["vip_override"] = next((x["vip_override"] for x in _rows
+                                              if "vip_override" in x.keys() and x["vip_override"]), None)
+            else:
+                d["tags"] = _parse_tags(d.get("tags"))
+        # VIP dalla spesa canonica (duplicati inclusi), override invariato.
+        _st = get_settings(c)
+        lvl = _canonical_vip_level({**person, "vip_override": d.get("vip_override")}, _st)
+        pct = max(0, min(90, {"Bronze": 0, "Silver": int(_st.get("vip_silver_pct", 5) or 0),
+                              "Gold": int(_st.get("vip_gold_pct", 10) or 0),
+                              "Platinum": int(_st.get("vip_platinum_pct", _st.get("vip_reseller_pct", 15)) or 0)}.get(lvl, 0)))
+        d["vip_level"] = lvl; d["vip_pct"] = pct
+        d["spent_cents"] = person["spent_cents"]
+        d["orders_count"] = person["orders_count"]
+        d["last_order_at"] = person["last_order_at"]
+        d["username"] = person["username"]; d["prev_identities"] = []
+        if person["telegram_id"]:
+            d["prev_identities"] = prev_identities(c, person["telegram_id"])
         if not _own:
             # Saldi, note private, VIP, spesa e crediti pannello sono dati
             # del proprietario: non viaggiano verso gli aiutanti.
             for _k in ("balance_cents", "admin_note", "vip_override", "credits", "tags",
                        "vip_level", "vip_pct", "spent_cents"):
                 d.pop(_k, None)
-        d["username"] = None; d["prev_identities"] = []
-        if r["telegram_id"]:
-            ensure_identity_tables(c)
-            _bu = c.execute("SELECT username FROM bot_users WHERE telegram_id=?", (r["telegram_id"],)).fetchone()
-            if _bu: d["username"] = _bu["username"]
-            d["prev_identities"] = prev_identities(c, r["telegram_id"])
         out.append(d)
     c.close(); return {"customers": out}
 
@@ -7757,7 +8037,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fd", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fe", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -7769,7 +8049,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fd"
+    out["version"] = "20261214fe"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -7807,14 +8087,11 @@ def _dashboard_load_inner():
     _now_it = _dtm.now(_ZIm("Europe/Rome"))
     _midnight_it = int(_dtm(_now_it.year, _now_it.month, _now_it.day, tzinfo=_ZIm("Europe/Rome")).timestamp())
     agg = c.execute("""SELECT
-      (SELECT COUNT(*) FROM (SELECT telegram_id FROM bot_users UNION SELECT telegram_id FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>'')) users,
-      (SELECT COUNT(*) FROM customers WHERE ((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'))) customers,
       (SELECT COUNT(*) FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')) orders_pending,
       (SELECT COUNT(*) FROM orders WHERE status IN ('Completato','Consegnato') AND COALESCE(payment_method,'')<>'prova') orders_completed,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') revenue_day,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') revenue_week,
       (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') revenue_month,
-      (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') buyers,
       (SELECT COALESCE(SUM(balance_cents),0) FROM customers) balances_total,
       (SELECT COUNT(*) FROM products WHERE visible=1) products_active,
       (SELECT COUNT(*) FROM products WHERE visible=1 AND stock=0) products_out,
@@ -7832,6 +8109,7 @@ def _dashboard_load_inner():
       (SELECT COUNT(*) FROM referrals WHERE bonus_paid=1) referrals_valid,
       (SELECT COALESCE(SUM(delta_cents),0) FROM balance_movements WHERE type IN ('bonus','referral')) bonus_total
     """, (_midnight_it, now - 7 * day, now - 30 * day, now, now, now + 7 * day, now - 30 * day, now - 60 * day, now - 30 * day)).fetchone()
+    _canon_people = _canonical_people(c)
     from datetime import datetime as _dt2, timedelta as _td2
     from zoneinfo import ZoneInfo as _ZI2
     _today_it = _dt2.now(_ZI2("Europe/Rome")).date()
@@ -7858,10 +8136,11 @@ def _dashboard_load_inner():
     _st_map = {r["status"]: int(r["n"] or 0) for r in _st_rows}
     _st_order = ["In attesa", "Da verificare", "Confermato", "In lavorazione", "Pronto", "Completato", "Consegnato", "Rifiutato", "Rimborsato", "Annullato"]
     orders_by_status = [{"status": s, "n": _st_map.get(s, 0)} for s in _st_order if _st_map.get(s, 0) > 0]
-    _nc_rows = c.execute("SELECT created_at FROM customers WHERE created_at>=?", (_starts14[0],)).fetchall()
     nc14 = {}
-    for _rr in _nc_rows:
-        _ts = int(_rr["created_at"] or 0)
+    for _person in _canon_people:
+        _ts = int(_person["created_at"] or 0)
+        if _ts < _starts14[0]:
+            continue
         for _i in range(13, -1, -1):
             if _ts >= _starts14[_i]:
                 nc14[_i] = nc14.get(_i, 0) + 1
@@ -7870,24 +8149,34 @@ def _dashboard_load_inner():
     top = c.execute(f"SELECT COALESCE(p.name, oi.name) name, COUNT(DISTINCT oi.order_id) q, SUM({_net_expr}) s FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name) ORDER BY q DESC, s DESC LIMIT 5").fetchall()
     top_rev = c.execute(f"SELECT COALESCE(p.name, oi.name) name, SUM({_net_expr}) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name) ORDER BY s DESC LIMIT 5").fetchall()
     expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at>? AND s.expires_at<? AND COALESCE(s.plan_label,'') NOT LIKE 'Prova%' ORDER BY s.expires_at LIMIT 10", (now, now + 7 * day)).fetchall()
-    inactive = c.execute("SELECT cu.name, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<? LIMIT 10", (now - 30 * day,)).fetchall()
+    inactive = [{"name": p["name"], "last_o": p["last_order_at"]} for p in _canon_people
+                if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day][:10]
     try:
-        _src_rows = c.execute("SELECT COALESCE(NULLIF(bu.source_channel,''),'diretto') ch, COUNT(*) n, COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM customers cu JOIN orders o ON o.customer_id=cu.id WHERE cu.telegram_id=bu.telegram_id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') THEN bu.telegram_id END) buyers FROM bot_users bu GROUP BY COALESCE(NULLIF(bu.source_channel,''),'diretto') ORDER BY n DESC LIMIT 12").fetchall()
-        sources = [{"channel": r["ch"], "users": int(r["n"] or 0), "buyers": int(r["buyers"] or 0)} for r in _src_rows]
+        _people_by_tid = {p["telegram_id"]: p for p in _canon_people if p["telegram_id"]}
+        _src_map = {}
+        for _bu in c.execute("SELECT telegram_id, COALESCE(NULLIF(source_channel,''),'diretto') ch FROM bot_users").fetchall():
+            _person = _people_by_tid.get(str(_bu["telegram_id"]))
+            if not _person:
+                continue
+            _slot = _src_map.setdefault(_bu["ch"], {"channel": _bu["ch"], "users": 0, "buyers": 0})
+            _slot["users"] += 1
+            if _person["buyer"]: _slot["buyers"] += 1
+        sources = sorted(_src_map.values(), key=lambda x: -x["users"])[:12]
     except Exception:
         sources = []
-    users = int(agg["users"] or 0); customers = int(agg["customers"] or 0)
+    users = len(_canon_people); customers = users
+    buyers = sum(1 for p in _canon_people if p["buyer"])
     data = {
         "users": users, "customers": customers,
         "orders_pending": int(agg["orders_pending"] or 0),
         "orders_completed": int(agg["orders_completed"] or 0),
         "revenue_day": int(agg["revenue_day"] or 0), "revenue_week": int(agg["revenue_week"] or 0), "revenue_month": int(agg["revenue_month"] or 0),
         "visitors": users,
-        "buyers": int(agg["buyers"] or 0),
-        "visit_pct": (min(100.0, round(100 * customers / max(1, users), 1))),
-        "buy_pct": (min(100.0, round(100 * int(agg["buyers"] or 0) / max(1, users), 1))),
-        "conversion_pct": (min(100.0, round(100 * customers / max(1, users), 1))),
-        "buyers_pct": (min(100.0, round(100 * int(agg["buyers"] or 0) / max(1, users), 1))),
+        "buyers": buyers,
+        "visit_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
+        "buy_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
+        "conversion_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
+        "buyers_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
         "top_revenue": [{"name": r["name"], "cents": int(round(float(r["s"] or 0))), "orders": int(r["n"] or 0)} for r in top_rev],
         "top_views": [{"name": r["name"], "views": int(r["views"] or 0), "orders": int(r["orders"] or 0)} for r in c.execute("SELECT p.name, p.views, (SELECT COUNT(DISTINCT oi.order_id) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=p.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') orders FROM products p WHERE COALESCE(p.views,0)>0 ORDER BY p.views DESC LIMIT 5").fetchall()],
         "pending_old": int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare') AND created_at<?", (int(time.time()) - 86400,)).fetchone()["n"] or 0),
@@ -7895,7 +8184,7 @@ def _dashboard_load_inner():
         "revenue_14d": [{"day": (_today_it - _td2(days=13 - i)).strftime("%d/%m"), "cents": r14.get(i, 0)} for i in range(14)],
         "orders_by_status": orders_by_status,
         "new_customers_14d": [{"day": (_today_it - _td2(days=13 - i)).strftime("%d/%m"), "n": nc14.get(i, 0)} for i in range(14)],
-        "balances_total": int(agg["balances_total"] or 0),
+        "balances_total": sum(int(p["balance_cents"] or 0) for p in _canon_people),
         "products_active": int(agg["products_active"] or 0),
         "products_out": int(agg["products_out"] or 0),
         "subs_active": int(agg["subs_active"] or 0),
@@ -7903,11 +8192,11 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fd", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fe", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
-        "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
-        "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
-        "inactive_90": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 90 * day,)).fetchone()["n"] or 0),
+        "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
+        "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
+        "inactive_90": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 90 * day),
         "trials_req": int(agg["trials_req"] or 0), "trials_done": int(agg["trials_done"] or 0), "trials_conv": int(agg["trials_conv"] or 0),
         "trials_done_customers": int(agg["trials_done_customers"] or 0),
         "reviews_count": int(agg["reviews_count"] or 0),
@@ -7917,7 +8206,7 @@ def _dashboard_load_inner():
         "top_products": [{"name": r["name"], "q": int(r["q"] or 0), "s": int(round(float(r["s"] or 0)))} for r in top],
         "sources": sources,
         "expiring": [dict(r) for r in expiring],
-        "inactive": [dict(r) for r in inactive],
+        "inactive": inactive,
     }
     c.close(); return data
 
@@ -7954,10 +8243,13 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
                 touches.setdefault(str(tr["telegram_id"]), []).append(dict(tr))
         except Exception:
             touches = {}
+        _canon_tids = {p["telegram_id"] for p in _canonical_people(c) if p["telegram_id"]}
     finally:
         c.close()
     out = []
     for r in rows:
+        if str(r["tid"]) not in _canon_tids:
+            continue
         if ch and r["ch"] != ch:
             continue
         name = (r["cname"] or r["fname"] or "").strip()
