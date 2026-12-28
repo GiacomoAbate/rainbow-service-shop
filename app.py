@@ -22,6 +22,33 @@ SETUP_CODE = os.environ.get("SETUP_CODE", "")
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, title="Telegram Shop")
 _PROCESS_START = time.time()
 
+# ex anti-crash (2026-12-28, exit 139 alle 11:42 con «ew» live):
+# misurato in locale, 10 immagini referral generate in parallelo fanno
+# saltare il picco RSS da 95 a 364 MB e la memoria resta trattenuta
+# nelle arene glibc dei thread. Su Render free (512 MB) quel picco,
+# sopra la base del processo, uccide l'istanza. Difese:
+# - arene malloc limitate a 2 + malloc_trim dopo ogni generazione;
+# - UNA sola generazione immagine alla volta in tutto il processo
+#   (referral e collage condividono il semaforo), con cache
+#   single-flight: richieste uguali in parallelo riusano il risultato.
+try:
+    import ctypes as _ctypes
+    _libc = _ctypes.CDLL("libc.so.6", use_errno=True)
+    _libc.mallopt(-8, 2)        # M_ARENA_MAX
+    _libc.mallopt(-3, 65536)    # M_MMAP_THRESHOLD: buffer grandi via mmap, resi subito
+except Exception:
+    _libc = None
+
+def _malloc_trim():
+    try:
+        import gc as _gc; _gc.collect()
+        if _libc is not None: _libc.malloc_trim(0)
+    except Exception:
+        pass
+
+_IMG_SEM = threading.BoundedSemaphore(1)
+_IMG_CACHE_LOCK = threading.Lock()
+
 @app.exception_handler(TimeoutError)
 def _db_timeout_handler(request, exc):
     return JSONResponse(status_code=503, content={"detail": "Database momentaneamente lento: riprova tra qualche secondo"})
@@ -2362,7 +2389,7 @@ def health_watchdog():
 def _start_expiry_job():
     try:
         import anyio
-        anyio.to_thread.current_default_thread_limiter().total_tokens = 100
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 40  # ex: 100 thread = arene/stack, picco memoria
     except Exception:
         pass
     threading.Thread(target=expiry_job, daemon=True).start()
@@ -2748,8 +2775,29 @@ _REF_CARD_CACHE = {}
 
 def _referral_card_png(code, lang="it", amount_cents=100):
     key = (code, lang, int(amount_cents or 100))
-    if key in _REF_CARD_CACHE:
-        return _REF_CARD_CACHE[key]
+    with _IMG_CACHE_LOCK:
+        hit = _REF_CARD_CACHE.get(key)
+    if hit:
+        return hit
+    if not _IMG_SEM.acquire(timeout=12):
+        raise RuntimeError("generazione immagine occupata")
+    try:
+        with _IMG_CACHE_LOCK:
+            hit = _REF_CARD_CACHE.get(key)
+        if hit:
+            return hit
+        png = _referral_card_render(code, lang, amount_cents)
+        with _IMG_CACHE_LOCK:
+            while len(_REF_CARD_CACHE) >= 16:
+                _REF_CARD_CACHE.pop(next(iter(_REF_CARD_CACHE)), None)
+            _REF_CARD_CACHE[key] = png
+        return png
+    finally:
+        _IMG_SEM.release()
+        _malloc_trim()
+
+def _referral_card_render(code, lang="it", amount_cents=100):
+    key = (code, lang, int(amount_cents or 100))
     from PIL import Image, ImageDraw, ImageFont, ImageFilter
     import io as _io, math as _math
     import qrcode as _qr
@@ -2771,7 +2819,11 @@ def _referral_card_png(code, lang="it", amount_cents=100):
     _od.ellipse([-90, -70, 150, 170], fill=(124, 58, 237, 120))
     _od.ellipse([130, 40, 360, 270], fill=(14, 116, 233, 105))
     _od.ellipse([40, 250, 250, 460], fill=(233, 180, 76, 62))
-    img = Image.alpha_composite(img.convert("RGBA"), _ov.filter(ImageFilter.GaussianBlur(28)).resize((W, H))).convert("RGB")
+    # ex: bagliori composti a mezza risoluzione poi ingranditi (sfondo
+    # morbido, nessuna differenza visibile, un quarto della memoria)
+    _bg = img.resize((W // 2, H // 2)).convert("RGBA")
+    img = Image.alpha_composite(_bg, _ov.filter(ImageFilter.GaussianBlur(28)).resize((W // 2, H // 2))).convert("RGB").resize((W, H))
+    del _bg, _ov
     dr = ImageDraw.Draw(img, "RGBA")
     # stelline deterministiche
     for i in range(110):
@@ -2846,8 +2898,7 @@ def _referral_card_png(code, lang="it", amount_cents=100):
     for i, col in enumerate(_rb):
         dr.rounded_rectangle([86 + i * _seg, H - 34, 86 + (i + 1) * _seg - 6, H - 26], radius=4, fill=col + (255,))
     _buf = _io.BytesIO(); img.save(_buf, "PNG", compress_level=6); _png = _buf.getvalue()  # ew: optimize=True era lento
-    if len(_REF_CARD_CACHE) > 40: _REF_CARD_CACHE.clear()
-    _REF_CARD_CACHE[key] = _png
+    del img, dr
     return _png
 
 @app.get("/api/referral-card.png")
@@ -3573,7 +3624,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ew", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ex", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5432,8 +5483,10 @@ def _daily_logo(url):
     url = str(url or "").strip()
     if not url.startswith("https://"):
         return None
-    if url in _DAILY_LOGO_CACHE:
-        return _DAILY_LOGO_CACHE[url]
+    with _IMG_CACHE_LOCK:
+        hit = _DAILY_LOGO_CACHE.get(url, False)
+    if hit is not False:
+        return hit.copy() if hit is not None else None
     out = None
     try:
         import httpx as _hx
@@ -5442,24 +5495,74 @@ def _daily_logo(url):
                 _buf = b""
                 for _chunk in _r.iter_bytes(65536):
                     _buf += _chunk
-                    if len(_buf) > 512 * 1024:
+                    if len(_buf) > 256 * 1024:  # ex: tetto byte dimezzato
                         _buf = b""; break
                 if _buf:
                     from PIL import Image as _Im
                     import io as _io
-                    _im = _Im.open(_io.BytesIO(_buf)); _im.load()
-                    _im.thumbnail((256, 256)); out = _im.convert("RGBA")
+                    _im = _Im.open(_io.BytesIO(_buf))
+                    # ex: tetto pixel PRIMA della decodifica piena: un PNG
+                    # piccolo ma enorme (decompression bomb) non deve mai
+                    # allocare centinaia di MB nel processo.
+                    if _im.width > 2048 or _im.height > 2048 or _im.width * _im.height > 1500000:
+                        _im.close(); raise ValueError("logo troppo grande")
+                    try: _im.draft("RGBA", (256, 256))
+                    except Exception: pass
+                    _im.load(); _im.thumbnail((256, 256))
+                    out = _im.convert("RGBA"); _im.close()
     except Exception:
         out = None
-    if len(_DAILY_LOGO_CACHE) > 60:
-        _DAILY_LOGO_CACHE.clear()
-    _DAILY_LOGO_CACHE[url] = out
-    return out
+    with _IMG_CACHE_LOCK:
+        while len(_DAILY_LOGO_CACHE) >= 40:
+            _DAILY_LOGO_CACHE.pop(next(iter(_DAILY_LOGO_CACHE)), None)
+        _DAILY_LOGO_CACHE[url] = out
+    return out.copy() if out is not None else None
 
 _DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Champions League", "Europa League", "Conference League", "NBA", "Eurolega", "ATP", "WTA", "Formula 1", "MotoGP"]
 _DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Supercoppa Italiana": "IT", "Premier League": "EN", "FA Cup": "EN", "La Liga": "ES", "Copa del Rey": "ES", "Bundesliga": "DE", "DFB-Pokal": "DE", "Ligue 1": "FR", "Coupe de France": "FR", "Champions League": "EU", "Europa League": "EU", "Conference League": "EU", "NBA": "US", "Eurolega": "EU", "ATP": "EU", "WTA": "EU", "Formula 1": "EU", "MotoGP": "EU"}
 
+_DAILY_COLLAGE_CACHE = {}
+
 def _daily_collage_png(st, style=None):
+    """ex: wrapper anti-crash. Una generazione alla volta (semaforo
+    condiviso col referral) e cache per giorno/stile/eventi: anteprima
+    Admin (due stili), invio di prova e post automatico riusano la
+    stessa immagine invece di rigenerare poster 1080x~3100 in parallelo.
+    Occupato oltre il timeout -> None, il post parte solo testo."""
+    try:
+        ms, now, _tz = _daily_events(st)
+    except Exception:
+        return None
+    if not ms:
+        return None
+    _style = "elegant" if str(style or (st or {}).get("daily_post_style") or "neon") == "elegant" else "neon"
+    _key = (now.strftime("%Y-%m-%d"), _style,
+            tuple((int(m.get("ts") or 0), str(m.get("teams") or ""), str(m.get("comp") or ""),
+                   str(m.get("hb") or ""), str(m.get("ab") or ""), str(m.get("lb") or "")) for m in ms[:24]))
+    with _IMG_CACHE_LOCK:
+        hit = _DAILY_COLLAGE_CACHE.get(_key)
+    if hit:
+        return hit
+    if not _IMG_SEM.acquire(timeout=20):
+        print("COLLAGE SKIP: generazione immagine occupata", flush=True)
+        return None
+    try:
+        with _IMG_CACHE_LOCK:
+            hit = _DAILY_COLLAGE_CACHE.get(_key)
+        if hit:
+            return hit
+        png = _daily_collage_render(st, style=_style)
+        if png:
+            with _IMG_CACHE_LOCK:
+                while len(_DAILY_COLLAGE_CACHE) >= 4:
+                    _DAILY_COLLAGE_CACHE.pop(next(iter(_DAILY_COLLAGE_CACHE)), None)
+                _DAILY_COLLAGE_CACHE[_key] = png
+        return png
+    finally:
+        _IMG_SEM.release()
+        _malloc_trim()
+
+def _daily_collage_render(st, style=None):
     """PNG poster eventi di oggi o None (fallback testo).
 
     Basi fedeli alle prove approvate da Giacomo (2026-12-27 sera):
@@ -5753,7 +5856,7 @@ def _daily_collage_png(st, style=None):
             for i, col in enumerate([(255, 0, 150), (0, 190, 255)]):
                 _pts = [(x, H - 26 + 18 * _math.sin(x / 130 + i * 2)) for x in range(0, W + 1, 24)]
                 dr.line(_pts, fill=col + (170,), width=5)
-        buf = _io.BytesIO(); img.save(buf, "PNG", optimize=True); data = buf.getvalue()
+        buf = _io.BytesIO(); img.save(buf, "PNG", compress_level=6); data = buf.getvalue()  # ex: optimize=True costava memoria/tempo
         return data if 0 < len(data) < 9 * 1024 * 1024 else None
     except Exception:
         return None
@@ -6931,7 +7034,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ew", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ex", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -6943,7 +7046,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ew"
+    out["version"] = "20261214ex"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -7081,7 +7184,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ew", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ex", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 30 * day,)).fetchone()["n"] or 0),
         "inactive_60": int(c.execute("SELECT COUNT(*) n FROM (SELECT cu.id, MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at)) last_o FROM customers cu JOIN orders o ON o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY cu.id HAVING MAX(COALESCE(NULLIF(o.completed_at,0), o.created_at))<?)", (now - 60 * day,)).fetchone()["n"] or 0),
