@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214fo") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fp") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -498,12 +498,12 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     """
     if not _USERNAME_BACKFILL_LOCK.acquire(blocking=False):
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="already_running")
-        print(f"Username backfill fo (20261214fo): reason={reason} skipped_run=already_running", flush=True)
+        print(f"Username backfill fo (20261214fp): reason={reason} skipped_run=already_running", flush=True)
         return 0
     try:
         if not TOKEN:
             _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="no_token")
-            print(f"Username backfill fo (20261214fo): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
+            print(f"Username backfill fo (20261214fp): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
             return 0
         _chats = _backfill_chats()
         c = db()
@@ -684,7 +684,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
         _reason_txt = ",".join(f"{k}:{_reasons[k]}" for k in sorted(_reasons)) or "none"
         _USERNAME_BACKFILL_LAST.update(ok=True, candidates=len(_todo),
                                        checked_calls=_checked_calls, error="")
-        print(f"Username backfill fo (20261214fo): reason={reason} force={1 if force else 0} "
+        print(f"Username backfill fo (20261214fp): reason={reason} force={1 if force else 0} "
               f"candidates={len(_todo)} candidates_all={_candidates_all} chats={len(_chats)} "
               f"attempted={_attempted} checked_calls={_checked_calls} recovered={_found} "
               f"skipped={_skipped_candidates} remaining={_remaining} cleared_markers={_cleared} "
@@ -693,7 +693,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     except Exception as _e:
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0,
                                        error=type(_e).__name__)
-        print(f"Username backfill fo (20261214fo): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
+        print(f"Username backfill fo (20261214fp): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
         return 0
     finally:
         _USERNAME_BACKFILL_LOCK.release()
@@ -802,7 +802,7 @@ def record_user(user, start_payload="", chat_type="private"):
             if referrer and referrer["telegram_id"] != tid:
                 c.execute("CREATE TABLE IF NOT EXISTS referrals(id INTEGER PRIMARY KEY, referrer_telegram_id TEXT NOT NULL, referred_telegram_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending', bonus_paid INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)")
                 _has_ref = c.execute("SELECT COUNT(*) n FROM referrals WHERE referred_telegram_id=?", (tid,)).fetchone()["n"]
-                _has_buy = c.execute("SELECT COUNT(*) n FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova'", (tid,)).fetchone()["n"]
+                _has_buy = c.execute("SELECT COUNT(*) n FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova'", (tid,)).fetchone()["n"]
                 if not _has_ref and not _has_buy:
                     c.execute("INSERT OR IGNORE INTO referrals(referrer_telegram_id,referred_telegram_id,created_at) VALUES(?,?,?)", (referrer["telegram_id"], tid, int(time.time())))
         c.commit(); c.close()
@@ -821,12 +821,15 @@ def vip_of(cust):
     try:
         c = db()
         st = settings()
-        spent = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (cust["id"],)).fetchone()["s"]
+        spent = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (cust["id"],)).fetchone()["s"]
         c.close()
         if cust["vip_override"]: return ("Platinum" if cust["vip_override"] == "Reseller" else cust["vip_override"]), spent
-        if spent >= int(st.get("vip_platinum_cents", 50000)): return "Platinum", spent
-        if spent >= int(st.get("vip_gold_cents", 15000)): return "Gold", spent
-        if spent >= int(st.get("vip_silver_cents", 5000)): return "Silver", spent
+        def _vi(k, d):
+            try: return int(float(str(st.get(k, d)).replace(",", ".")))
+            except Exception: return d
+        if spent >= _vi("vip_platinum_cents", 50000): return "Platinum", spent
+        if spent >= _vi("vip_gold_cents", 15000): return "Gold", spent
+        if spent >= _vi("vip_silver_cents", 5000): return "Silver", spent
         return "Bronze", spent
     except Exception:
         return "Bronze", 0
@@ -846,7 +849,7 @@ def profile_text(user):
     try:
         c = db()
         subs = c.execute("SELECT product_name, expires_at FROM subscriptions WHERE customer_id=? AND status='active' ORDER BY expires_at", (cust["id"],)).fetchall()
-        n_orders = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') AND COALESCE(payment_method,'')<>'prova'", (cust["id"],)).fetchone()["n"]
+        n_orders = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rimborsato') AND COALESCE(payment_method,'')<>'prova'", (cust["id"],)).fetchone()["n"]
         c.close()
     except Exception:
         subs, n_orders = [], 0
@@ -986,7 +989,7 @@ def export_csv(chat_id):
             try: return _dtc.fromtimestamp(int(ts or 0), _zic("Europe/Rome")).strftime("%Y-%m-%d %H:%M")
             except Exception: return time.strftime("%Y-%m-%d %H:%M", time.localtime(int(ts or 0)))
         c = db()
-        cust = c.execute("SELECT c.id, c.name, c.telegram_id, b.username, c.blocked, COUNT(CASE WHEN o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' THEN o.id END) orders, COALESCE(SUM(CASE WHEN o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' THEN o.total_cents ELSE 0 END),0) spent FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id LEFT JOIN orders o ON o.customer_id=c.id GROUP BY c.id ORDER BY c.id").fetchall()
+        cust = c.execute("SELECT c.id, c.name, c.telegram_id, b.username, c.blocked, COUNT(CASE WHEN o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova' THEN o.id END) orders, COALESCE(SUM(CASE WHEN o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova' THEN o.total_cents ELSE 0 END),0) spent FROM customers c LEFT JOIN bot_users b ON b.telegram_id=c.telegram_id LEFT JOIN orders o ON o.customer_id=c.id GROUP BY c.id ORDER BY c.id").fetchall()
         ords = c.execute("SELECT o.id, o.public_code, o.customer_name, o.total_cents, o.status, o.payment_method, o.created_at FROM orders o ORDER BY o.id").fetchall()
         c.close()
         _b1 = _io.StringIO(); _w1 = _csv.writer(_b1, delimiter=";")
@@ -994,7 +997,7 @@ def export_csv(chat_id):
         for r in cust: _w1.writerow([r["id"], _safe(r["name"]), r["telegram_id"] or "", _safe(r["username"] or ""), r["blocked"], r["orders"], f"{r['spent']/100:.2f}"])
         _b2 = _io.StringIO(); _w2 = _csv.writer(_b2, delimiter=";")
         _w2.writerow(["ordine", "cliente", "totale_eur", "stato", "pagamento", "data"])
-        for r in ords: _w2.writerow([r["public_code"] or r["id"], _safe(r["customer_name"]), f"{r['total_cents']/100:.2f}", r["status"], r["payment_method"] or "", _fdt(r["created_at"])])
+        for r in ords: _w2.writerow([r["public_code"] or r["id"], _safe(r["customer_name"]), f"{r['total_cents']/100:.2f}", _canon_status_bot(r["status"]), r["payment_method"] or "", _fdt(r["created_at"])])
         send_document(chat_id, "clienti.csv", _b1.getvalue(), "📋 Lista clienti")
         send_document(chat_id, "ordini.csv", _b2.getvalue(), "📦 Lista ordini")
     except Exception:
@@ -1004,7 +1007,7 @@ def stats_alert_text():
     try:
         c = db()
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
-        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
+        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
         nu = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
         _canon = _canonical_counts_bot(c); cu = _canon["buyers"]; ut = _canon["users"]
         c.close()
@@ -1180,7 +1183,11 @@ def lang_of(user):
     lc = ((user or {}).get("language_code") or "it").lower()
     return "en" if lc.startswith("en") else "it"
 
-STATUS_EN = {'In attesa':'Pending','Da verificare':'To verify','Confermato':'Confirmed','In lavorazione':'Processing','Pronto':'Ready','Completato':'Completed','Consegnato':'Delivered','Rifiutato':'Rejected','Annullato':'Cancelled','Rimborsato':'Refunded'}
+STATUS_EN = {'In attesa':'Pending','Da verificare':'To verify','In lavorazione':'Processing','Completato':'Completed','Annullato':'Cancelled','Rimborsato':'Refunded'}
+_LEGACY_STATUS_BOT = {'Confermato':'In lavorazione','Pronto':'In lavorazione','Consegnato':'Completato','Rifiutato':'Annullato','Nuovo':'In attesa'}
+def _canon_status_bot(v):
+    v = str(v or '').strip()
+    return _LEGACY_STATUS_BOT.get(v, v)
 
 def faq_blocks(user):
     _st = settings(); _en = lang_of(user) == "en"
@@ -1344,7 +1351,7 @@ def my_orders(telegram_id, lang="it"):
         rows = c.execute("SELECT o.id,o.public_code,o.total_cents,o.status FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? ORDER BY o.id DESC LIMIT 10", (str(telegram_id),)).fetchall()
         c.close()
         if not rows: return ("📦 You have no orders yet. Open the catalog to place your first order." if lang == "en" else "📦 Non hai ancora ordini. Apri il catalogo per fare il primo ordine.")
-        return ("📦 <b>Your orders</b>\n\n" if lang == "en" else "📦 <b>I tuoi ordini</b>\n\n") + "\n".join(f"{'Order' if lang=='en' else 'Ordine'} #{r['public_code'] or r['id']}: {eur(r['total_cents'])} — {html.escape(STATUS_EN.get(r['status'], r['status']) if lang=='en' else r['status'])}" for r in rows)
+        return ("📦 <b>Your orders</b>\n\n" if lang == "en" else "📦 <b>I tuoi ordini</b>\n\n") + "\n".join(f"{'Order' if lang=='en' else 'Ordine'} #{r['public_code'] or r['id']}: {eur(r['total_cents'])} — {html.escape(STATUS_EN.get(_canon_status_bot(r['status']), _canon_status_bot(r['status'])) if lang=='en' else _canon_status_bot(r['status']))}" for r in rows)
     except Exception:
         return "Apri il negozio per vedere i tuoi ordini."
 
@@ -1352,7 +1359,7 @@ def stats_text():
     try:
         c = db()
         p = c.execute("SELECT COUNT(*) n FROM products WHERE visible=1").fetchone()["n"]
-        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
+        o = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' THEN total_cents ELSE 0 END),0) s FROM orders").fetchone()
         _canon = _canonical_counts_bot(c); ut = _canon["users"]; cu = _canon["buyers"]
         c.close()
         return ("📊 <b>Statistiche negozio</b>\n\n"
@@ -1509,34 +1516,34 @@ def handle_callback(cq):
     role = admin_role(user.get("id"))
     # dn: per i pulsanti ordine la risposta la danno i rami ord* (Telegram
     # accetta una sola answerCallbackQuery: la seconda, con l'esito, si perdeva).
-    if not data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
+    if not data.startswith(("ordok_", "orddone_", "ordcanc_", "ordref_", "orddoneok_", "ordcancok_", "ordrefok_", "ordkeep_")):
         api_call("answerCallbackQuery", {"callback_query_id": cq.get("id")})
     if not chat: return
     if str((msg0.get("chat") or {}).get("type") or "") in ("group", "supergroup"):
         threading.Thread(target=capture_group_identity, args=(user, msg0.get("chat") or {}), daemon=True).start()
     else:
         threading.Thread(target=record_user, args=(user, "", (msg0.get("chat") or {}).get("type") or "private"), daemon=True).start()
-    if data.startswith(("ordok_", "orddone_", "ordcanc_", "orddoneok_", "ordcancok_", "ordkeep_")):
+    if data.startswith(("ordok_", "orddone_", "ordcanc_", "ordref_", "orddoneok_", "ordcancok_", "ordrefok_", "ordkeep_")):
         _oid = data.split("_", 1)[1]
         _act = data.split("_")[0]
         if not (role == "owner" or "orders" in admin_perms(user.get("id"))):
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⛔ Non hai il permesso per gestire gli ordini", "show_alert": True}); return
-        if _act in ("orddone", "ordcanc"):
+        if _act in ("orddone", "ordcanc", "ordref"):
             _cur_st = ""
             try:
                 _cc = db(); _orow = _cc.execute("SELECT status FROM orders WHERE id=?", (int(_oid),)).fetchone(); _cc.close()
-                _cur_st = _orow["status"] if _orow else ""
+                _cur_st = {"Confermato":"In lavorazione","Pronto":"In lavorazione","Consegnato":"Completato","Rifiutato":"Annullato","Nuovo":"In attesa"}.get(_orow["status"], _orow["status"]) if _orow else ""
             except Exception: pass
             if _act == "orddone" and _cur_st == "Completato":
                 api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Ordine già completato ✅", "show_alert": True}); return
-            if _act == "orddone" and _cur_st == "Consegnato":
-                api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Ordine già consegnato ✅", "show_alert": True}); return
-            if _act == "ordcanc" and _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
+            if _act in ("ordcanc", "ordref") and _cur_st in ("Annullato", "Rimborsato"):
                 api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "Ordine già " + _cur_st.lower(), "show_alert": True}); return
-            if _act == "orddone" and _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
+            if _act == "orddone" and _cur_st in ("Annullato", "Rimborsato"):
                 _q = "🎉 Ri-completare l'ordine #" + _ocode(_oid) + " (ora " + _cur_st.lower() + ")? Il saldo usato verrà riaddebitato, lo stock ri-prenotato e il servizio riattivato."
             elif _act == "orddone":
                 _q = "🎉 Completare l'ordine #" + _ocode(_oid) + "? Il servizio verrà attivato o rinnovato per il cliente."
+            elif _act == "ordref":
+                _q = "↩️ Rimborsare l'ordine #" + _ocode(_oid) + "? Il servizio verrà disattivato e il saldo usato restituito al cliente."
             else:
                 _q = "❌ Annullare l'ordine #" + _ocode(_oid) + "? Se il cliente ha usato il saldo, gli verrà rimborsato."
             _kbq = {"inline_keyboard": [[{"text": "✅ Sì, continua", "callback_data": _act + "ok_" + _oid}, {"text": "⬅️ No, lascia così", "callback_data": "ordkeep_" + _oid}]]}
@@ -1548,17 +1555,17 @@ def handle_callback(cq):
             _cur_st = ""
             try:
                 _cc = db(); _orow = _cc.execute("SELECT status FROM orders WHERE id=?", (int(_oid),)).fetchone(); _cc.close()
-                _cur_st = _orow["status"] if _orow else ""
+                _cur_st = {"Confermato":"In lavorazione","Pronto":"In lavorazione","Consegnato":"Completato","Rifiutato":"Annullato","Nuovo":"In attesa"}.get(_orow["status"], _orow["status"]) if _orow else ""
             except Exception: pass
-            if _cur_st in ("Annullato", "Rifiutato", "Rimborsato"):
+            if _cur_st in ("Annullato", "Rimborsato"):
                 _kb0 = {"inline_keyboard": [[{"text": "🎉 Ri-completa", "callback_data": "orddone_" + _oid}]]}
-            elif _cur_st in ("Completato", "Consegnato"):
-                _kb0 = {"inline_keyboard": [[{"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
+            elif _cur_st == "Completato":
+                _kb0 = {"inline_keyboard": [[{"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}, {"text": "↩️ Rimborsa", "callback_data": "ordref_" + _oid}]]}
             else:
-                _kb0 = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
-            edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "").split("\n\n🎉 Completare")[0].split("\n\n❌ Annullare")[0], _kb0, has_photo)
+                _kb0 = {"inline_keyboard": [[{"text": "✅ Presa in carico", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
+            edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "").split("\n\n🎉 Completare")[0].split("\n\n❌ Annullare")[0].split("\n\n↩️ Rimborsare")[0], _kb0, has_photo)
             return
-        _st = {"ordok": "Confermato", "orddoneok": "Completato", "ordcancok": "Annullato"}[_act]
+        _st = {"ordok": "In lavorazione", "orddoneok": "Completato", "ordcancok": "Annullato", "ordrefok": "Rimborsato"}[_act]
         # Instant feedback: the message changes the moment the button is
         # tapped; the database work follows right behind it.
         edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "") + "\n\n⏳ <b>Aggiorno l'ordine…</b>", None, has_photo)
@@ -1569,7 +1576,7 @@ def handle_callback(cq):
             _orig = (msg0.get("text") or msg0.get("caption") or "")
             _kb2 = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
             _extra = ""
-            if _st == "Confermato":
+            if _st == "In lavorazione":
                 try:
                     _cc2 = db(); _pm = _cc2.execute("SELECT payment_method FROM orders WHERE id=?", (int(_oid),)).fetchone(); _cc2.close()
                     if _pm and str(_pm["payment_method"] or "") == "prova":
@@ -1581,7 +1588,7 @@ def handle_callback(cq):
             _det = getattr(e, "detail", None) or str(e)
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⚠️ " + str(_det)[:180], "show_alert": True})
             # dn: ripristina messaggio e pulsanti: mai un messaggio morto.
-            _kb_err = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
+            _kb_err = {"inline_keyboard": [[{"text": "✅ Presa in carico", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
             edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "") + "\n\n⚠️ <b>Non riuscito:</b> " + html.escape(str(_det)[:200]) + "\nRiprova con i pulsanti qui sotto.", _kb_err, has_photo)
         return
     if data == "orders":
@@ -1589,7 +1596,7 @@ def handle_callback(cq):
         _rows = []
         try:
             _c = db()
-            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.plan_days, oi.plan_label, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status IN ('Completato','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
+            _items = _c.execute("SELECT oi.product_id, oi.duration_days, oi.plan_days, oi.plan_label, oi.name FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND o.status IN ('Completato') AND COALESCE(o.payment_method,'')<>'prova' AND oi.product_id IS NOT NULL ORDER BY o.id DESC LIMIT 4", (str(user.get("id")),)).fetchall()
             _c.close()
             _seen = set()
             for _it in _items:
@@ -2002,7 +2009,7 @@ def run_bot():
                                 _ochat = (_orow["chat_id"] or _orow["telegram_id"]) if _orow else None
                                 _amt = _c.execute("SELECT total_cents - COALESCE(balance_used_cents,0) due FROM orders WHERE id=?", (_o["id"],)).fetchone()
                                 if _ochat and _notify_owner:
-                                    _kbp = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": "ordok_" + str(_o["id"])}, {"text": "🎉 Completa", "callback_data": "orddone_" + str(_o["id"])}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + str(_o["id"])}]]}
+                                    _kbp = {"inline_keyboard": [[{"text": "✅ Presa in carico", "callback_data": "ordok_" + str(_o["id"])}, {"text": "🎉 Completa", "callback_data": "orddone_" + str(_o["id"])}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + str(_o["id"])}]]}
                                     api_call("sendPhoto", {"chat_id": _ochat, "photo": _fid, "caption": f"📎 <b>Prova di pagamento</b> — ordine #{_ocode(_o['id'])} · da incassare {eur(_amt['due'] if _amt else 0)}", "parse_mode": "HTML", "reply_markup": _kbp})
                                 send(chat, ((f"✅ Updated payment proof for order #{_ocode(_o['id'])}. We will check it soon!" if _updated else f"✅ Payment proof received for order #{_ocode(_o['id'])}. We will check it soon!") if _en else (f"✅ Prova di pagamento aggiornata per l'ordine #{_ocode(_o['id'])}. La verifichiamo presto!" if _updated else f"✅ Prova di pagamento ricevuta per l'ordine #{_ocode(_o['id'])}. La verifichiamo presto!")))
                             else:
@@ -2032,8 +2039,8 @@ def run_bot():
                             from datetime import datetime as _dtn
                             from zoneinfo import ZoneInfo as _zin
                             _mid = int(_dtn.now(_zin("Europe/Rome")).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
-                            _o = _c.execute("SELECT COUNT(*) n FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (_mid,)).fetchone()
-                            _inc = _c.execute("SELECT COALESCE(SUM(total_cents),0) tot FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (_mid,)).fetchone()
+                            _o = _c.execute("SELECT COUNT(*) n FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rimborsato')", (_mid,)).fetchone()
+                            _inc = _c.execute("SELECT COALESCE(SUM(total_cents),0) tot FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (_mid,)).fetchone()
                             _p = _c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
                             _e = _c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at>? AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (_now, _now + 3*86400)).fetchone()["n"]
                             try:
