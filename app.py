@@ -184,17 +184,73 @@ def _cache_bust(*keys):
         else:
             _resp_cache.pop(k, None); _cache_gen[k] = _cache_gen.get(k, 0) + 1
 
+# fl: segnale DB-ready canonico, definito prima di ogni utilizzatore.
+# Prima _DB_READY nasceva centinaia di righe sotto _cached_swr e il
+# percorso "DB non pronto" poteva esplodere in NameError (fallback
+# non definito) nei thread di avvio/watchdog prima del DB READY.
+_DB_READY = threading.Event()
+_DB_INIT_LOCK = threading.Lock()
+_DB_INIT_STARTED = [False]
+_FALLBACK_STARTED = [False]
+def _sync_db_ready(force=False):
+    """Allinea evento app e flag dbconn: una sola verita' di startup.
+    Se uno dei due dice pronto (o force dopo init_db), entrambi lo
+    dicono; mai eccezioni verso i thread chiamanti."""
+    try:
+        import dbconn as _dbc_sync
+        _dbc_ready = bool(_dbc_sync.startup_complete())
+    except BaseException:
+        _dbc_sync = None; _dbc_ready = False
+    _app_ready = _DB_READY.is_set()
+    if force or _app_ready or _dbc_ready:
+        if not _app_ready:
+            _DB_READY.set()
+        if _dbc_sync is not None and not _dbc_ready:
+            try: _dbc_sync.mark_startup_complete()
+            except BaseException: pass
+        return True
+    return False
+def _fallback_loop(max_rounds=None, interval=2.0, sleep_fn=None):
+    """Watchdog di avvio in sola memoria: sincronizza il segnale
+    DB-ready finche' init non finisce, poi esce. Non tocca il DB
+    (Neon puo' dormire), non solleva mai: errori loggati puliti e
+    riprova, cosi' un NameError/errore raro non uccide il thread."""
+    _sleep = sleep_fn or time.sleep
+    _rounds = 0; _last_log = 0.0
+    while max_rounds is None or _rounds < max_rounds:
+        _rounds += 1
+        try:
+            if _sync_db_ready():
+                return True
+        except BaseException as _fb_e:  # difensivo: _sync gia' non solleva
+            _now = time.time()
+            if _now - _last_log >= 60:
+                _last_log = _now
+                print(f"FALLBACK DB-READY: sincronizzazione rimandata ({_fb_e!r})", flush=True)
+        if max_rounds is not None and _rounds >= max_rounds:
+            break
+        try: _sleep(interval)
+        except BaseException: pass
+    return _DB_READY.is_set()
+def _start_fallback_loop():
+    with _DB_INIT_LOCK:
+        if _FALLBACK_STARTED[0]: return
+        _FALLBACK_STARTED[0] = True
+    threading.Thread(target=_fallback_loop, daemon=True).start()
+
 _swr_busy = set()
 _swr_lock = threading.Lock()
 _swr_sem = threading.Semaphore(1)  # fa: un solo refresh SWR alla volta
 _swr_events = {}
-def _cached_swr(key, ttl, fn):
+_SWR_NO_FALLBACK = object()
+def _cached_swr(key, ttl, fn, fallback=_SWR_NO_FALLBACK):
     # Serve la copia in memoria subito (anche se scaduta) e la aggiorna in
     # sottofondo: l'avvio non aspetta mai il database per questi dati.
     hit = _resp_cache.get(key)
-    _ready = globals().get("_DB_READY")
-    if _ready is not None and not _ready.is_set():
-        return hit[1] if hit else fallback
+    if not _sync_db_ready():
+        if hit: return hit[1]
+        if fallback is not _SWR_NO_FALLBACK: return fallback
+        raise HTTPException(503, "Database in avvio: riprova tra qualche secondo")
     if hit:
         if time.time() - hit[0] >= ttl:
             with _swr_lock:
@@ -453,9 +509,6 @@ def db():
 # overlap. init_db gira in background con retry; finche non finisce
 # health dice "starting", boot e degradato da memoria e i job DB
 # aspettano. La correzione pool fc resta intatta sotto.
-_DB_READY = threading.Event()
-_DB_INIT_LOCK = threading.Lock()
-_DB_INIT_STARTED = [False]
 _DDL_LOCK = threading.Lock()
 _DDL_QUEUE = []
 _DDL_WORKER_ON = [False]
@@ -522,7 +575,8 @@ def _alter_or_queue(c, sql):
         return _queue_ddl(sql)
 def _after_db_ready(fn):
     def _run():
-        _DB_READY.wait()
+        while not _sync_db_ready():
+            _DB_READY.wait(timeout=5)
         return fn()
     return _run
 
@@ -1190,12 +1244,7 @@ def _init_db_background():
                 _dbc_mig.migrate_to_pg()
             except BaseException as _mig_e:
                 print("PG MIGRATION errore:", _mig_e, flush=True)
-            try:
-                import dbconn as _dbc_ready
-                _dbc_ready.mark_startup_complete()
-            except Exception:
-                pass
-            _DB_READY.set()
+            _sync_db_ready(force=True)
             print("DB READY: init completata in background (fd)", flush=True)
             return
         except BaseException as _init_e:
@@ -1213,6 +1262,7 @@ def _start_db_init():
         if _DB_INIT_STARTED[0]: return
         _DB_INIT_STARTED[0] = True
     threading.Thread(target=_init_db_background, daemon=True).start()
+    _start_fallback_loop()
 _start_db_init()
 
 def hash_pin(pin: str) -> str:
@@ -2964,7 +3014,10 @@ def health_watchdog():
                     ochat = OWNER_CHAT_ID or ((orow["chat_id"] or orow["telegram_id"]) if orow else "")
                 except Exception:
                     ochat = OWNER_CHAT_ID
-                if ochat: notify_telegram(ochat, "⚠️ <b>Avviso tecnico negozio</b>\n\nIl database non risponde da alcuni minuti: i clienti potrebbero vedere caricamenti lenti. Sto già riprovando in automatico; se il problema continua, potrebbe servire un riavvio da Render.")
+                if ochat:
+                    try: notify_telegram(ochat, "⚠️ <b>Avviso tecnico negozio</b>\n\nIl database non risponde da alcuni minuti: i clienti potrebbero vedere caricamenti lenti. Sto già riprovando in automatico; se il problema continua, potrebbe servire un riavvio da Render.")
+                    except BaseException as _wd_e:
+                        print(f"WATCHDOG: avviso non inviato ({_wd_e!r})", flush=True)
             if fails >= 3: fails = 0
 
 @app.on_event("startup")
@@ -3721,11 +3774,10 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     for i, col in enumerate(_rb):
         dr.rounded_rectangle([110 + i * _seg, H - 34, 110 + (i + 1) * _seg - 8, H - 30], radius=3, fill=col + (220,))
     _buf = _io.BytesIO(); img.save(_buf, "PNG", compress_level=6); _png = _buf.getvalue()
-    del img, dr
     return _png
 
 
-_REF_CARD_VERSION = "20261214fk"
+_REF_CARD_VERSION = "20261214fl"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -3756,7 +3808,7 @@ def _referral_caption(code, lang="it", amount_cents=100):
             f'🔗 <b><a href="{link}">{link}</a></b>\n\n'
             "✨ Apri Telegram, avvia il bot e buona visione!")
 
-def _send_referral_photo(chat_id, png, caption, link, en=False):
+def _send_referral_photo(chat_id, png, caption, link, en=False, _detail=None, channel=None):
     """sendPhoto referral in chat col bot. Riprova solo su 429 (risposta
     certa): un retry su rete ambigua potrebbe duplicare la foto."""
     if not BOT_TOKEN or not chat_id or not png or len(caption or "") > 1024:
@@ -3778,7 +3830,7 @@ def _send_referral_photo(chat_id, png, caption, link, en=False):
                     _detail.clear(); _detail.update({"code": _r.status_code, "description": "sendPhoto 5xx: esito ignoto", "parameters": {}, "unknown": True})
                 return False
             if _detail is not None:
-                _detail.clear(); _detail.update(_tg_error(_r)); _tg_log_error("sendPhoto", channel, _detail)
+                _detail.clear(); _detail.update(_tg_error(_r)); _tg_log_error("sendPhoto", channel if channel is not None else chat_id, _detail)
             if _r.status_code == 429 and _try == 0:
                 try:
                     _wait = min(10, int((_r.json().get("parameters") or {}).get("retry_after") or 2))
@@ -4142,7 +4194,7 @@ def ping():
 
 @app.get("/api/health")
 def health():
-    if not _DB_READY.is_set():
+    if not _sync_db_ready():
         return JSONResponse({"ok": False, "db": "starting"}, status_code=503)
     # Segnala anche la salute del database (controllo leggero, in cache 30s):
     # il monitoraggio esterno puo cosi accorgersi di un database inceppato.
@@ -4663,7 +4715,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     # parallelo: il tempo di avvio e quello della parte piu lenta, non la somma.
     from concurrent.futures import ThreadPoolExecutor
     _t0 = time.perf_counter()
-    if _DB_READY.is_set():
+    if _sync_db_ready():
         admin, tg = current_admin(authorization, x_telegram_init_data)
     else:
         # fd: durante init niente lookup DB: boot degradato immediato,
@@ -4699,14 +4751,14 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         # annidati che sommano thread in attesa sul pool DB.
         if _set_ok:
             _vals["settings"] = _swr_peek("settings", 60, _settings_load, _swr_last("settings", {}))
-        elif not _DB_READY.is_set():
+        elif not _sync_db_ready():
             _vals["settings"] = _swr_last("settings", {})
         else:
             _sv, _set_ok = _bounded_cold_load("settings", _settings_load, 2.5)
             _vals["settings"] = _sv if _set_ok else _swr_last("settings", {})
         if _prod_ok:
             _vals["products"] = _swr_peek(_pkey, 30 if _is_owner else 60, _pfn, _swr_last("products_pub", {"products": []}) if _is_owner else {"products": []})
-        elif not _DB_READY.is_set():
+        elif not _sync_db_ready():
             _vals["products"] = {"products": []}
         else:
             _pv2, _prod_ok = _bounded_cold_load(_pkey, _pfn, 2.5)
@@ -4718,14 +4770,14 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     _parts["settings"] = round((time.perf_counter() - _t_admin) * 1000)
     _parts["products"] = round((time.perf_counter() - _t_admin) * 1000)
     _vals["ann"] = _swr_peek("announcements", 60, _ann_load, _ann_last["v"] or {"announcements": []})
-    if _resp_cache.get("home_reviews") is None and _DB_READY.is_set():
+    if _resp_cache.get("home_reviews") is None and _sync_db_ready():
         _hrv, _hrok = _bounded_cold_load("home_reviews", _home_reviews_load, 1.0)
         _vals["home_reviews"] = _hrv if _hrok else {"home_reviews": []}
     else:
         _vals["home_reviews"] = _swr_peek("home_reviews", 60, _home_reviews_load, {"home_reviews": []})
     _parts["ann"] = round((time.perf_counter() - _t_admin) * 1000)
     try:
-        _vals["me"] = _me_core(admin, tg) if _DB_READY.is_set() else {"admin": None, "telegram_user": tg, "has_owner": True}
+        _vals["me"] = _me_core(admin, tg) if _sync_db_ready() else {"admin": None, "telegram_user": tg, "has_owner": True}
     except BaseException:
         _vals["me"] = {"admin": admin_public(admin), "telegram_user": tg, "has_owner": True}
     _parts["me"] = round((time.perf_counter() - _t_admin) * 1000)
@@ -4820,7 +4872,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fk", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fl", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -4831,7 +4883,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _payload["degraded"] = True
         if not _prod_ok: _payload["products_pending"] = True
         if not _set_ok: _payload["settings_pending"] = True
-        if not _DB_READY.is_set(): _payload["db_starting"] = True
+        if not _sync_db_ready(): _payload["db_starting"] = True
     if _extra:
         _payload["extra"] = _extra
     return JSONResponse(_payload, headers={"X-Boot-Ms": _hdr})
@@ -6282,7 +6334,7 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None, exp
         raise TimeoutError("order busy")
     try:
         _t0 = time.time()
-        _out = _apply_order_status_inner(oid, status, actor, seller_admin_id=seller_admin_id, admin=admin, expected_status=expected_status)
+        _out = _apply_order_status_inner(oid, status, actor, seller_admin_id=seller_admin_id, admin=admin, expected_status=expected_status, trial_auto_close=trial_auto_close)
         _dt = time.time() - _t0
         if _dt > 3:
             print(f"SLOW STATUS: order={oid} status={status} dt={_dt:.1f}s", flush=True)
@@ -6290,7 +6342,7 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None, exp
     finally:
         _lk.release()
 
-def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=None, expected_status=None):
+def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=None, expected_status=None, trial_auto_close=False):
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
     old_status = r["status"]
@@ -28162,7 +28214,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fk", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fl", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -28174,7 +28226,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fk"
+    out["version"] = "20261214fl"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -28317,7 +28369,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fk", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fl", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
