@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214fj") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fk") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -205,6 +205,16 @@ def _backfill_chats():
         if isinstance(_x, dict) and str(_x.get("type") or "") in ("group", "supergroup", "channel"):
             _add(_x.get("id"))
             _add(_x.get("username"))
+    # fk: chat dove le identita sono state viste davvero (group_identities):
+    # se known_chats/config mancano o sono stale, getChatMember deve
+    # comunque provare il gruppo JoyTV da cui la persona e arrivata.
+    try:
+        _c = db()
+        for _r in _c.execute("SELECT DISTINCT chat_id FROM group_identities WHERE COALESCE(chat_id,'')<>''").fetchall():
+            _add(_r["chat_id"])
+        _c.close()
+    except Exception:
+        pass
     return _chats
 
 def backfill_group_usernames(limit=None, force=False):
@@ -227,15 +237,10 @@ def backfill_group_usernames(limit=None, force=False):
         # locali e getChat(id). Ricontrollo forzato una tantum: i
         # controlli fi "no_username" freschi bloccavano per 7 giorni
         # persone che l'username ce l'hanno (Giacomo).
-        if not force:
-            try:
-                if str(settings().get("fj_username_recheck") or "") != "1":
-                    force = True
-                    c0 = db()
-                    c0.execute("INSERT INTO settings(key,value) VALUES('fj_username_recheck','1') ON CONFLICT(key) DO UPDATE SET value='1'")
-                    c0.commit(); c0.close()
-            except Exception:
-                pass
+        # fk: nessun flag one-shot consumato prima del successo (fj lo
+        # bruciava al boot con DB non pronto) e nessuna esclusione lunga:
+        # no_username/not_member ricontrollati dopo 1h, errori dopo 5min;
+        # force (apertura Admin/boot) ignora del tutto i controlli stale.
         c = db()
         c.execute("CREATE TABLE IF NOT EXISTS group_identities(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, chat_id TEXT, updated_at INTEGER DEFAULT 0)")
         c.execute("CREATE TABLE IF NOT EXISTS username_backfill_checks(telegram_id TEXT NOT NULL, chat_id TEXT NOT NULL, checked_at INTEGER DEFAULT 0, result TEXT DEFAULT '', PRIMARY KEY(telegram_id, chat_id))")
@@ -315,9 +320,9 @@ def backfill_group_usernames(limit=None, force=False):
                 _prev = _checks.get((_tid, str(_chat)))
                 if _prev and not force:
                     _age = _now - _prev[0]
-                    if _prev[1] in ("no_username", "not_member") and _age < 86400:
+                    if _prev[1] in ("no_username", "not_member") and _age < 3600:
                         continue
-                    if _prev[1] == "error" and _age < 900:
+                    if _prev[1] == "error" and _age < 300:
                         continue
                 _chat_id = int(_chat) if re.fullmatch(r"-?\d+", str(_chat)) else _chat
                 _result = "error"
@@ -364,7 +369,7 @@ def backfill_group_usernames(limit=None, force=False):
             # e' membro dei gruppi noti ma il bot conosce. Controllo
             # registrato come chat "getchat", finestra 7 giorni.
             _prev_gc = _checks.get((_tid, "getchat"))
-            _gc_fresh = bool(_prev_gc and not force and _now - _prev_gc[0] < 86400
+            _gc_fresh = bool(_prev_gc and not force and _now - _prev_gc[0] < 3600
                              and _prev_gc[1] in ("no_username", "not_member"))
             _already = any(_ctid == _tid and _res == "found" for (_ctid, _cchat), (_cat, _res) in _checks.items())
             if not _gc_fresh and not _already and _result != "found":
@@ -1533,13 +1538,18 @@ def run_bot():
         # fh: recupero username di tutti i noti senza username, in
         # background e distanziato dal boot; poi ogni ora solo i nuovi
         # o i controlli scaduti (mai sul percorso critico).
-        time.sleep(20)
+        # fk: primo giro presto ma con retry ravvicinati finche DB/gruppo
+        # non rispondono (fj: un giro a boot+20s, poi 1h: se DB non era
+        # pronto gli username restavano "non rilevato" per un'ora).
+        time.sleep(10)
+        _wait = 60
         while True:
             try:
-                backfill_group_usernames()
+                backfill_group_usernames(force=True)
             except Exception:
                 pass
-            time.sleep(3600)
+            time.sleep(_wait)
+            _wait = min(3600, _wait * 3)
     threading.Thread(target=_username_bg, daemon=True).start()
     from concurrent.futures import ThreadPoolExecutor
     import threading as _th
