@@ -3483,7 +3483,7 @@ def _ics_fold(line):
     out.append(cur)
     return "\r\n".join(out)
 
-_SPORT_ICON = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️"}
+_SPORT_ICON = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️", "sci": "⛷️", "pallavolo": "🏐", "ciclismo": "🚴", "golf": "⛳", "mma": "🥊", "football": "🏈", "hockey": "🏒"}
 
 def _ics_body(ts, teams, comp, lang="it", sport="calcio"):
     import datetime as _dt
@@ -3902,7 +3902,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fn"
+_REF_CARD_VERSION = "20261214fo"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4153,7 +4153,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fn (20261214fn): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214fo): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4204,10 +4204,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fn (20261214fn): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214fo): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fn (20261214fn): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214fo): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -4460,6 +4460,8 @@ _MATCH_LEAGUES = [
     (4332, "Serie A", "Italian Serie A", "calcio", "Soccer"),
     (4387, "NBA", "NBA", "basket", "Basketball"),
     (4546, "Eurolega", "EuroLeague Basketball", "basket", "Basketball"),
+    (4433, "Serie A basket", "Italian Lega Basket", "basket", "Basketball"),
+    (4408, "Liga ACB", "Spanish Liga ACB", "basket", "Basketball"),
     (4394, "Serie B", "Italian Serie B", "calcio", "Soccer"),
     (4480, "Champions League", "UEFA Champions League", "calcio", "Soccer"),
     (4506, "Coppa Italia", "Coppa Italia", "calcio", "Soccer"),
@@ -4477,6 +4479,19 @@ _MATCH_LEAGUES = [
     (4517, "WTA", "WTA Tour", "tennis", "Tennis"),
     (4370, "Formula 1", "Formula 1", "motori", "Motorsport"),
     (4407, "MotoGP", "MotoGP", "motori", "Motorsport"),
+    # fo: ID verificati dal vivo 2026-12-29 con eventsnextleague
+    # (strLeague/strSport coerenti). Solo fonte gratuita gia in uso,
+    # stesso budget chiamate: le leghe secondarie fanno un giro
+    # leggero (prossimo evento + giornata corrente), la cache
+    # mai-perdere tiene gli eventi futuri gia noti.
+    (5625, "Sci alpino", "FIS Alpine Ski World Cup", "sci", "Skiing"),
+    (5342, "Biathlon", "Biathlon World Cup", "sci", "Skiing"),
+    (5616, "Champions volley", "CEV Champions League", "pallavolo", "Volleyball"),
+    (4465, "UCI World Tour", "UCI World Tour", "ciclismo", "Cycling"),
+    (4443, "UFC", "UFC", "mma", "Fighting"),
+    (4425, "PGA Tour", "PGA Tour", "golf", "Golf"),
+    (4391, "NFL", "NFL", "football", "American Football"),
+    (4380, "NHL", "NHL", "hockey", "Ice Hockey"),
 ]
 _MATCHES_AUTO_TTL = 6 * 3600
 # dw: schema cache eventi. "2" = multi-sport (calcio/basket/tennis/
@@ -4484,7 +4499,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "3"  # dx: + badge squadre hb/ab, refresh parziale accettato
+_MATCHES_SCHEMA = "4"  # fo: + LBA/ACB/sci/volley/ciclismo/UFC/golf/NFL/NHL, venue
 _MATCHES_STALE_AFTER = 3600
 _MATCHES_PACING = 2.5  # ey: ritmo piu gentile (crash dopo tempesta 429)
 _MATCHES_RETRY_PAUSE = 30
@@ -4531,7 +4546,11 @@ def _match_parse_event(ev, label, expected, sport="calcio", api_sport="Soccer"):
         from datetime import datetime, timezone
         _dt = datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
         hb = str(ev.get("strHomeTeamBadge") or "").strip(); ab = str(ev.get("strAwayTeamBadge") or "").strip(); lb = str(ev.get("strLeagueBadge") or "").strip()
-        out = {"ts": int(_dt.timestamp()), "teams": teams[:80], "comp": label, "sport": sport}
+        out = {"ts": int(_dt.timestamp()), "teams": teams[:100], "comp": label, "sport": sport}
+        # fo: luogo solo se la fonte lo dichiara (mai canale TV inventato)
+        for _src, _dst, _cap in (("strVenue", "venue", 60), ("strCity", "city", 40), ("strCountry", "country", 40)):
+            _v = str(ev.get(_src) or "").strip()
+            if _v: out[_dst] = _v[:_cap]
         if hb.startswith("https://"): out["hb"] = hb[:200]
         if ab.startswith("https://"): out["ab"] = ab[:200]
         if lb.startswith("https://"): out["lb"] = lb[:200]
@@ -4539,7 +4558,7 @@ def _match_parse_event(ev, label, expected, sport="calcio", api_sport="Soccer"):
     except Exception:
         return None
 
-def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sport="Soccer"):
+def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sport="Soccer", full=True):
     """Prossima giornata + la successiva se vicina: la chiave test
     gratuita da 1 sola partita per lega su eventsnextleague, ma
     eventsround restituisce la giornata intera."""
@@ -4563,7 +4582,9 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
         rnd = 0
     season = str(first.get("strSeason") or "").strip()
     if rnd and season:
-        for r in (rnd, rnd + 1):
+        # fo: secondarie = solo giornata corrente (budget 40 chiamate
+        # invariato nonostante piu leghe); prioritarie = anche la prossima.
+        for r in ((rnd, rnd + 1) if full else (rnd,)):
             if r > rnd and out and max(m["ts"] for m in out) > time.time() + 7 * 86400:
                 break
             try:
@@ -4575,11 +4596,11 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
                 _add(ev)
     # eb: fallback eventsday per lega (chiave gratuita: max 3/giorno,
     # ma endpoint diverso da eventsround strozzato su IP condiviso).
-    if (not _round_ok[0]) or len(out) < 4:
+    if (full and ((not _round_ok[0]) or len(out) < 4)) or (not full and len(out) < 2):
         try:
             from datetime import datetime, timezone, timedelta
             _base = datetime.fromtimestamp(min([m["ts"] for m in out], default=time.time()), timezone.utc)
-            for _off in range(3):
+            for _off in range(3 if full else 1):
                 _day = (_base + timedelta(days=_off)).strftime("%Y-%m-%d")
                 try:
                     _dd = get_json("https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=%s&l=%d" % (_day, lid))
@@ -4592,11 +4613,11 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
     out.sort(key=lambda x: x["ts"])
     # ea: giornata incompleta se eventsround fallisce/vuoto e abbiamo
     # solo la partita di eventsnextleague (Serie B 27/12: 1 su 10).
-    _MATCHES_INCOMPLETE[label] = (not _round_ok[0]) and len(out) < 4
+    _MATCHES_INCOMPLETE[label] = bool(full) and (not _round_ok[0]) and len(out) < 4
     return out
 
 _MATCHES_INCOMPLETE = {}
-_MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","Champions League"}
+_MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","Champions League","Serie A basket","Sci alpino"}
 # eb: seme verificato dalla fonte 2026-12-25 (Serie B giornata 19,
 # eventsround id=4394 r=19): da Render la giornata intera viene
 # strozzata e domenica 27/12 spariva. Solo dati fonte, scade da solo.
@@ -4664,7 +4685,7 @@ def _matches_auto_refresh_inner(force=False):
     def _try_league(entry):
         lid, label, expected, sport, api_sport = entry
         try:
-            got = _matches_fetch_league(lid, label, expected, _get, sport, api_sport)
+            got = _matches_fetch_league(lid, label, expected, _get, sport, api_sport, full=label in _MATCHES_PRIORITY)
         except Exception as e:
             return [], _matches_fail_reason(e)
         if got and _MATCHES_INCOMPLETE.get(label): return got, "incomplete"
@@ -4700,9 +4721,11 @@ def _matches_auto_refresh_inner(force=False):
         k = (int(m.get("ts") or 0), str(m.get("teams") or ""))
         if k[0] >= now - 3 * 3600 and k not in seen:
             seen.add(k)
-            ev = {"ts": k[0], "teams": k[1][:80], "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]}
+            ev = {"ts": k[0], "teams": k[1][:100], "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]}
             for bk in ("hb", "ab", "lb"):
                 if str(m.get(bk) or "").startswith("https://"): ev[bk] = str(m[bk])[:200]
+            for vk, _cap in (("venue", 60), ("city", 40), ("country", 40)):
+                if str(m.get(vk) or "").strip(): ev[vk] = str(m[vk]).strip()[:_cap]
             merged.append(ev)
     ok_n = len(_MATCH_LEAGUES) - len(failed)
     fail_txt = ",".join("%s(%s)" % (k, v) for k, v in sorted(failed.items())) or "nessuna"
@@ -4801,13 +4824,15 @@ def _matches_list(st):
                 ts = int(m.get("ts") or 0)
             except Exception:
                 continue
-            teams = str(m.get("teams") or "")[:80]
+            teams = str(m.get("teams") or "")[:100]
             if ts < now - 3 * 3600 or not teams or (ts, teams) in seen:
                 continue
             seen.add((ts, teams))
             ev = {"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]}
             for bk in ("hb", "ab", "lb"):
                 if str(m.get(bk) or "").startswith("https://"): ev[bk] = str(m[bk])[:200]
+            for vk, _cap in (("venue", 60), ("city", 40), ("country", 40)):
+                if str(m.get(vk) or "").strip(): ev[vk] = str(m[vk]).strip()[:_cap]
             out.append(ev)
         out.sort(key=lambda x: x["ts"])
         if out:
@@ -4836,13 +4861,13 @@ def _matches_balanced(out, cap=120, per_sport=60, window_days=10):
     idx = 0
     while len(picked) < cap:
         progressed = False
-        for sp in ("calcio", "basket", "tennis", "motori"):
+        for sp in ("calcio", "basket", "sci", "pallavolo", "tennis", "motori", "ciclismo", "mma", "golf", "football", "hockey"):
             lst = by_sport.get(sp) or []
             if idx < len(lst) and counts.get(sp, 0) < per_sport and len(picked) < cap:
                 picked.append(lst[idx]); counts[sp] = counts.get(sp, 0) + 1; progressed = True
         # sport sconosciuti/manual extra
         for sp, lst in by_sport.items():
-            if sp in ("calcio", "basket", "tennis", "motori"):
+            if sp in ("calcio", "basket", "sci", "pallavolo", "tennis", "motori", "ciclismo", "mma", "golf", "football", "hockey"):
                 continue
             if idx < len(lst) and len(picked) < cap:
                 picked.append(lst[idx]); progressed = True
@@ -5018,7 +5043,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fn", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fo", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5518,7 +5543,7 @@ def event_reminder_toggle(body: EventReminderIn, x_telegram_init_data: Optional[
     finally:
         c.close()
 
-_SPORT_IC = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️"}
+_SPORT_IC = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️", "sci": "⛷️", "pallavolo": "🏐", "ciclismo": "🚴", "golf": "⛳", "mma": "🥊", "football": "🏈", "hockey": "🏒"}
 def _event_reminders_run(now=None):
     """Invia i promemoria evento 15 min prima dell'inizio. Claim atomico
     sent=0->1 prima dell'invio: nessun doppio invio tra riavvii."""
@@ -7008,7 +7033,7 @@ def _daily_post_text(st, template_override=None, target_date=None):
 # per competizione/sport, loghi originali fonte (hb/ab squadre, lb header),
 # orari e nomi. Logo mancante/rotto -> cerchio con iniziali; generazione
 # fallita -> si invia solo il testo (mai post perso per la foto).
-_DAILY_SPORT_LABEL = {"calcio": "CALCIO", "basket": "BASKET", "tennis": "TENNIS", "motori": "MOTORI"}
+_DAILY_SPORT_LABEL = {"calcio": "CALCIO", "basket": "BASKET", "tennis": "TENNIS", "motori": "MOTORI", "sci": "SCI", "pallavolo": "PALLAVOLO", "ciclismo": "CICLISMO", "golf": "GOLF", "mma": "MMA", "football": "FOOTBALL", "hockey": "HOCKEY"}
 _DAILY_LOGO_CACHE = {}
 _DAILY_LOGO_LOCKS = {}
 _DAILY_LOGO_MAX_BYTES = 768 * 1024
@@ -27452,7 +27477,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fn (20261214fn): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214fo): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -28369,7 +28394,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fn", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fo", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -28381,7 +28406,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fn"
+    out["version"] = "20261214fo"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -28524,7 +28549,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fn", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fo", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),

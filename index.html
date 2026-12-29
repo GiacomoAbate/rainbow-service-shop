@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214fn">
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214fo">
 <title>Rainbow Service Shop</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
@@ -445,6 +445,35 @@ img{height:auto}
 .card.row{flex-direction:row;align-items:center;gap:10px}
 
 .evbell{flex:0 0 44px!important;width:44px!important;max-width:44px;height:44px!important;min-height:44px}.mchip{min-height:44px}.dclose{width:44px;height:44px}.sclear{width:44px;height:44px}
+
+/* fo: event info menu only; list graphics unchanged from fn */
+
+
+
+
+.evsheet{padding:2px 2px 4px}
+.evkicker{font-weight:800;color:var(--gold);padding-right:52px;line-height:1.35}
+.evwhen{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0 4px}
+.evwhen .evcd{font-size:13px;padding:6px 10px}
+.evteams{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin:16px 0 12px}
+.evteams-one{grid-template-columns:1fr}
+.evlogo{display:flex;flex-direction:column;align-items:center;gap:7px;text-align:center;font-weight:800;line-height:1.25;overflow-wrap:anywhere}
+.evlogo img{width:58px!important;height:58px!important;max-width:58px!important;max-height:58px!important;object-fit:contain!important}
+.evlogo-txt{font-size:20px;padding:10px 4px}
+.evvs{font-size:12px;font-weight:900;color:var(--mut);border:1px solid var(--line);border-radius:999px;padding:6px 8px}
+.evmeta{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:11px 2px;line-height:1.35}
+.evmeta img.lbadge{width:28px!important;height:28px!important;max-width:28px!important;max-height:28px!important;flex:0 0 28px}
+.evprimary{display:block;width:100%;min-height:52px;margin:12px 0 8px;font-weight:800}
+.evprimary.on{background:#f5c542;color:#171205;border-color:#f5c542}
+.evwide{display:block;width:100%;min-height:48px;margin:8px 0}
+.evgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+.evgrid button{min-height:48px}
+.evsvc{border:1px solid var(--line);border-radius:16px;padding:12px;margin:12px 0;background:var(--card2,rgba(128,128,128,.10))}
+.evnote{margin:8px 0 0;line-height:1.4}
+body.light .evsvc{background:#fffdf7}
+body.bigtext .evlogo{font-size:17px}
+body.bigtext .evprimary,body.bigtext .evwide,body.bigtext .evgrid button{min-height:54px}
+@media (max-width:390px){.evlogo img{width:50px!important;height:50px!important;max-width:50px!important;max-height:50px!important}.evteams{gap:6px}}
 </style></head><body><script>try{var _t=localStorage.getItem('shop_theme'); if(!_t&&window.Telegram&&Telegram.WebApp)_t=Telegram.WebApp.colorScheme; if(_t==='light')document.body.classList.add('light');}catch(e){}</script>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);color:#f5f5f8;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -532,7 +561,7 @@ img{height:auto}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214fn';sc.src='/static/shop.js?v=20261214fn';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214fo';sc.src='/static/shop.js?v=20261214fo';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 <input type="file" id="proofFile" accept="image/*" style="display:none" onchange="if(this.files[0])uploadProof(this.files[0]); this.value='';">
 </body></html>
