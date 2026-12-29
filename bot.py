@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214fm") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fn") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -127,13 +127,23 @@ def _store_group_identity(user, chat_id=""):
             c.execute("UPDATE bot_users SET username=COALESCE(?,username), first_name=COALESCE(?,first_name) WHERE telegram_id=?",
                       (_username, _name, _tid))
         c.commit(); c.close()
+        _USERNAME_STORE_LAST_ERROR["reason"] = ""
         try:
             import app as _app_id
             _app_id._cache_bust("customers_list", "customers_list_helper", "dashboard")
         except Exception:
             pass
         return True
-    except Exception:
+    except Exception as _e:
+        _USERNAME_STORE_LAST_ERROR["reason"] = _store_error_reason(_e)
+        try:
+            c._conn.rollback()
+        except Exception:
+            pass
+        try:
+            c.close()
+        except Exception:
+            pass
         return False
 
 def capture_group_identity(user, chat, fetch=True):
@@ -196,6 +206,23 @@ def _norm_chat_ref(v):
 # and identities belonging to a different Telegram id.
 _USERNAME_BACKFILL_LOCK = threading.Lock()
 _USERNAME_BACKFILL_LAST = {"ok": False, "candidates": 0, "checked_calls": 0, "error": "never_run"}
+_USERNAME_STORE_LAST_ERROR = {"reason": ""}
+
+def _store_error_reason(exc):
+    """fn: aggregate-safe DB error class for logs (never values)."""
+    msg = str(exc or "").lower()
+    name = type(exc).__name__.lower() if exc is not None else ""
+    if "column" in msg and ("does not exist" in msg or "no such column" in msg or "undefinedcolumn" in msg):
+        return "undefined_column"
+    if "relation" in msg and "does not exist" in msg or "no such table" in msg:
+        return "undefined_table"
+    if "unique" in msg or "duplicate" in msg or "constraint" in msg or "integrity" in name:
+        return "integrity"
+    if "busy" in msg or "timeout" in msg or "timed out" in msg or "pool" in msg or "semaphore" in msg:
+        return "db_busy"
+    if "readback" in msg:
+        return "readback_mismatch"
+    return name or "unknown"
 _USERNAME_PLACEHOLDERS = {"", "none", "null", "undefined", "username",
                           "non_rilevato", "nonrilevato", "sconosciuto"}
 
@@ -337,52 +364,93 @@ def _username_check_skip_reason(prev, now=None):
 def _record_username_check(tid, chat_id, result):
     try:
         c = db()
-        c.execute("CREATE TABLE IF NOT EXISTS username_backfill_checks(telegram_id TEXT NOT NULL, chat_id TEXT NOT NULL, checked_at INTEGER DEFAULT 0, result TEXT DEFAULT '', PRIMARY KEY(telegram_id, chat_id))")
-        c.execute("INSERT INTO username_backfill_checks(telegram_id,chat_id,checked_at,result) VALUES(?,?,?,?) "
-                  "ON CONFLICT(telegram_id,chat_id) DO UPDATE SET checked_at=excluded.checked_at, result=excluded.result",
-                  (str(tid), str(chat_id), int(time.time()), str(result)))
-        c.commit(); c.close(); return True
-    except Exception:
+        try:
+            c.execute("CREATE TABLE IF NOT EXISTS username_backfill_checks(telegram_id TEXT NOT NULL, chat_id TEXT NOT NULL, checked_at INTEGER DEFAULT 0, result TEXT DEFAULT '', PRIMARY KEY(telegram_id, chat_id))")
+            c.execute("INSERT INTO username_backfill_checks(telegram_id,chat_id,checked_at,result) VALUES(?,?,?,?) "
+                      "ON CONFLICT(telegram_id,chat_id) DO UPDATE SET checked_at=excluded.checked_at, result=excluded.result",
+                      (str(tid), str(chat_id), int(time.time()), str(result)))
+            c.commit()
+            row = c.execute("SELECT result FROM username_backfill_checks WHERE telegram_id=? AND chat_id=?",
+                            (str(tid), str(chat_id))).fetchone()
+            return bool(row and str(row["result"] or "") == str(result))
+        finally:
+            c.close()
+    except Exception as _e:
+        _USERNAME_STORE_LAST_ERROR["reason"] = _store_error_reason(_e)
         return False
 
 def _persist_recovered_username(tid, username, name="", chat_id=""):
-    """Persist and verify; a found marker is written only after this."""
+    """fn: persist + readback-verify, retrying transient DB failures.
+
+    Root cause of fm store_failed: on Neon, inserts into
+    group_identities/username_backfill_checks got an automatic
+    RETURNING id although those tables have no id column (fixed by the
+    dbconn whitelist).  Here every attempt uses a fresh connection,
+    rolls back on error, updates group_identities and any existing
+    bot_users row in one transaction, commits, then reads both back;
+    recovered is claimed only when the readback matches.  A group-only
+    person still does not become a shop user (counts stay canonical).
+    """
     tid = _clean_tid(tid); username = _clean_username(username)
     if not tid or not username:
+        _USERNAME_STORE_LAST_ERROR["reason"] = "invalid_identity"
         return False
     user = {"id": int(tid), "username": username,
             "first_name": str(name or "").strip() or "Cliente", "is_bot": False}
-    try:
-        _store_group_identity(user, chat_id)
-    except Exception:
-        pass
-    try:
-        c = db()
-        c.execute("CREATE TABLE IF NOT EXISTS group_identities(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, chat_id TEXT, updated_at INTEGER DEFAULT 0)")
-        c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
-        row = c.execute("SELECT username FROM group_identities WHERE telegram_id=?", (tid,)).fetchone()
-        if not row or _clean_username(row["username"]) != username:
+    last_reason = ""
+    for attempt in range(3):
+        try:
+            _store_group_identity(user, chat_id)
+        except Exception as _e:
+            last_reason = _store_error_reason(_e)
+        c = None
+        try:
+            c = db()
+            c.execute("CREATE TABLE IF NOT EXISTS group_identities(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, chat_id TEXT, updated_at INTEGER DEFAULT 0)")
+            c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
+            c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
+            _bu = c.execute("SELECT username FROM bot_users WHERE telegram_id=?", (tid,)).fetchone()
+            _old_uname = _clean_username(_bu["username"]) if _bu else ""
             c.execute("INSERT INTO group_identities(telegram_id,username,first_name,chat_id,updated_at) VALUES(?,?,?,?,?) "
                       "ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, "
                       "first_name=COALESCE(NULLIF(excluded.first_name,''),group_identities.first_name), "
                       "chat_id=COALESCE(NULLIF(excluded.chat_id,''),group_identities.chat_id), updated_at=excluded.updated_at",
                       (tid, username, user["first_name"], str(chat_id or ""), int(time.time())))
-        # Complete an existing shop identity, but do not create a shop user
-        # for someone only seen in a group (canonical counts stay intact).
-        c.execute("UPDATE bot_users SET username=? WHERE telegram_id=?", (username, tid))
-        c.commit()
-        row = c.execute("SELECT username FROM group_identities WHERE telegram_id=?", (tid,)).fetchone()
-        ok = bool(row and _clean_username(row["username"]) == username)
-        c.close()
-        if ok:
-            try:
-                import app as _app_id
-                _app_id._cache_bust("customers_list", "customers_list_helper", "dashboard")
-            except Exception:
-                pass
-        return ok
-    except Exception:
-        return False
+            if _bu:
+                c.execute("UPDATE bot_users SET username=? WHERE telegram_id=?", (username, tid))
+                if _old_uname and _old_uname != username:
+                    c.execute("INSERT INTO identity_history(telegram_id,field,old_value,new_value,changed_at) VALUES(?,?,?,?,?)",
+                              (tid, "username", _old_uname, username, int(time.time())))
+            c.commit()
+            grow = c.execute("SELECT username FROM group_identities WHERE telegram_id=?", (tid,)).fetchone()
+            brow = c.execute("SELECT username FROM bot_users WHERE telegram_id=?", (tid,)).fetchone()
+            ok = bool(grow and _clean_username(grow["username"]) == username
+                      and (brow is None or _clean_username(brow["username"]) == username))
+            c.close(); c = None
+            if ok:
+                _USERNAME_STORE_LAST_ERROR["reason"] = ""
+                try:
+                    import app as _app_id
+                    _app_id._cache_bust("customers_list", "customers_list_helper", "dashboard")
+                except Exception:
+                    pass
+                return True
+            last_reason = "readback_mismatch"
+        except Exception as _e:
+            last_reason = _store_error_reason(_e)
+            if c is not None:
+                try:
+                    c._conn.rollback()
+                except Exception:
+                    pass
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        if attempt < 2:
+            time.sleep(0.35 * (attempt + 1))
+    _USERNAME_STORE_LAST_ERROR["reason"] = last_reason or "unknown"
+    return False
 
 def _backfill_chats():
     """Configured JoyTV group + known chats + chats identities came from."""
@@ -430,12 +498,12 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     """
     if not _USERNAME_BACKFILL_LOCK.acquire(blocking=False):
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="already_running")
-        print(f"Username backfill fm (20261214fm): reason={reason} skipped_run=already_running", flush=True)
+        print(f"Username backfill fn (20261214fn): reason={reason} skipped_run=already_running", flush=True)
         return 0
     try:
         if not TOKEN:
             _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="no_token")
-            print(f"Username backfill fm (20261214fm): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
+            print(f"Username backfill fn (20261214fn): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
             return 0
         _chats = _backfill_chats()
         c = db()
@@ -493,7 +561,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
                     if _persist_recovered_username(_tid, _p["username"], _p["name"], ""):
                         _found += 1; _reasons["recovered_local"] += 1
                     else:
-                        _reasons["local_store_failed"] += 1
+                        _reasons["local_store_failed_" + (_USERNAME_STORE_LAST_ERROR.get("reason") or "unknown")] += 1
                         _p["username"] = ""  # fall through to Telegram checks
 
         _todo = []
@@ -555,7 +623,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
                         _found += 1; _recovered_ids.add(_tid); _done = True
                         _record_username_check(_tid, _chat, "found")
                     else:
-                        _reasons["store_failed"] += 1
+                        _reasons["store_failed_" + (_USERNAME_STORE_LAST_ERROR.get("reason") or "unknown")] += 1
                         _record_username_check(_tid, _chat, "error")
                 elif _outcome == "no_username":
                     _u = _parsed.get("user") or {}
@@ -599,7 +667,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
                         _found += 1; _recovered_ids.add(_tid)
                         _record_username_check(_tid, "getchat", "found")
                     else:
-                        _reasons["store_failed"] += 1
+                        _reasons["store_failed_" + (_USERNAME_STORE_LAST_ERROR.get("reason") or "unknown")] += 1
                         _record_username_check(_tid, "getchat", "error")
                 elif _outcome == "no_username":
                     _record_username_check(_tid, "getchat", "no_username")
@@ -616,7 +684,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
         _reason_txt = ",".join(f"{k}:{_reasons[k]}" for k in sorted(_reasons)) or "none"
         _USERNAME_BACKFILL_LAST.update(ok=True, candidates=len(_todo),
                                        checked_calls=_checked_calls, error="")
-        print(f"Username backfill fm (20261214fm): reason={reason} force={1 if force else 0} "
+        print(f"Username backfill fn (20261214fn): reason={reason} force={1 if force else 0} "
               f"candidates={len(_todo)} candidates_all={_candidates_all} chats={len(_chats)} "
               f"attempted={_attempted} checked_calls={_checked_calls} recovered={_found} "
               f"skipped={_skipped_candidates} remaining={_remaining} cleared_markers={_cleared} "
@@ -625,7 +693,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     except Exception as _e:
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0,
                                        error=type(_e).__name__)
-        print(f"Username backfill fm (20261214fm): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
+        print(f"Username backfill fn (20261214fn): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
         return 0
     finally:
         _USERNAME_BACKFILL_LOCK.release()
