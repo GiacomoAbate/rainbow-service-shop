@@ -1237,6 +1237,7 @@ def _init_db_background():
     while True:
         try:
             init_db()
+            _migrate_order_statuses_fp()
             _repair_owner_provenance_once()
             _repair_direct_provenance_once()
             _cleanup_test_logs_once()
@@ -1696,7 +1697,58 @@ def prev_identities(c, tid, limit=3):
 # Telegram. Proprietario, aiutanti e identita di prova non sono utenti del
 # negozio: prima Dashboard contava bot_users+customers (6, staff inclusi)
 # mentre la lista mostrava solo customers (4).
-_SALE_STATUSES_SQL = "('Completato','Confermato','In lavorazione','Pronto','Consegnato')"
+# fp: sei soli stati ordine canonici. Gli stati legacy in arrivo da
+# vecchi pulsanti/pagine in cache vengono mappati, mai ricreati.
+_ORDER_STATUSES = ("In attesa", "Da verificare", "In lavorazione",
+                   "Completato", "Annullato", "Rimborsato")
+_PENDING_STATUSES = ("In attesa", "Da verificare", "In lavorazione")
+_SALE_STATUSES = ("In lavorazione", "Completato")
+_DEAD_STATUSES = ("Annullato", "Rimborsato")
+_LEGACY_ORDER_STATUSES = {"Confermato": "In lavorazione",
+                          "Pronto": "In lavorazione",
+                          "Consegnato": "Completato",
+                          "Rifiutato": "Annullato",
+                          "Nuovo": "In attesa"}
+def _canonical_order_status(status):
+    v = str(status or "").strip()
+    return _LEGACY_ORDER_STATUSES.get(v, v)
+def _migrate_order_statuses_fp(c=None):
+    """fp: mappa righe legacy una volta per avvio, idempotente.
+
+    Solo UPDATE status: completed_at/effetti/saldo/stock/coupon non
+    vengono toccati, nessuna notifica. Gira a ogni avvio cosi anche
+    una riga scritta da una vecchia istanza durante il deploy viene
+    canonizzata; il flag serve solo a loggare una volta."""
+    own = c is None
+    if own:
+        c = db()
+    try:
+        counts = {}
+        # ex-Consegnato crediti: gia accreditati, mai ri-accreditarli.
+        try:
+            c.execute("UPDATE orders SET credits_applied=1 WHERE status='Consegnato' AND COALESCE(credits_applied,0)=0 AND EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id=orders.id AND oi.plan_label='crediti')")
+        except Exception:
+            pass
+        for legacy, canon in _LEGACY_ORDER_STATUSES.items():
+            # Conteggio prima dell'UPDATE: changes() e SQLite-only e
+            # su Neon/Postgres avvelenerebbe la transazione.
+            _row = c.execute("SELECT COUNT(*) n FROM orders WHERE status=?", (legacy,)).fetchone()
+            counts[legacy] = int((_row["n"] if _row else 0) or 0)
+            if counts[legacy]:
+                c.execute("UPDATE orders SET status=? WHERE status=?", (canon, legacy))
+        total = sum(counts.values())
+        if own:
+            first = not c.execute("SELECT value FROM settings WHERE key='fp_order_statuses_v1'").fetchone()
+            c.execute("INSERT INTO settings(key,value) VALUES('fp_order_statuses_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+            if first:
+                try: log_admin(c, "sistema", "order_statuses_fp", f"stati ordine semplificati a 6: {total} righe mappate")
+                except Exception: pass
+            c.commit()
+            print(f"ORDER STATUSES fp: mapped={total} " + ",".join(f"{k}={v}" for k,v in counts.items() if v), flush=True)
+        return counts
+    finally:
+        if own: c.close()
+_SALE_STATUSES_SQL = "('In lavorazione','Completato')"
 _TEST_IDENTITY_NAMES = {"test", "prova", "demo", "test user", "utente test",
                         "cliente test", "test cliente", "utente prova",
                         "cliente prova", "demo user", "utente demo"}
@@ -1898,14 +1950,36 @@ def _canonical_counts(c):
             "blocked": sum(1 for p in people if p["blocked"]),
             "people": people}
 
-def _canonical_vip_level(person, st):
-    if person.get("vip_override"):
-        return "Platinum" if person["vip_override"] == "Reseller" else person["vip_override"]
-    spent = int(person.get("spent_cents") or 0)
-    if spent >= int(st.get("vip_platinum_cents", 50000)): return "Platinum"
-    if spent >= int(st.get("vip_gold_cents", 15000)): return "Gold"
-    if spent >= int(st.get("vip_silver_cents", 5000)): return "Silver"
+def _vip_int(st, key, default):
+    try: return int(float(str(st.get(key, default)).replace(",", ".")))
+    except Exception: return int(default)
+def _vip_config(st):
+    # fp: una sola lettura soglie/percentuali per Admin, profilo,
+    # carrello, segmenti e bot (via settings). Cambiare soglia
+    # riclassifica subito: il livello non e mai salvato sul cliente,
+    # solo l'eventuale override manuale del proprietario.
+    return {
+        "silver_cents": max(0, _vip_int(st, "vip_silver_cents", 5000)),
+        "gold_cents": max(0, _vip_int(st, "vip_gold_cents", 15000)),
+        "platinum_cents": max(0, _vip_int(st, "vip_platinum_cents", 50000)),
+        "silver_pct": max(0, min(90, _vip_int(st, "vip_silver_pct", 5))),
+        "gold_pct": max(0, min(90, _vip_int(st, "vip_gold_pct", 10))),
+        "platinum_pct": max(0, min(90, _vip_int(st, "vip_platinum_pct", st.get("vip_reseller_pct", 15)))),
+    }
+def _vip_level_for_spent(spent, st, override=None):
+    if override:
+        return "Platinum" if override == "Reseller" else override
+    cfg = _vip_config(st); spent = int(spent or 0)
+    if spent >= cfg["platinum_cents"]: return "Platinum"
+    if spent >= cfg["gold_cents"]: return "Gold"
+    if spent >= cfg["silver_cents"]: return "Silver"
     return "Bronze"
+def _vip_pct_for_level(level, st):
+    cfg = _vip_config(st)
+    return {"Bronze": 0, "Silver": cfg["silver_pct"], "Gold": cfg["gold_pct"],
+            "Platinum": cfg["platinum_pct"]}.get(level, 0)
+def _canonical_vip_level(person, st):
+    return _vip_level_for_spent(person.get("spent_cents"), st, person.get("vip_override"))
 
 # ---------- V3 helpers ----------
 def get_settings(c=None):
@@ -2046,7 +2120,7 @@ def _cleanup_test_logs_once():
         return {"ok": False, "deleted": 0}
 
 def customer_spent(c, customer_id):
-    r = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (customer_id,)).fetchone()
+    r = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (customer_id,)).fetchone()
     return int(r["s"])
 
 def promo_active(st):
@@ -2241,16 +2315,9 @@ def promo_price(st, cents):
 
 def vip_level(c, cust):
     st = get_settings(c)
-    if cust["vip_override"]:
-        lvl = "Platinum" if cust["vip_override"] == "Reseller" else cust["vip_override"]
-    else:
-        spent = customer_spent(c, cust["id"])
-        if spent >= int(st.get("vip_platinum_cents", 50000)): lvl = "Platinum"
-        elif spent >= int(st.get("vip_gold_cents", 15000)): lvl = "Gold"
-        elif spent >= int(st.get("vip_silver_cents", 5000)): lvl = "Silver"
-        else: lvl = "Bronze"
-    pct = max(0, min(90, {"Bronze": 0, "Silver": int(st.get("vip_silver_pct", 5) or 0), "Gold": int(st.get("vip_gold_pct", 10) or 0), "Platinum": int(st.get("vip_platinum_pct", st.get("vip_reseller_pct", 15)) or 0)}.get(lvl, 0)))
-    return lvl, pct
+    spent = customer_spent(c, cust["id"])
+    lvl = _vip_level_for_spent(spent, st, cust["vip_override"])
+    return lvl, _vip_pct_for_level(lvl, st)
 
 def _add_balance_full(c, customer_id, delta, mtype, reason="", order_id=None, actor=""):
     """Saldo atomico: incremento/addebito in una sola UPDATE condizionata,
@@ -2284,7 +2351,7 @@ def add_balance(c, customer_id, delta, mtype, reason="", order_id=None, actor=""
     _nb, _rd = _add_balance_full(c, customer_id, delta, mtype, reason, order_id, actor)
     return _nb
 
-UTENTI_WHERE = "((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')))"
+UTENTI_WHERE = "((telegram_id IS NOT NULL AND telegram_id<>'') OR id IN (SELECT DISTINCT customer_id FROM orders WHERE status IN ('In lavorazione','Completato')))"
 
 def claim_gift_placeholder(c, tid, username, name=""):
     """Link a gift placeholder customer (created by @username only) to the real Telegram account."""
@@ -2298,7 +2365,7 @@ def claim_gift_placeholder(c, tid, username, name=""):
         pass
     _claimed = c.execute("SELECT * FROM customers WHERE id=?", (ph["id"],)).fetchone()
     try:
-        _gifts = c.execute("SELECT * FROM orders WHERE gift_customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (ph["id"],)).fetchall()
+        _gifts = c.execute("SELECT * FROM orders WHERE gift_customer_id=? AND status IN ('In lavorazione','Completato')", (ph["id"],)).fetchall()
         for _go in _gifts:
             notify_gift_recipient(c, _go)
     except Exception:
@@ -2603,6 +2670,7 @@ def _fmt_dt_it(ts):
         return fmt_date(ts)
 
 def notify_customer_status(order, status, old_status=None, auto_cancel=False, trial_auto_close=False):
+    status = _canonical_order_status(status); old_status = _canonical_order_status(old_status) if old_status else old_status
     c = db(); cust = c.execute("SELECT telegram_id, lang FROM customers WHERE id=?", (order["customer_id"],)).fetchone()
     try: _is_trial = str(order["payment_method"] or "") == "prova"
     except Exception: _is_trial = False
@@ -2632,17 +2700,11 @@ def notify_customer_status(order, status, old_status=None, auto_cancel=False, tr
             msg = f"📎 <b>Order #{_oc}: payment proof received</b>\nWe are checking it: we will update you here shortly."
         elif status == "In lavorazione":
             msg = f"🎁 <b>Free trial in preparation</b>\nYour trial has <b>not started yet</b> and no time is running: it will start when we activate your credentials, so you will not lose any of it. Message us in support!" if _is_trial else f"🔧 <b>Order #{_oc} is being prepared</b>\nWe are working on your service: we will message you here as soon as it is ready."
-        elif status == "Pronto":
-            msg = f"🎁 <b>Free trial almost ready</b>\nYour trial has <b>not started yet</b>: it will start when we activate your credentials. Message us in support to get them!" if _is_trial else f"📦 <b>Order #{_oc} is ready!</b>\nMessage us in support to receive your credentials."
-        elif status == "Confermato":
-            msg = f"🎁 <b>Free trial request received!</b>\nWe have taken it in charge: your trial has <b>not started yet</b> and no time is running. It will start when we activate your credentials, so you will not lose any of it. Message us in support!" if _is_trial else f"✅ <b>Order #{_oc} confirmed!</b>\nWe are preparing your service."
-        elif status in ("Completato", "Consegnato"):
+        elif status in ("Completato",):
             if _is_trial:
                 msg = f"🎁 <b>Free trial activated!</b>{_trial_when_en} Enjoy your trial! 📺"
-            elif status == "Consegnato" and old_status == "Completato":
-                msg = f"🚚 <b>Order #{_oc} delivered!</b>\nEverything is set: enjoy your service! 📺"
             else:
-                _verb = "completed" if status == "Completato" else "delivered"
+                _verb = "completed"
                 msg = (f"🎉 <b>Order #{_oc} {_verb}!</b>\nWrite to us in support: we will load the credits onto your panel (if you don't have one yet, we will create it for you).\n\n⭐ If you like, leave a review from your Profile in the shop!" if _has_credits else f"🎉 <b>Order #{_oc} {_verb}!</b>\nWrite to us in support to receive your credentials.\n\n⭐ If you like, leave a review from your Profile in the shop!")
         elif status == "Annullato":
             if auto_cancel:
@@ -2651,8 +2713,6 @@ def notify_customer_status(order, status, old_status=None, auto_cancel=False, tr
                 msg = f"🎁 Your free trial request #{_oc} was closed because it stayed unconfirmed for 3 days. No problem: you can request the free trial again from the shop whenever you like, or message support." if trial_auto_close else f"❌ Your free trial request #{_oc} was cancelled. Message support if you want to try again."
             else:
                 msg = f"❌ Order #{_oc} cancelled.{_refund_en} Contact support for help."
-        elif status == "Rifiutato":
-            msg = f"❌ Order #{_oc} rejected.{_refund_en} Contact support for help."
         elif status == "Rimborsato":
             msg = f"↩️ Order #{_oc} refunded.{_refund_en}"
         elif status == "In attesa":
@@ -2664,17 +2724,11 @@ def notify_customer_status(order, status, old_status=None, auto_cancel=False, tr
             msg = f"📎 <b>Ordine #{_oc}: prova di pagamento ricevuta</b>\nLa stiamo verificando: ti aggiorniamo qui a breve."
         elif status == "In lavorazione":
             msg = f"🎁 <b>Prova gratuita in preparazione</b>\nLa tua prova <b>non è ancora partita</b> e il tempo non sta scorrendo: partirà quando ti attiviamo le credenziali, così non ne perdi nemmeno un minuto. Scrivici in assistenza!" if _is_trial else f"🔧 <b>Ordine #{_oc} in lavorazione</b>\nStiamo preparando il tuo servizio: ti scriviamo qui appena è pronto."
-        elif status == "Pronto":
-            msg = f"🎁 <b>Prova gratuita quasi pronta</b>\nLa tua prova <b>non è ancora partita</b>: partirà quando ti attiviamo le credenziali. Scrivici in assistenza per riceverle!" if _is_trial else f"📦 <b>Ordine #{_oc} pronto!</b>\nScrivici in assistenza per ricevere le credenziali."
-        elif status == "Confermato":
-            msg = f"🎁 <b>Richiesta di prova gratuita presa in carico!</b>\nLa tua prova <b>non è ancora partita</b> e il tempo non sta scorrendo: partirà quando ti attiviamo le credenziali, così non ne perdi nemmeno un minuto. Scrivici in assistenza!" if _is_trial else f"✅ <b>Ordine #{_oc} confermato!</b>\nStiamo preparando il tuo servizio."
-        elif status in ("Completato", "Consegnato"):
+        elif status in ("Completato",):
             if _is_trial:
                 msg = f"🎁 <b>Prova gratuita attivata!</b>{_trial_when_it} Buona prova! 📺"
-            elif status == "Consegnato" and old_status == "Completato":
-                msg = f"🚚 <b>Ordine #{_oc} consegnato!</b>\nÈ tutto pronto: buon divertimento! 📺"
             else:
-                _verb = "completato" if status == "Completato" else "consegnato"
+                _verb = "completato"
                 msg = (f"🎉 <b>Ordine #{_oc} {_verb}!</b>\nScrivici in assistenza: ti carichiamo i crediti sul tuo pannello (se non ce l'hai ancora, te lo creiamo noi).\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!" if _has_credits else f"🎉 <b>Ordine #{_oc} {_verb}!</b>\nScrivici in assistenza per ricevere le credenziali.\n\n⭐ Se ti va, lascia una recensione dal Profilo nel negozio!")
         elif status == "Annullato":
             if auto_cancel:
@@ -2683,8 +2737,6 @@ def notify_customer_status(order, status, old_status=None, auto_cancel=False, tr
                 msg = f"🎁 La tua richiesta di prova gratuita #{_oc} è stata chiusa perché è rimasta senza conferma per 3 giorni. Nessun problema: puoi richiedere di nuovo la prova gratuita dal negozio quando vuoi, oppure scrivici in assistenza." if trial_auto_close else f"❌ La tua richiesta di prova gratuita #{_oc} è stata annullata. Scrivici in assistenza se vuoi riprovare."
             else:
                 msg = f"❌ Ordine #{_oc} annullato.{_refund_it} Per assistenza scrivici qui."
-        elif status == "Rifiutato":
-            msg = f"❌ Ordine #{_oc} rifiutato.{_refund_it} Per assistenza scrivici qui."
         elif status == "Rimborsato":
             msg = f"↩️ Ordine #{_oc} rimborsato.{_refund_it}"
         elif status == "In attesa":
@@ -2835,7 +2887,7 @@ def broadcast_job():
 
 def _is_buyer(c, customer_id):
     try:
-        return bool(c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (customer_id,)).fetchone()["n"])
+        return bool(c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (customer_id,)).fetchone()["n"])
     except Exception:
         return False
 
@@ -3011,7 +3063,7 @@ def expiry_job():
                         c.execute("UPDATE orders SET reminded_at=? WHERE id=? AND COALESCE(reminded_at,0)=0", (now_ts2, _o["id"])); c.commit()
                 _nudge_rows = []
                 try:
-                    _nudge_rows = c.execute("SELECT o.id, cu.telegram_id, cu.lang, (SELECT oi.name FROM order_items oi WHERE oi.order_id=o.id LIMIT 1) pname FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status IN ('Completato','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' AND COALESCE(o.review_reminded,0)=0 AND COALESCE(NULLIF(o.completed_at,0), o.created_at)<? AND cu.telegram_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM reviews rv WHERE rv.order_id=o.id)", (now_ts2 - 3*86400,)).fetchall()
+                    _nudge_rows = c.execute("SELECT o.id, cu.telegram_id, cu.lang, (SELECT oi.name FROM order_items oi WHERE oi.order_id=o.id LIMIT 1) pname FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.status IN ('Completato') AND COALESCE(o.payment_method,'')<>'prova' AND COALESCE(o.review_reminded,0)=0 AND COALESCE(NULLIF(o.completed_at,0), o.created_at)<? AND cu.telegram_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM reviews rv WHERE rv.order_id=o.id)", (now_ts2 - 3*86400,)).fetchall()
                 except Exception:
                     _nudge_rows = []
                 for _ro in _nudge_rows:
@@ -3042,7 +3094,7 @@ def expiry_job():
                         _pr = c.execute("SELECT name FROM products WHERE id=?", (_it.get("product_id"),)).fetchone()
                         if _pr: _names.append(esc_html(_pr["name"]) + (f" ×{int(_it.get('qty') or 1)}" if int(_it.get("qty") or 1) > 1 else ""))
                     _txt = ", ".join(_names)
-                    _paid = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato','In attesa','Da verificare') AND COALESCE(payment_method,'')<>'prova'", (_cs["customer_id"],)).fetchone()["n"]
+                    _paid = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('In attesa','Da verificare','In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (_cs["customer_id"],)).fetchone()["n"]
                     _benv = not _paid
                     if (_cs["lang"] or "it") == "en":
                         _sent = notify_telegram(_cs["telegram_id"], f"🛒 <b>Your cart is waiting!</b>\n{_txt}\nOpen the shop to complete your order whenever you like." + ("\n🎟️ First order? Use <b>BENVENUTO10</b> for -10% on streaming services." if _benv else ""), {"inline_keyboard": [[{"text": "🛍️ Open the shop", "web_app": {"url": PUBLIC_URL + "/?view=cart"}}]]} if PUBLIC_URL else None)
@@ -3053,8 +3105,8 @@ def expiry_job():
                 _mk = now_it.strftime("%Y-%m")
                 if now_it.day == 1 and now_it.hour >= 9 and st.get("last_recap") != _mk:
                     _mstart, _mend = _prev_month_range(now_it)
-                    _rev = c.execute("SELECT COALESCE(SUM(total_cents),0) s, COUNT(*) n FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND COALESCE(NULLIF(completed_at,0), created_at)<? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (_mstart, _mend)).fetchone()
-                    _nb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(COALESCE(NULLIF(completed_at,0), created_at)) fc FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id) WHERE fc>=? AND fc<?", (_mstart, _mend)).fetchone()["n"]
+                    _rev = c.execute("SELECT COALESCE(SUM(total_cents),0) s, COUNT(*) n FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND COALESCE(NULLIF(completed_at,0), created_at)<? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (_mstart, _mend)).fetchone()
+                    _nb = c.execute("SELECT COUNT(*) n FROM (SELECT customer_id, MIN(COALESCE(NULLIF(completed_at,0), created_at)) fc FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' GROUP BY customer_id) WHERE fc>=? AND fc<?", (_mstart, _mend)).fetchone()["n"]
                     _exp = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (now_ts2 + 30*86400,)).fetchone()["n"]
                     _ochat2 = _owner_chat_id(c)
                     _claim_recap = c.execute("UPDATE settings SET value=? WHERE key='last_recap' AND COALESCE(value,'')<>? RETURNING key", (_mk, _mk)).fetchone() if _ochat2 else None
@@ -3064,8 +3116,8 @@ def expiry_job():
                         c.execute("UPDATE settings SET value='' WHERE key='last_recap'"); c.commit()
                 if now_it.hour >= 9 and st.get("last_digest") != today:
                     now_ts = int(time.time()); day_ago = now_ts - 86400
-                    o24 = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN total_cents ELSE 0 END),0) tot FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') AND COALESCE(payment_method,'')<>'prova'", (day_ago,)).fetchone()
-                    pend = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare')").fetchone()["n"]
+                    o24 = c.execute("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status IN ('In lavorazione','Completato') THEN total_cents ELSE 0 END),0) tot FROM orders WHERE created_at>=? AND status NOT IN ('Annullato','Rimborsato') AND COALESCE(payment_method,'')<>'prova'", (day_ago,)).fetchone()
+                    pend = c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare','In lavorazione')").fetchone()["n"]
                     lav = c.execute("SELECT COUNT(*) n FROM orders WHERE status='In lavorazione'").fetchone()["n"]
                     exp3 = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE status='active' AND expires_at<? AND COALESCE(plan_label,'') NOT LIKE 'Prova%'", (now_ts + 3*86400,)).fetchone()["n"]
                     _people_digest = _canonical_people(c)
@@ -3073,16 +3125,16 @@ def expiry_job():
                     _first_buy = {}
                     for _p in _people_digest:
                         if _p["customer_ids"]:
-                            _fb = c.execute("SELECT MIN(COALESCE(NULLIF(completed_at,0), created_at)) fc FROM orders WHERE customer_id IN (%s) AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'" % ",".join("?" * len(_p["customer_ids"])), tuple(_p["customer_ids"])).fetchone()
+                            _fb = c.execute("SELECT MIN(COALESCE(NULLIF(completed_at,0), created_at)) fc FROM orders WHERE customer_id IN (%s) AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'" % ",".join("?" * len(_p["customer_ids"])), tuple(_p["customer_ids"])).fetchone()
                             if _fb and _fb["fc"]: _first_buy[_p["key"]] = int(_fb["fc"])
                     newb = sum(1 for v in _first_buy.values() if v >= day_ago)
                     try: newr = c.execute("SELECT COUNT(*) n, COALESCE(AVG(stars),0) a FROM reviews WHERE created_at>=?", (day_ago,)).fetchone()
                     except Exception: newr = {"n": 0, "a": 0}
-                    try: newt = c.execute("SELECT COUNT(*) n FROM orders WHERE created_at>=? AND COALESCE(payment_method,'')='prova' AND status NOT IN ('Annullato','Rifiutato','Rimborsato')", (day_ago,)).fetchone()["n"]
+                    try: newt = c.execute("SELECT COUNT(*) n FROM orders WHERE created_at>=? AND COALESCE(payment_method,'')='prova' AND status NOT IN ('Annullato','Rimborsato')", (day_ago,)).fetchone()["n"]
                     except Exception: newt = 0
                     ochat = _owner_chat_id(c)
                     _claim_dig = c.execute("UPDATE settings SET value=? WHERE key='last_digest' AND COALESCE(value,'')<>? RETURNING key", (today, today)).fetchone() if ochat else None
-                    if ochat and _claim_dig and notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> · Incassi confermati: <b>{eur_fmt(o24['tot'])}</b>\n⏳ Ordini da gestire: <b>{pend}</b>{f' · 🔧 In lavorazione: <b>{lav}</b>' if lav else ''}\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n🙋 Nuovi utenti: <b>{newc}</b>\n🛍️ Nuovi clienti: <b>{newb}</b>{f'\n⭐ Nuove recensioni: <b>{newr['n']}</b> (media {str(round(float(newr['a']),1)).replace('.',',')})' if newr['n'] else ''}{f'\n🎁 Prove gratuite richieste: <b>{newt}</b>' if newt else ''}\n\nBuona giornata! 🛍️"):
+                    if ochat and _claim_dig and notify_telegram(ochat, f"☀️ <b>Buongiorno! Riepilogo negozio</b>\n\n📦 Ordini ultime 24h: <b>{o24['n']}</b> · Incassi confermati: <b>{eur_fmt(o24['tot'])}</b>\n⏳ Ordini da gestire: <b>{pend}</b>{f' (di cui 🔧 in lavorazione: <b>{lav}</b>)' if lav else ''}\n⏰ Servizi in scadenza (3 giorni): <b>{exp3}</b>\n🙋 Nuovi utenti: <b>{newc}</b>\n🛍️ Nuovi clienti: <b>{newb}</b>{f'\n⭐ Nuove recensioni: <b>{newr['n']}</b> (media {str(round(float(newr['a']),1)).replace('.',',')})' if newr['n'] else ''}{f'\n🎁 Prove gratuite richieste: <b>{newt}</b>' if newt else ''}\n\nBuona giornata! 🛍️"):
                         c.commit()
                     elif _claim_dig:
                         c.execute("UPDATE settings SET value='' WHERE key='last_digest'"); c.commit()
@@ -3280,6 +3332,7 @@ def build_backup(c):
                         _d[_k] = {"__b64__": base64.b64encode(bytes(_v)).decode()}
                     else:
                         _d[_k] = _v
+                if t == "orders" and "status" in _d: _d["status"] = _canonical_order_status(_d["status"])
                 _rows.append(_d)
             out[t] = _rows
         except Exception:
@@ -3902,7 +3955,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fo"
+_REF_CARD_VERSION = "20261214fp"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4153,7 +4206,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214fo): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214fp): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4204,10 +4257,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214fo): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214fp): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214fo): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214fp): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -4499,7 +4552,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "4"  # fo: + LBA/ACB/sci/volley/ciclismo/UFC/golf/NFL/NHL, venue
+_MATCHES_SCHEMA = "5"  # fp: fetch due fasi, nuove competizioni non affamate dal budget
 _MATCHES_STALE_AFTER = 3600
 _MATCHES_PACING = 2.5  # ey: ritmo piu gentile (crash dopo tempesta 429)
 _MATCHES_RETRY_PAUSE = 30
@@ -4558,10 +4611,12 @@ def _match_parse_event(ev, label, expected, sport="calcio", api_sport="Soccer"):
     except Exception:
         return None
 
-def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sport="Soccer", full=True):
-    """Prossima giornata + la successiva se vicina: la chiave test
-    gratuita da 1 sola partita per lega su eventsnextleague, ma
-    eventsround restituisce la giornata intera."""
+def _matches_fetch_league_parts(lid, label, expected, get_json, sport="calcio", api_sport="Soccer", depth="full"):
+    """fp: depth=next (1 chiamata), light (prossimo+giornata corrente),
+    full (anche giornata successiva/fallback). Ritorna eventi, primo
+    evento grezzo (per arricchire dopo senza ri-chiamare next) e
+    round_ok. La chiave gratuita da 1 partita su eventsnextleague,
+    eventsround da la giornata intera."""
     out, seen = [], set(); _round_ok=[True]
     def _add(ev):
         m = _match_parse_event(ev, label, expected, sport, api_sport)
@@ -4572,19 +4627,20 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
     d = get_json("https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id=%d" % lid)
     evs = (d or {}).get("events") or []
     if not evs:
-        return out
+        return out, {}, True
     for ev in evs:
         _add(ev)
     first = evs[0] if isinstance(evs[0], dict) else {}
+    if depth == "next":
+        out.sort(key=lambda x: x["ts"])
+        return out, first, True
     try:
         rnd = int(first.get("intRound") or 0)
     except Exception:
         rnd = 0
     season = str(first.get("strSeason") or "").strip()
     if rnd and season:
-        # fo: secondarie = solo giornata corrente (budget 40 chiamate
-        # invariato nonostante piu leghe); prioritarie = anche la prossima.
-        for r in ((rnd, rnd + 1) if full else (rnd,)):
+        for r in ((rnd, rnd + 1) if depth == "full" else (rnd,)):
             if r > rnd and out and max(m["ts"] for m in out) > time.time() + 7 * 86400:
                 break
             try:
@@ -4594,13 +4650,11 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
             if not ((d2 or {}).get("events")): _round_ok[0]=False
             for ev in ((d2 or {}).get("events") or []):
                 _add(ev)
-    # eb: fallback eventsday per lega (chiave gratuita: max 3/giorno,
-    # ma endpoint diverso da eventsround strozzato su IP condiviso).
-    if (full and ((not _round_ok[0]) or len(out) < 4)) or (not full and len(out) < 2):
+    if (depth == "full" and ((not _round_ok[0]) or len(out) < 4)) or (depth == "light" and len(out) < 2):
         try:
             from datetime import datetime, timezone, timedelta
             _base = datetime.fromtimestamp(min([m["ts"] for m in out], default=time.time()), timezone.utc)
-            for _off in range(3 if full else 1):
+            for _off in range(3 if depth == "full" else 1):
                 _day = (_base + timedelta(days=_off)).strftime("%Y-%m-%d")
                 try:
                     _dd = get_json("https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=%s&l=%d" % (_day, lid))
@@ -4611,10 +4665,33 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
         except Exception:
             pass
     out.sort(key=lambda x: x["ts"])
-    # ea: giornata incompleta se eventsround fallisce/vuoto e abbiamo
-    # solo la partita di eventsnextleague (Serie B 27/12: 1 su 10).
-    _MATCHES_INCOMPLETE[label] = bool(full) and (not _round_ok[0]) and len(out) < 4
+    return out, first, _round_ok[0]
+
+def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sport="Soccer", full=True, depth=None):
+    depth = depth or ("full" if full else "light")
+    out, _first, round_ok = _matches_fetch_league_parts(lid, label, expected, get_json, sport, api_sport, depth=depth)
+    _MATCHES_INCOMPLETE[label] = depth == "full" and (not round_ok) and len(out) < 4
     return out
+
+def _matches_enrich_league(entry, first, get_json):
+    """fp fase 2: una sola chiamata eventsround (giornata corrente)
+    usando round/season gia noti dalla fase 1. Niente next ripetuta."""
+    lid, label, expected, sport, api_sport = entry
+    try:
+        rnd = int((first or {}).get("intRound") or 0)
+    except Exception:
+        rnd = 0
+    season = str((first or {}).get("strSeason") or "").strip()
+    if not rnd or not season:
+        return [], "noround"
+    d2 = get_json("https://www.thesportsdb.com/api/v1/json/123/eventsround.php?id=%d&r=%d&s=%s" % (lid, rnd, season))
+    out, seen = [], set()
+    for ev in ((d2 or {}).get("events") or []):
+        m = _match_parse_event(ev, label, expected, sport, api_sport)
+        if m and (m["ts"], m["teams"]) not in seen:
+            seen.add((m["ts"], m["teams"])); out.append(m)
+    out.sort(key=lambda x: x["ts"])
+    return out, (None if out else "empty")
 
 _MATCHES_INCOMPLETE = {}
 _MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","Champions League","Serie A basket","Sci alpino"}
@@ -4681,36 +4758,56 @@ def _matches_auto_refresh_inner(force=False):
         if len(_raw) > 512 * 1024:
             raise ValueError("risposta partite troppo grande")
         return json.loads(_raw.decode("utf-8", "replace"))
-    fresh, failed = [], {}
-    def _try_league(entry):
-        lid, label, expected, sport, api_sport = entry
-        try:
-            got = _matches_fetch_league(lid, label, expected, _get, sport, api_sport, full=label in _MATCHES_PRIORITY)
-        except Exception as e:
-            return [], _matches_fail_reason(e)
-        if got and _MATCHES_INCOMPLETE.get(label): return got, "incomplete"
-        return (got, None) if got else ([], "empty")
-    _ordered = sorted(_MATCH_LEAGUES, key=lambda e: 0 if e[1] in _MATCHES_PRIORITY else 1)
+    fresh, failed, empty = [], {}, set()
+    _first_by_label = {}
+    # fp: due fasi entro lo stesso budget 40. Fase 1: eventsnextleague
+    # per TUTTE le 31 competizioni (prioritarie e nuove prima), cosi
+    # nessuna categoria resta senza il suo prossimo evento perche le
+    # prioritarie hanno consumato le chiamate con round/day. Fase 2:
+    # arricchimento giornata corrente con le chiamate residue,
+    # prioritarie prima poi secondarie con evento piu vicino.
+    _new_labels = {"Serie A basket", "Liga ACB", "Sci alpino", "Biathlon",
+                   "Champions volley", "UCI World Tour", "UFC", "PGA Tour",
+                   "NFL", "NHL"}
+    _ordered = sorted(_MATCH_LEAGUES, key=lambda e: 0 if e[1] in _MATCHES_PRIORITY else (1 if e[1] in _new_labels else 2))
+    _attempted = 0
     for i, entry in enumerate(_ordered):
         if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS:
             failed.setdefault(entry[1], "http429" if _throttled[0] else "budget")
             continue
-        if i: time.sleep(4.0 if entry[1] in _MATCHES_PRIORITY else _MATCHES_PACING)
-        got, reason = _try_league(entry)
+        if i: time.sleep(_MATCHES_PACING)
+        _attempted += 1
+        lid, label, expected, sport, api_sport = entry
+        try:
+            got, first, _rok = _matches_fetch_league_parts(lid, label, expected, _get, sport, api_sport, depth="next")
+        except Exception as e:
+            failed[label] = _matches_fail_reason(e); continue
+        if first: _first_by_label[label] = first
         if got: fresh.extend(got)
-        if reason: failed[entry[1]] = reason
-    # ey: NIENTE secondo giro sulle fallite se c'e stato un 429 o il
-    # budget e esaurito (era la tempesta); un solo retry gentile solo
-    # per fallimenti non-throttle e con budget residuo.
-    if failed and not _throttled[0] and _calls[0] < _MATCHES_MAX_CALLS:
-        time.sleep(_MATCHES_RETRY_PAUSE)
-        for i, entry in enumerate([e for e in _MATCH_LEAGUES if e[1] in failed and failed[e[1]] != "empty"]):
-            if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS: break
-            if i: time.sleep(_MATCHES_PACING)
-            got, reason = _try_league(entry)
-            if got: fresh.extend(got)
-            if reason: failed[entry[1]] = reason
-            else: failed.pop(entry[1], None)
+        else: empty.add(label)
+    # Fase 2: budget residuo (tipicamente 40-31=9 chiamate).
+    _nearest = {}
+    for m in fresh:
+        _nearest[m["comp"]] = min(_nearest.get(m["comp"], 1 << 62), int(m["ts"]))
+    _enrich = [e for e in _ordered if e[1] in _first_by_label]
+    _enrich.sort(key=lambda e: (0 if e[1] in _MATCHES_PRIORITY else 1,
+                                _nearest.get(e[1], 1 << 62)))
+    for entry in _enrich:
+        if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS:
+            break
+        time.sleep(_MATCHES_PACING)
+        try:
+            got, reason = _matches_enrich_league(entry, _first_by_label[entry[1]], _get)
+        except Exception as e:
+            reason = _matches_fail_reason(e); got = []
+            if reason == "http429": _throttled[0] = True
+        if got:
+            fresh.extend(got)
+            if entry[1] in _MATCHES_PRIORITY and len([m for m in fresh if m["comp"] == entry[1]]) < 4:
+                failed.setdefault(entry[1], "incomplete")
+        elif reason not in (None, "empty", "noround"):
+            failed.setdefault(entry[1], reason)
+    _complete = _attempted >= len(_MATCH_LEAGUES) and not _throttled[0]
     now = int(time.time())
     # eb: unione mai-perdere: eventi futuri gia noti (cache precedente
     # per lega + seme verificato) restano finche non passano.
@@ -4727,8 +4824,8 @@ def _matches_auto_refresh_inner(force=False):
             for vk, _cap in (("venue", 60), ("city", 40), ("country", 40)):
                 if str(m.get(vk) or "").strip(): ev[vk] = str(m[vk]).strip()[:_cap]
             merged.append(ev)
-    ok_n = len(_MATCH_LEAGUES) - len(failed)
-    fail_txt = ",".join("%s(%s)" % (k, v) for k, v in sorted(failed.items())) or "nessuna"
+    ok_n = _attempted - len([k for k in failed if k in {e[1] for e in _ordered[:_attempted]}])
+    fail_txt = (",".join("%s(%s)" % (k, v) for k, v in sorted(failed.items())) or "nessuna") + (" vuote:" + ",".join(sorted(empty)) if empty else "")
     fresh_sports = {m.get("sport") for m in fresh}
     # dx: il perfetto non blocca il multi-sport (live 19:14: 18/21
     # fallite da Render e dw tenne la cache solo-calcio). Si salva il
@@ -4743,7 +4840,11 @@ def _matches_auto_refresh_inner(force=False):
         c = db()
         set_setting(c, "matches_auto_json", json.dumps(merged))
         set_setting(c, "matches_auto_at", str(now))
-        set_setting(c, "matches_auto_schema", _MATCHES_SCHEMA)
+        # fp: schema nuovo solo se fase 1 completa senza 429: un
+        # parziale resta "stale" e viene riprovato con backoff,
+        # invece di congelare categorie vuote per 6 ore.
+        if _complete:
+            set_setting(c, "matches_auto_schema", _MATCHES_SCHEMA)
         c.commit(); c.close()
     except Exception:
         print("PARTITE AUTO: ok %d/%d eventi %d fallite: %s -> salvataggio fallito" % (ok_n, len(_MATCH_LEAGUES), len(fresh), fail_txt), flush=True)
@@ -4847,6 +4948,16 @@ def _matches_balanced(out, cap=120, per_sport=60, window_days=10):
     l'anteprima home (primi 4) resta "prossimi eventi" veri."""
     now = int(time.time())
     win = [m for m in out if m["ts"] <= now + window_days * 86400] or out
+    # fp: almeno il prossimo evento di ogni competizione/sport anche
+    # oltre la finestra (UFC/PGA a settimane): la categoria non deve
+    # esistere senza eventi. Rappresentanti aggiunti prima del cap.
+    _reps, _rep_seen = [], set()
+    for m in sorted(out, key=lambda x: x["ts"]):
+        _k = (m.get("sport") or "calcio", m.get("comp") or "")
+        if _k not in _rep_seen:
+            _rep_seen.add(_k); _reps.append(m)
+    _win_keys = {(m["ts"], m["teams"]) for m in win}
+    win = win + [m for m in _reps if (m["ts"], m["teams"]) not in _win_keys]
     # ea: completezza vicino prima: tutti gli eventi prossimi 3 giorni
     # entrano sempre, il bilanciamento vale solo per i successivi.
     near = [m for m in win if m["ts"] <= now + 3*86400]
@@ -5043,7 +5154,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fo", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fp", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -5092,6 +5203,19 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
         _title = str(data.get("contest_title", _st0.get("contest_title", "")) or "").strip()
         _prize = str(data.get("contest_prize", _st0.get("contest_prize", "")) or "").strip()
         if not _title or not _prize: raise HTTPException(400, "Per attivare il contest inserisci titolo e premio decisi da te")
+    _vip_keys = ("vip_silver_cents","vip_gold_cents","vip_platinum_cents",
+                 "vip_silver_pct","vip_gold_pct","vip_platinum_pct")
+    if any(k in data for k in _vip_keys):
+        _c0 = db(); _merged = get_settings(_c0); _c0.close()
+        for _k in _vip_keys:
+            if _k in data: _merged[_k] = data[_k]
+        _cfg = _vip_config(_merged)
+        if not (0 < _cfg["silver_cents"] <= _cfg["gold_cents"] <= _cfg["platinum_cents"]):
+            raise HTTPException(400, "Soglie VIP non valide: Silver deve essere minore o uguale a Gold e Gold minore o uguale a Platinum")
+        for _k, _v in (("vip_silver_cents",_cfg["silver_cents"]),("vip_gold_cents",_cfg["gold_cents"]),
+                       ("vip_platinum_cents",_cfg["platinum_cents"]),("vip_silver_pct",_cfg["silver_pct"]),
+                       ("vip_gold_pct",_cfg["gold_pct"]),("vip_platinum_pct",_cfg["platinum_pct"])):
+            if _k in data: data[_k] = str(_v)
     def _save():
         c = db()
         for k, v in data.items():
@@ -5100,7 +5224,15 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
         c.commit(); st = get_settings(c); c.close()
         return st
     _st_saved = _db_retry(_save)
-    _cache_bust("settings")  # ew: bust DOPO il commit, prima la GET poteva rileggere la copia vecchia
+    # fp VIP: readback verificato + bust di TUTTE le copie che
+    # contengono livello/sconto (clienti, profili, dashboard,
+    # segmenti). Prima si bustava solo "settings": Admin/profilo
+    # potevano mostrare Silver vecchio fino a scadenza SWR/device.
+    for _k in _vip_keys:
+        if _k in data and str(_st_saved.get(_k)) != str(data[_k]):
+            raise HTTPException(503, "Salvataggio soglie VIP non confermato: riprova")
+    _cache_bust("settings")
+    _bust_lists()
     _resp_cache["settings"] = (time.time(), _st_saved)
     return {"settings": _st_saved}
 
@@ -5279,7 +5411,7 @@ def _products_load(admin):
     else:
         # Public catalog: never show nameless or 0 € rows (e.g. leftover tests).
         rows = c.execute("SELECT p.* FROM products p LEFT JOIN categories cat ON cat.name=p.category WHERE p.visible=1 AND TRIM(p.name)<>'' AND p.price_cents>0 ORDER BY COALESCE(cat.sort,999), p.id").fetchall()
-    sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT oi.product_id, COUNT(DISTINCT oi.order_id) q FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id").fetchall()}
+    sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT oi.product_id, COUNT(DISTINCT oi.order_id) q FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id").fetchall()}
     try: alerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM restock_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
     except Exception: alerts = {}
     try: palerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM price_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
@@ -5622,7 +5754,7 @@ def _request_trial_inner(body, cust, tg):
         if int(pr["stock"] or 0) == 0: c.close(); raise HTTPException(400, "Prodotto esaurito al momento: la prova gratuita non è disponibile")
         _th = int(pr["trial_hours"] or 0) if "trial_hours" in pr.keys() else 0
         if _th == 0: c.close(); raise HTTPException(400, "Prova gratuita non disponibile per questo prodotto")
-        _ex = c.execute("SELECT o.id FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.customer_id=? AND oi.product_id=? AND oi.plan_label LIKE 'Prova%' AND o.status NOT IN ('Annullato','Rifiutato','Rimborsato')", (cust["id"], body.product_id)).fetchone()
+        _ex = c.execute("SELECT o.id FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.customer_id=? AND oi.product_id=? AND oi.plan_label LIKE 'Prova%' AND o.status NOT IN ('Annullato','Rimborsato')", (cust["id"], body.product_id)).fetchone()
         if _ex: c.close(); raise HTTPException(400, "Hai già usato la prova gratuita per questo prodotto")
         _act = c.execute("SELECT id FROM subscriptions WHERE customer_id=? AND product_id=? AND status='active' AND expires_at>?", (cust["id"], body.product_id, int(time.time()))).fetchone()
         if _act: c.close(); raise HTTPException(400, "Hai già questo servizio attivo")
@@ -5817,16 +5949,16 @@ def validate_coupon(c, code, customer_id, subtotal):
     if cp["expires_at"] and int(cp["expires_at"]) < now: raise HTTPException(400, "Coupon scaduto")
     if subtotal <= 0: raise HTTPException(400, "Coupon non applicabile a questo ordine")
     if subtotal < int(cp["min_order_cents"]): raise HTTPException(400, f"Coupon valido da {eur_fmt(int(cp['min_order_cents']))}")
-    uses = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (cp["id"],)).fetchone()["n"]
+    uses = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rimborsato'))", (cp["id"],)).fetchone()["n"]
     if cp["max_uses"] and uses >= int(cp["max_uses"]): raise HTTPException(400, "Coupon esaurito")
     if customer_id:
-        mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (cp["id"], customer_id)).fetchone()["n"]
+        mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rimborsato'))", (cp["id"], customer_id)).fetchone()["n"]
         if mine >= int(cp["max_per_customer"]): raise HTTPException(400, "Hai già usato questo coupon")
         if int(cp["first_order"] or 0):
             # "Primo ordine" letterale: qualsiasi ordine precedente non
             # annullato/rifiutato/rimborsato (pendente incluso) lo consuma.
             # Se il primo ordine viene annullato, il coupon torna usabile.
-            done = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') AND COALESCE(payment_method,'')<>'prova'", (customer_id,)).fetchone()["n"]
+            done = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('Annullato','Rimborsato') AND COALESCE(payment_method,'')<>'prova'", (customer_id,)).fetchone()["n"]
             if done: raise HTTPException(400, "Coupon valido solo sul primo ordine: hai già un ordine in corso o completato")
     _v = int(cp["value"] or 0)
     amt = subtotal * max(0, min(100, _v)) // 100 if cp["kind"] == "percent" else min(max(0, _v), subtotal)
@@ -5839,11 +5971,11 @@ def _claim_coupon(c, cp, customer_id):
     sull'ultimo uso non passano entrambi. La sola anteprima
     (/api/coupons/validate) non chiama mai questa funzione."""
     c.execute("UPDATE coupons SET code=code WHERE id=?", (cp["id"],))
-    _uses = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (cp["id"],)).fetchone()["n"]
+    _uses = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rimborsato'))", (cp["id"],)).fetchone()["n"]
     if cp["max_uses"] and _uses >= int(cp["max_uses"]):
         raise HTTPException(400, "Coupon esaurito")
     if customer_id:
-        _mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (cp["id"], customer_id)).fetchone()["n"]
+        _mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rimborsato'))", (cp["id"], customer_id)).fetchone()["n"]
         if _mine >= int(cp["max_per_customer"]):
             raise HTTPException(400, "Hai già usato questo coupon")
 
@@ -5916,7 +6048,7 @@ def _upload_proof_locked(oid, tg_user, mime, raw):
     if ochat:
         _due = _tot - _balu
         _amt = f"Da incassare: <b>{eur_fmt(_due)}</b>" + (f" (totale {eur_fmt(_tot)}, saldo usato {eur_fmt(_balu)})" if _balu > 0 else f" · Totale {eur_fmt(_tot)}")
-        _kb = {"inline_keyboard": [[{"text": "✅ Conferma", "callback_data": f"ordok_{oid}"}, {"text": "🎉 Completa", "callback_data": f"orddone_{oid}"}, {"text": "❌ Annulla", "callback_data": f"ordcanc_{oid}"}]]}
+        _kb = {"inline_keyboard": [[{"text": "✅ Presa in carico", "callback_data": f"ordok_{oid}"}, {"text": "🎉 Completa", "callback_data": f"orddone_{oid}"}, {"text": "❌ Annulla", "callback_data": f"ordcanc_{oid}"}]]}
         _notify = (ochat, f"📎 <b>Prova di pagamento ricevuta</b>\nOrdine <b>#{_pc or oid}</b> di {esc_html(_cname)} da verificare.\n{_amt}", _kb)
     return {"ok": True}, _notify
 
@@ -6019,7 +6151,7 @@ def _create_order_inner(body, _admin_auth, tg):
                 # annullato non deve mai restituire l'ordine sbagliato.
                 _tid_req = str(tg.get("id")) if tg else None
                 _same = (str(_ex["_ctid"]) == _tid_req) if _tid_req else (not _ex["_ctid"] and _ex["customer_name"] == body.customer_name)
-                _dead = _ex["status"] in ("Annullato", "Rifiutato", "Rimborsato")
+                _dead = _ex["status"] in ("Annullato", "Rimborsato")
                 if _same and not _dead:
                     _items = _cc.execute("SELECT name,price_cents,qty FROM order_items WHERE order_id=?", (_ex["id"],)).fetchall()
                     _cc.close()
@@ -6132,7 +6264,7 @@ def _create_order_inner(body, _admin_auth, tg):
             if _deb is None: c.close(); raise HTTPException(503, "Database momentaneamente lento: riprova tra qualche secondo")
         _bal_after_debit = int(_deb["balance_cents"])
         paid = balance_used >= total
-    status = "Confermato" if paid else "In attesa"
+    status = "In lavorazione" if paid else "In attesa"
     gift_cid = None; gift_tid = (body.gift_tid or "").strip(); gift_un = (body.gift_username or "").strip().lstrip("@")
     if gift_tid or gift_un:
         if gift_tid and not gift_tid.isdigit(): c.close(); raise HTTPException(400, "ID Telegram del destinatario non valido")
@@ -6158,7 +6290,7 @@ def _create_order_inner(body, _admin_auth, tg):
     # protezione primaria resta client_order_id.
     _sig_new = sorted((it_[0], it_[3], it_[5], it_[7]) for it_ in items)
     _gift_key_new = (gift_cid or 0, gift_tid or "", (gift_un or "").lower())
-    for _rec in c.execute("SELECT id, gift_customer_id, gift_tid, gift_username FROM orders WHERE customer_id=? AND total_cents=? AND created_at>? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') ORDER BY id DESC", (cid, total, int(time.time()) - 120)).fetchall():
+    for _rec in c.execute("SELECT id, gift_customer_id, gift_tid, gift_username FROM orders WHERE customer_id=? AND total_cents=? AND created_at>? AND status NOT IN ('Annullato','Rimborsato') ORDER BY id DESC", (cid, total, int(time.time()) - 120)).fetchall():
         _gift_key_old = (int(_rec["gift_customer_id"] or 0), _rec["gift_tid"] or "", (_rec["gift_username"] or "").lower())
         if _gift_key_old != _gift_key_new: continue
         _prev_items = c.execute("SELECT product_id, qty, plan_label, plan_days FROM order_items WHERE order_id=?", (_rec["id"],)).fetchall()
@@ -6246,7 +6378,7 @@ def _create_order_inner(body, _admin_auth, tg):
     if gift_cid: msg += f"\n\n🎁 <b>REGALO per:</b> {('@' + esc_html(gift_un)) if gift_un else ''}{' · ID ' + gift_tid if gift_tid else ''}" + (f"\n💌 Messaggio: {esc_html(body.gift_msg)}" if body.gift_msg else "")
     if body.note: msg += f"\n\n📝 Nota: {esc_html(body.note)}"
     msg += "\n\n✉️ Scrivi al cliente su Telegram per attivazione e credenziali."
-    _rows = [[{"text": "✅ Conferma", "callback_data": f"ordok_{oid}"}, {"text": "🎉 Completa", "callback_data": f"orddone_{oid}"}, {"text": "❌ Annulla", "callback_data": f"ordcanc_{oid}"}]]
+    _rows = [[{"text": "✅ Presa in carico", "callback_data": f"ordok_{oid}"}, {"text": "🎉 Completa", "callback_data": f"orddone_{oid}"}, {"text": "❌ Annulla", "callback_data": f"ordcanc_{oid}"}]]
     if PUBLIC_URL: _rows.append([{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}])
     kb = {"inline_keyboard": _rows}
     if owner_chat: notify_telegram(owner_chat, msg, kb)
@@ -6292,7 +6424,7 @@ def order_with_items(c, r):
         else:
             merged.append(di)
     for m in merged: m.pop("_line", None)
-    d = dict(r); d["items"] = merged; return d
+    d = dict(r); d["status"] = _canonical_order_status(d.get("status")); d["items"] = merged; return d
 
 @app.get("/api/orders")
 def orders(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -6304,29 +6436,28 @@ def _orders_load(admin):
     rows = c.execute("SELECT o.*, cu.telegram_id cust_tid, bu.username cust_username , (SELECT COUNT(*) FROM order_proofs pr WHERE pr.order_id=o.id) has_proof FROM orders o LEFT JOIN customers cu ON cu.id=o.customer_id LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY o.id DESC").fetchall()
     out = [order_with_items(c, r) for r in rows]; c.close(); return {"orders": out}
 
-_DEAD_STATUSES = ("Annullato", "Rifiutato", "Rimborsato")
-_PENDING_STATUSES = ("In attesa", "Da verificare", "Confermato", "In lavorazione", "Pronto")
-_SALE_STATUSES = ("Completato", "Confermato", "In lavorazione", "Pronto", "Consegnato")
-_ALL_STATUSES = ("In attesa", "Da verificare", "Confermato", "In lavorazione", "Pronto", "Completato", "Consegnato", "Rifiutato", "Annullato", "Rimborsato")
+_ALL_STATUSES = _ORDER_STATUSES
 
 def _order_transition_error(old_status, status, has_effects=False):
-    """Macchina a stati ordine: le transizioni inverse pericolose sono
-    bloccate con messaggio chiaro. L'unico rimedio da uno stato terminale
-    e ri-completare, con compensazioni complete. Un ordine Confermato con
-    effetti gia attivi (pagato con saldo: servizio/crediti attivi) non puo
-    tornare indietro: va annullato, cosi servizio e saldo si stornano."""
+    """fp: macchina a 6 stati. Legacy in ingresso mappati a monte;
+    qui arrivano solo stati canonici. Da terminale si puo solo
+    ri-completare (compensazioni complete) o passare Annullato<->
+    Rimborsato senza ripetere effetti. Completato non torna indietro.
+    In lavorazione con effetti attivi (saldo pagato/servizio attivo)
+    non torna in attesa: va annullato, cosi tutto si storna."""
+    old_status = _canonical_order_status(old_status)
+    status = _canonical_order_status(status)
     if status not in _ALL_STATUSES:
         return f"Stato «{status}» non valido."
     if status == old_status: return None
     if old_status in _DEAD_STATUSES:
         if status in _DEAD_STATUSES: return None
-        if status in ("Completato", "Consegnato"): return None
+        if status == "Completato": return None
         return f"Ordine {old_status.lower()}: non può tornare a «{status}». Per riattivarlo usa Completa (riaddebita il saldo, ri-prenota lo stock e riattiva il servizio) oppure crea un nuovo ordine."
-    if old_status in ("Completato", "Consegnato"):
+    if old_status == "Completato":
         if status in _DEAD_STATUSES: return None
-        if status in ("Completato", "Consegnato"): return None
         return "Ordine completato: non può tornare indietro. Per annullarlo usa Annulla o Rimborsa (rimuove il servizio e rimborsa il saldo), poi se serve ri-completalo."
-    if old_status == "Confermato" and has_effects and status in ("In attesa", "Da verificare"):
+    if old_status == "In lavorazione" and has_effects and status in ("In attesa", "Da verificare"):
         return "Ordine già pagato con servizio attivo: non può tornare in attesa (resterebbe un servizio attivo senza pagamento). Usa Annulla per disattivare il servizio e rimborsare il saldo, poi crea un nuovo ordine se serve."
     return None
 
@@ -6391,14 +6522,14 @@ def _undo_order_sub_effects(c, oid, r):
             if _new_exp <= _now:
                 c.execute("UPDATE subscriptions SET status='expired', expires_at=? WHERE id=?", (_new_exp, _sub["id"]))
             else:
-                _prev = c.execute("SELECT oi.name, oi.plan_label, oi.plan_days, oi.order_id FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=? AND oi.order_id<>? AND o.status IN ('Completato','Confermato') AND COALESCE(o.payment_method,'')<>'prova' AND o.customer_id=? ORDER BY oi.order_id DESC LIMIT 1", (_it["product_id"], oid, _sub["customer_id"])).fetchone()
+                _prev = c.execute("SELECT oi.name, oi.plan_label, oi.plan_days, oi.order_id FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=? AND oi.order_id<>? AND (o.status='Completato' OR (o.status='In lavorazione' AND o.payment_method='saldo')) AND COALESCE(o.payment_method,'')<>'prova' AND o.customer_id=? ORDER BY oi.order_id DESC LIMIT 1", (_it["product_id"], oid, _sub["customer_id"])).fetchone()
                 if _prev:
                     c.execute("UPDATE subscriptions SET expires_at=?, order_id=?, product_name=?, plan_days=?, plan_label=?, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (_new_exp, _prev["order_id"], _prev["name"], int(_prev["plan_days"] or 0), _prev["plan_label"] or "", _sub["id"]))
                 else:
                     c.execute("UPDATE subscriptions SET expires_at=?, order_id=NULL, notified_3d=0, notified_0d=0, notified_expired=0 WHERE id=?", (_new_exp, _sub["id"]))
 
 def _recomplete_compensations(c, oid, r, actor):
-    """Ri-completamento di un ordine annullato/rifiutato/rimborsato:
+    """Ri-completamento di un ordine annullato/rimborsato:
     ri-valida coupon, ri-prenota lo stock e riaddebita il saldo
     rimborsato. Solleva HTTPException(409) senza effetti parziali se
     una compensazione non e possibile (lo stato resta terminale)."""
@@ -6413,15 +6544,15 @@ def _recomplete_compensations(c, oid, r, actor):
         c.execute("UPDATE coupons SET code=code WHERE id=?", (_cp["id"],))
         if _cp["expires_at"] and int(_cp["expires_at"]) < int(time.time()):
             raise HTTPException(409, "Coupon dell'ordine scaduto: crea un nuovo ordine per applicare le condizioni attuali.")
-        _mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND u.order_id<>? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (_cp["id"], r["customer_id"], oid)).fetchone()["n"]
+        _mine = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.customer_id=? AND u.order_id<>? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rimborsato'))", (_cp["id"], r["customer_id"], oid)).fetchone()["n"]
         if _mine >= int(_cp["max_per_customer"]):
             raise HTTPException(409, "Coupon già usato su un altro ordine: crea un nuovo ordine senza coupon o con le condizioni attuali.")
         if int(_cp["first_order"] or 0):
-            _prev = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND id<>? AND status NOT IN ('Annullato','Rifiutato','Rimborsato') AND COALESCE(payment_method,'')<>'prova' AND created_at<?", (r["customer_id"], oid, int(r["created_at"] or 0))).fetchone()["n"]
+            _prev = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND id<>? AND status NOT IN ('Annullato','Rimborsato') AND COALESCE(payment_method,'')<>'prova' AND created_at<?", (r["customer_id"], oid, int(r["created_at"] or 0))).fetchone()["n"]
             if _prev:
                 raise HTTPException(409, "Coupon valido solo sul primo ordine e questo non lo è più: crea un nuovo ordine.")
         if int(_cp["max_uses"] or 0):
-            _all_uses = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.order_id<>? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))", (_cp["id"], oid)).fetchone()["n"]
+            _all_uses = c.execute("SELECT COUNT(*) n FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=? AND u.order_id<>? AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rimborsato'))", (_cp["id"], oid)).fetchone()["n"]
             if _all_uses >= int(_cp["max_uses"]):
                 raise HTTPException(409, "Coupon esaurito (limite totale raggiunto): crea un nuovo ordine senza coupon o con le condizioni attuali.")
         if int(_cp["min_order_cents"] or 0):
@@ -6514,9 +6645,11 @@ def apply_order_status(oid, status, actor, seller_admin_id=None, admin=None, exp
         _lk.release()
 
 def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=None, expected_status=None, trial_auto_close=False):
+    status = _canonical_order_status(status)
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
-    old_status = r["status"]
+    _raw_old_status = r["status"]
+    old_status = _canonical_order_status(_raw_old_status)
     # dl: vincolo sullo stato atteso, verificato DENTRO il lock ordine.
     # Annulla-cliente e auto-annullo passano expected_status: se un
     # Completa (o una prova) e arrivato prima, l'annullo non batte lo
@@ -6525,13 +6658,16 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
     # idempotente, nessun effetto ripetuto.
     _exp = None
     if expected_status is not None:
-        _exp = (expected_status,) if isinstance(expected_status, str) else tuple(expected_status)
+        _exp = tuple(_canonical_order_status(_s) for _s in ((expected_status,) if isinstance(expected_status, str) else tuple(expected_status)))
         if old_status not in _exp:
             if old_status == status:
                 out = order_with_items(c, r); c.close(); return out
             c.close()
             raise HTTPException(409, "Questo ordine non può più essere annullato: scrivici in assistenza" if status == "Annullato" else f"Ordine già «{old_status}»: operazione non più possibile")
     if old_status == status and seller_admin_id is None:
+        if _raw_old_status != status:
+            c.execute("UPDATE orders SET status=? WHERE id=? AND status=?", (status, oid, _raw_old_status)); c.commit()
+            r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone(); _bust_lists()
         out = order_with_items(c, r); c.close(); return out
     _gift_notify = None
     _gift_cancel_notify = None
@@ -6539,8 +6675,8 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
     _err = _order_transition_error(old_status, status, has_effects=_order_has_effects(c, r))
     if _err:
         c.close(); raise HTTPException(409, _err)
-    _recomplete = (status in ("Completato", "Consegnato") and old_status in _DEAD_STATUSES)
-    _upd = c.execute("UPDATE orders SET status=? WHERE id=? AND status=? RETURNING id", (status, oid, old_status)).fetchone()
+    _recomplete = (status == "Completato" and old_status in _DEAD_STATUSES)
+    _upd = c.execute("UPDATE orders SET status=? WHERE id=? AND status=? RETURNING id", (status, oid, _raw_old_status)).fetchone()
     if _upd is None:
         # Un altro tocco (Admin + bot insieme) ha gia cambiato lo stato:
         # gli effetti collaterali li ha fatti lui, qui si restituisce solo
@@ -6556,7 +6692,7 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
         try:
             _recomplete_compensations(c, oid, r, actor)
         except HTTPException:
-            c.execute("UPDATE orders SET status=? WHERE id=? AND status=?", (old_status, oid, status))
+            c.execute("UPDATE orders SET status=? WHERE id=? AND status=?", (_raw_old_status, oid, status))
             c.commit(); c.close(); raise
     if seller_admin_id is not None:
         if not admin or admin["role"] != "owner": c.close(); raise HTTPException(403, "Solo il proprietario assegna gli ordini")
@@ -6567,14 +6703,14 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
         try:
             # completed_at = quando la vendita e diventata effettiva:
             # entra in uno stato di vendita -> ora; esce dagli stati di
-            # vendita -> azzerata; Completato<->Consegnato la conserva.
+            # vendita -> azzerata. In lavorazione<->Completato la conserva.
             if status in _SALE_STATUSES and old_status not in _SALE_STATUSES:
                 c.execute("UPDATE orders SET completed_at=? WHERE id=?", (int(time.time()), oid))
             elif status not in _SALE_STATUSES and old_status in _SALE_STATUSES:
                 c.execute("UPDATE orders SET completed_at=0 WHERE id=?", (oid,))
         except Exception:
             pass
-        if status in ("Completato", "Consegnato") and old_status not in ("Completato", "Consegnato"):
+        if status == "Completato" and old_status != "Completato":
             r2 = r
             _was_active = c.execute("SELECT COUNT(*) n FROM subscriptions WHERE order_id=? AND status='active'", (oid,)).fetchone()["n"]
             activate_subscriptions(c, r2)
@@ -6687,7 +6823,7 @@ def _home_reviews_load():
     # inventano testi. Migliori prima, poi piu recenti.
     c = db()
     try:
-        rows = c.execute("SELECT r.stars, r.text, r.created_at, cu.name, p.name AS pname, CASE WHEN o.id IS NOT NULL AND COALESCE(o.payment_method,'')<>'prova' AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN 1 ELSE 0 END AS verified FROM reviews r LEFT JOIN customers cu ON cu.id=r.customer_id LEFT JOIN products p ON p.id=r.product_id LEFT JOIN orders o ON o.id=r.order_id WHERE r.visible=1 AND TRIM(COALESCE(r.text,''))<>'' ORDER BY r.stars DESC, r.created_at DESC LIMIT 6").fetchall()
+        rows = c.execute("SELECT r.stars, r.text, r.created_at, cu.name, p.name AS pname, CASE WHEN o.id IS NOT NULL AND COALESCE(o.payment_method,'')<>'prova' AND o.status='Completato' THEN 1 ELSE 0 END AS verified FROM reviews r LEFT JOIN customers cu ON cu.id=r.customer_id LEFT JOIN products p ON p.id=r.product_id LEFT JOIN orders o ON o.id=r.order_id WHERE r.visible=1 AND TRIM(COALESCE(r.text,''))<>'' ORDER BY r.stars DESC, r.created_at DESC LIMIT 6").fetchall()
     except Exception:
         rows = []
     c.close()
@@ -27336,7 +27472,8 @@ def broadcast_cancel(bid: int, authorization: Optional[str] = Header(None), x_te
 def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
     if body.qty > 100000: raise HTTPException(400, "Quantità non valida")
-    if body.status not in ("In attesa", "Confermato", "Completato"): raise HTTPException(400, "Stato non valido")
+    body.status = _canonical_order_status(body.status)
+    if body.status not in ("In attesa", "In lavorazione", "Completato"): raise HTTPException(400, "Stato non valido")
     c = db(); st = get_settings(c)
     _prev_mo = _idem_claim(c, ("manual:" + body.client_key) if body.client_key else "", "manual_order")
     if _prev_mo is not None:
@@ -27423,8 +27560,8 @@ def cancel_my_order(oid: int, x_telegram_init_data: Optional[str] = Header(None)
     if not tg: raise HTTPException(401, "Apri il negozio da Telegram")
     c = db(); r = c.execute("SELECT o.status, cu.telegram_id FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.id=?", (oid,)).fetchone()
     if not r or str(r["telegram_id"]) != str(tg.get("id")): c.close(); raise HTTPException(404, "Ordine non trovato")
-    if r["status"] == "Annullato": c.close(); return {"ok": True, "already": True}
-    if r["status"] not in ("In attesa", "Da verificare"): c.close(); raise HTTPException(400, "Questo ordine non può più essere annullato: scrivici in assistenza")
+    if _canonical_order_status(r["status"]) == "Annullato": c.close(); return {"ok": True, "already": True}
+    if _canonical_order_status(r["status"]) not in ("In attesa", "Da verificare"): c.close(); raise HTTPException(400, "Questo ordine non può più essere annullato: scrivici in assistenza")
     c.close()
     # dl: il controllo qui sopra e fuori dal lock; expected_status lo
     # ripete atomicamente dentro, cosi un Completa arrivato nel
@@ -27439,11 +27576,13 @@ def patch_order_post(oid: int, body: OrderPatch, authorization: Optional[str] = 
 @app.patch("/api/orders/{oid}")
 def patch_order(oid: int, body: OrderPatch, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "orders")
+    if body.status:
+        body.status = _canonical_order_status(body.status)
     if body.status and body.status not in _ALL_STATUSES:
         raise HTTPException(400, "Stato non valido")
     c = db(); r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not r: c.close(); raise HTTPException(404, "Ordine non trovato")
-    old_status = r["status"]
+    old_status = _canonical_order_status(r["status"])
     if body.status and body.status != old_status:
         c.close()
         return _db_retry(lambda: apply_order_status(oid, body.status, admin["username"], seller_admin_id=body.seller_admin_id, admin=admin))
@@ -27477,7 +27616,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214fo): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214fp): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -27530,9 +27669,7 @@ def _customers_load(admin=None):
         # VIP dalla spesa canonica (duplicati inclusi), override invariato.
         _st = get_settings(c)
         lvl = _canonical_vip_level({**person, "vip_override": d.get("vip_override")}, _st)
-        pct = max(0, min(90, {"Bronze": 0, "Silver": int(_st.get("vip_silver_pct", 5) or 0),
-                              "Gold": int(_st.get("vip_gold_pct", 10) or 0),
-                              "Platinum": int(_st.get("vip_platinum_pct", _st.get("vip_reseller_pct", 15)) or 0)}.get(lvl, 0)))
+        pct = _vip_pct_for_level(lvl, _st)
         d["vip_level"] = lvl; d["vip_pct"] = pct
         d["spent_cents"] = person["spent_cents"]
         d["orders_count"] = person["orders_count"]
@@ -27827,7 +27964,7 @@ def _profile_load(cust):
     _f_ref = _ex.submit(_q1, "SELECT COUNT(*) total, COALESCE(SUM(bonus_paid),0) valid FROM referrals WHERE referrer_telegram_id=?", (_tid,))
     _f_bu = _ex.submit(_q1, "SELECT referral_code FROM bot_users WHERE telegram_id=?", (_tid,))
     _f_evrem = _ex.submit(_q, "SELECT ts, teams FROM event_reminders WHERE telegram_id=? AND sent=0 AND ts>?", (_tid, int(time.time()) - 3600))
-    _f_spent = _ex.submit(_q1, "SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (_cid,))
+    _f_spent = _ex.submit(_q1, "SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (_cid,))
     cust = _f_cust.result(); subs = _f_subs.result(); orders = _f_orders.result(); moves = _f_moves.result()
     ref_stats = _f_ref.result(); bu = _f_bu.result(); spent = int(_f_spent.result()["s"])
     try:
@@ -27836,17 +27973,8 @@ def _profile_load(cust):
         _evrem = []
     _ex.shutdown(wait=False)
     c = db(); st = get_settings(c)
-    if cust["vip_override"]:
-        lvl = "Platinum" if cust["vip_override"] == "Reseller" else cust["vip_override"]
-    elif spent >= int(st.get("vip_platinum_cents", 50000)):
-        lvl = "Platinum"
-    elif spent >= int(st.get("vip_gold_cents", 15000)):
-        lvl = "Gold"
-    elif spent >= int(st.get("vip_silver_cents", 5000)):
-        lvl = "Silver"
-    else:
-        lvl = "Bronze"
-    pct = {"Bronze": 0, "Silver": int(st.get("vip_silver_pct", 5)), "Gold": int(st.get("vip_gold_pct", 10)), "Platinum": int(st.get("vip_platinum_pct", st.get("vip_reseller_pct", 15)))}.get(lvl, 0)
+    lvl = _vip_level_for_spent(spent, st, cust["vip_override"])
+    pct = _vip_pct_for_level(lvl, st)
     ref_code = bu["referral_code"] if bu else None
     now = int(time.time())
     en = (cust["lang"] or "it") == "en"
@@ -27927,7 +28055,7 @@ def claim_bonus(x_telegram_init_data: Optional[str] = Header(None)):
 @app.get("/api/coupons/public")
 def coupons_public():
     c = db(); now = int(time.time())
-    rows = c.execute("SELECT code, kind, value, min_order_cents FROM coupons WHERE active=1 AND COALESCE(public,1)=1 AND (expires_at IS NULL OR expires_at>?) AND (max_uses=0 OR (SELECT COUNT(*) FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=coupons.id AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))) < max_uses) ORDER BY id DESC LIMIT 5", (now,)).fetchall()
+    rows = c.execute("SELECT code, kind, value, min_order_cents FROM coupons WHERE active=1 AND COALESCE(public,1)=1 AND (expires_at IS NULL OR expires_at>?) AND (max_uses=0 OR (SELECT COUNT(*) FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=coupons.id AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rimborsato'))) < max_uses) ORDER BY id DESC LIMIT 5", (now,)).fetchall()
     c.close(); return {"coupons": [dict(r) for r in rows]}
 
 @app.post("/api/coupons/validate")
@@ -27949,7 +28077,7 @@ def coupons_list(authorization: Optional[str] = Header(None), x_telegram_init_da
     return _cached_swr("coupons_list", 30, _coupons_load)
 
 def _coupons_load():
-    c = db(); rows = c.execute("SELECT cp.*, (SELECT COUNT(*) FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=cp.id AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rifiutato','Rimborsato'))) uses FROM coupons cp ORDER BY id DESC").fetchall(); c.close()
+    c = db(); rows = c.execute("SELECT cp.*, (SELECT COUNT(*) FROM coupon_uses u LEFT JOIN orders o ON o.id=u.order_id WHERE u.coupon_id=cp.id AND (o.id IS NULL OR o.status NOT IN ('Annullato','Rimborsato'))) uses FROM coupons cp ORDER BY id DESC").fetchall(); c.close()
     return {"coupons": [dict(r) for r in rows]}
 
 def _clean_coupon_code(raw):
@@ -28394,7 +28522,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fo", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fp", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -28406,7 +28534,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fo"
+    out["version"] = "20261214fp"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -28444,23 +28572,23 @@ def _dashboard_load_inner():
     _now_it = _dtm.now(_ZIm("Europe/Rome"))
     _midnight_it = int(_dtm(_now_it.year, _now_it.month, _now_it.day, tzinfo=_ZIm("Europe/Rome")).timestamp())
     agg = c.execute("""SELECT
-      (SELECT COUNT(*) FROM orders WHERE status IN ('In attesa','Nuovo','Da verificare')) orders_pending,
-      (SELECT COUNT(*) FROM orders WHERE status IN ('Completato','Consegnato') AND COALESCE(payment_method,'')<>'prova') orders_completed,
-      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') revenue_day,
-      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') revenue_week,
-      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') revenue_month,
+      (SELECT COUNT(*) FROM orders WHERE status IN ('In attesa','Da verificare','In lavorazione')) orders_pending,
+      (SELECT COUNT(*) FROM orders WHERE status='Completato' AND COALESCE(payment_method,'')<>'prova') orders_completed,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova') revenue_day,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova') revenue_week,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova') revenue_month,
       (SELECT COALESCE(SUM(balance_cents),0) FROM customers) balances_total,
       (SELECT COUNT(*) FROM products WHERE visible=1) products_active,
       (SELECT COUNT(*) FROM products WHERE visible=1 AND stock=0) products_out,
       (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at>? AND COALESCE(plan_label,'') NOT LIKE 'Prova%') subs_active,
       (SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at BETWEEN ? AND ? AND COALESCE(plan_label,'') NOT LIKE 'Prova%') subs_expiring,
-      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=? ) rev30,
-      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=? AND COALESCE(NULLIF(completed_at,0), created_at)<?) rev30prev,
-      (SELECT MIN(COALESCE(NULLIF(completed_at,0), created_at)) FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova') first_sale_at,
-      (SELECT COUNT(*) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status NOT IN ('Annullato','Rifiutato','Rimborsato')) trials_req,
-      (SELECT COUNT(*) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status IN ('Completato','Consegnato')) trials_done,
-      (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status IN ('Completato','Consegnato')) trials_done_customers,
-      (SELECT COUNT(DISTINCT t.customer_id) FROM orders t WHERE COALESCE(t.payment_method,'')='prova' AND t.status IN ('Completato','Consegnato') AND EXISTS (SELECT 1 FROM orders p WHERE p.customer_id=t.customer_id AND p.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(p.payment_method,'')<>'prova' AND COALESCE(NULLIF(p.completed_at,0), p.created_at) > COALESCE(NULLIF(t.completed_at,0), t.created_at))) trials_conv,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=? ) rev30,
+      (SELECT COALESCE(SUM(total_cents),0) FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=? AND COALESCE(NULLIF(completed_at,0), created_at)<?) rev30prev,
+      (SELECT MIN(COALESCE(NULLIF(completed_at,0), created_at)) FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova') first_sale_at,
+      (SELECT COUNT(*) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status NOT IN ('Annullato','Rimborsato')) trials_req,
+      (SELECT COUNT(*) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status IN ('Completato')) trials_done,
+      (SELECT COUNT(DISTINCT customer_id) FROM orders WHERE COALESCE(payment_method,'')='prova' AND status IN ('Completato')) trials_done_customers,
+      (SELECT COUNT(DISTINCT t.customer_id) FROM orders t WHERE COALESCE(t.payment_method,'')='prova' AND t.status IN ('Completato') AND EXISTS (SELECT 1 FROM orders p WHERE p.customer_id=t.customer_id AND p.status IN ('In lavorazione','Completato') AND COALESCE(p.payment_method,'')<>'prova' AND COALESCE(NULLIF(p.completed_at,0), p.created_at) > COALESCE(NULLIF(t.completed_at,0), t.created_at))) trials_conv,
       (SELECT COUNT(*) FROM reviews WHERE visible=1) reviews_count,
       (SELECT COALESCE(AVG(stars),0) FROM reviews WHERE visible=1) reviews_avg,
       (SELECT COUNT(*) FROM referrals WHERE bonus_paid=1) referrals_valid,
@@ -28472,7 +28600,7 @@ def _dashboard_load_inner():
     _today_it = _dt2.now(_ZI2("Europe/Rome")).date()
     _starts = [int(_dt2(_d.year, _d.month, _d.day, tzinfo=_ZI2("Europe/Rome")).timestamp()) for _d in (_today_it - _td2(days=k) for k in range(6, -1, -1))]
     base = _starts[-1]
-    _r7rows = c.execute("SELECT COALESCE(NULLIF(completed_at,0), created_at) eff_at, total_cents FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (_starts[0],)).fetchall()
+    _r7rows = c.execute("SELECT COALESCE(NULLIF(completed_at,0), created_at) eff_at, total_cents FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (_starts[0],)).fetchall()
     r7 = {}
     for _rr in _r7rows:
         _ts = int(_rr["eff_at"] or 0)
@@ -28481,7 +28609,7 @@ def _dashboard_load_inner():
                 r7[_i] = r7.get(_i, 0) + int(_rr["total_cents"] or 0)
                 break
     _starts14 = [int(_dt2(_d.year, _d.month, _d.day, tzinfo=_ZI2("Europe/Rome")).timestamp()) for _d in (_today_it - _td2(days=k) for k in range(13, -1, -1))]
-    _r14rows = c.execute("SELECT COALESCE(NULLIF(completed_at,0), created_at) eff_at, total_cents FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova'", (_starts14[0],)).fetchall()
+    _r14rows = c.execute("SELECT COALESCE(NULLIF(completed_at,0), created_at) eff_at, total_cents FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (_starts14[0],)).fetchall()
     r14 = {}
     for _rr in _r14rows:
         _ts = int(_rr["eff_at"] or 0)
@@ -28490,8 +28618,10 @@ def _dashboard_load_inner():
                 r14[_i] = r14.get(_i, 0) + int(_rr["total_cents"] or 0)
                 break
     _st_rows = c.execute("SELECT status, COUNT(*) n FROM orders WHERE COALESCE(payment_method,'')<>'prova' GROUP BY status").fetchall()
-    _st_map = {r["status"]: int(r["n"] or 0) for r in _st_rows}
-    _st_order = ["In attesa", "Da verificare", "Confermato", "In lavorazione", "Pronto", "Completato", "Consegnato", "Rifiutato", "Rimborsato", "Annullato"]
+    _st_map = {}
+    for r in _st_rows:
+        _cs = _canonical_order_status(r["status"]); _st_map[_cs] = _st_map.get(_cs, 0) + int(r["n"] or 0)
+    _st_order = ["In attesa", "Da verificare", "In lavorazione", "Completato", "Rimborsato", "Annullato"]
     orders_by_status = [{"status": s, "n": _st_map.get(s, 0)} for s in _st_order if _st_map.get(s, 0) > 0]
     nc14 = {}
     for _person in _canon_people:
@@ -28503,8 +28633,8 @@ def _dashboard_load_inner():
                 nc14[_i] = nc14.get(_i, 0) + 1
                 break
     _net_expr = "(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) * 1.0 * o.total_cents / NULLIF(o.total_cents + COALESCE(o.discount_cents,0), 0)"
-    top = c.execute(f"SELECT COALESCE(p.name, oi.name) name, COUNT(DISTINCT oi.order_id) q, SUM({_net_expr}) s FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name) ORDER BY q DESC, s DESC LIMIT 5").fetchall()
-    top_rev = c.execute(f"SELECT COALESCE(p.name, oi.name) name, SUM({_net_expr}) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name) ORDER BY s DESC LIMIT 5").fetchall()
+    top = c.execute(f"SELECT COALESCE(p.name, oi.name) name, COUNT(DISTINCT oi.order_id) q, SUM({_net_expr}) s FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name) ORDER BY q DESC, s DESC LIMIT 5").fetchall()
+    top_rev = c.execute(f"SELECT COALESCE(p.name, oi.name) name, SUM({_net_expr}) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name) ORDER BY s DESC LIMIT 5").fetchall()
     expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at>? AND s.expires_at<? AND COALESCE(s.plan_label,'') NOT LIKE 'Prova%' ORDER BY s.expires_at LIMIT 10", (now, now + 7 * day)).fetchall()
     inactive = [{"name": p["name"], "last_o": p["last_order_at"]} for p in _canon_people
                 if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day][:10]
@@ -28535,8 +28665,8 @@ def _dashboard_load_inner():
         "conversion_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
         "buyers_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
         "top_revenue": [{"name": r["name"], "cents": int(round(float(r["s"] or 0))), "orders": int(r["n"] or 0)} for r in top_rev],
-        "top_views": [{"name": r["name"], "views": int(r["views"] or 0), "orders": int(r["orders"] or 0)} for r in c.execute("SELECT p.name, p.views, (SELECT COUNT(DISTINCT oi.order_id) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=p.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') orders FROM products p WHERE COALESCE(p.views,0)>0 ORDER BY p.views DESC LIMIT 5").fetchall()],
-        "pending_old": int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare') AND created_at<?", (int(time.time()) - 86400,)).fetchone()["n"] or 0),
+        "top_views": [{"name": r["name"], "views": int(r["views"] or 0), "orders": int(r["orders"] or 0)} for r in c.execute("SELECT p.name, p.views, (SELECT COUNT(DISTINCT oi.order_id) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=p.id AND o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova') orders FROM products p WHERE COALESCE(p.views,0)>0 ORDER BY p.views DESC LIMIT 5").fetchall()],
+        "pending_old": int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare','In lavorazione') AND created_at<?", (int(time.time()) - 86400,)).fetchone()["n"] or 0),
         "revenue_7d": [{"day": (_today_it - _td2(days=6 - i)).strftime("%d/%m"), "cents": r7.get(i, 0)} for i in range(7)],
         "revenue_14d": [{"day": (_today_it - _td2(days=13 - i)).strftime("%d/%m"), "cents": r14.get(i, 0)} for i in range(14)],
         "orders_by_status": orders_by_status,
@@ -28548,8 +28678,8 @@ def _dashboard_load_inner():
         "subs_expiring": int(agg["subs_expiring"] or 0),
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
-        "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fo", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
+        "version": "20261214fp", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
@@ -28587,7 +28717,7 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
             "COALESCE(bu.last_source_channel,'') last_ch, COALESCE(bu.last_source_target,'') last_target, COALESCE(bu.last_source_at,0) last_at, "
             "(SELECT cu.name FROM customers cu WHERE cu.telegram_id=bu.telegram_id LIMIT 1) cname, "
             "(SELECT COUNT(*) FROM customers cu JOIN orders o ON o.customer_id=cu.id WHERE cu.telegram_id=bu.telegram_id "
-            "AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') "
+            "AND o.status IN ('In lavorazione','Completato') "
             "AND COALESCE(o.payment_method,'')<>'prova') paid_orders "
             "FROM bot_users bu LEFT JOIN group_identities gi ON gi.telegram_id=bu.telegram_id "
             "ORDER BY COALESCE(NULLIF(bu.source_at,0), bu.last_seen, 0) DESC LIMIT 500").fetchall()
@@ -28868,7 +28998,7 @@ def export_orders_csv(authorization: Optional[str] = Header(None), x_telegram_in
     buf = _io.StringIO(); w = _csv.writer(buf, delimiter=";")
     w.writerow(["Ordine", "Data", "Cliente", "Username", "Telegram ID", "Stato", "Totale EUR", "Sconto EUR", "Pagamento", "Saldo usato EUR", "Coupon"])
     for r in rows:
-        w.writerow([r["public_code"] or r["id"], _fmt_csv_dt(r["created_at"]), _csv_safe(r["customer_name"]), _csv_safe(r["username"] or ""), r["telegram_id"] or "", r["status"], f"{(r['total_cents'] or 0)/100:.2f}", f"{(r['discount_cents'] or 0)/100:.2f}", r["payment_method"] or "", f"{(r['balance_used_cents'] or 0)/100:.2f}", _csv_safe(r["coupon_code"] or "")])
+        w.writerow([r["public_code"] or r["id"], _fmt_csv_dt(r["created_at"]), _csv_safe(r["customer_name"]), _csv_safe(r["username"] or ""), r["telegram_id"] or "", _canonical_order_status(r["status"]), f"{(r['total_cents'] or 0)/100:.2f}", f"{(r['discount_cents'] or 0)/100:.2f}", r["payment_method"] or "", f"{(r['balance_used_cents'] or 0)/100:.2f}", _csv_safe(r["coupon_code"] or "")])
     return _Resp(content=buf.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=ordini.csv"})
 
 @app.get("/api/admin/export/customers.csv")
@@ -28877,7 +29007,7 @@ def export_customers_csv(authorization: Optional[str] = Header(None), x_telegram
     if admin["role"] != "owner": raise HTTPException(403, "Solo il proprietario esporta")
     import csv as _csv, io as _io
     from fastapi.responses import Response as _Resp
-    c = db(); rows = c.execute("SELECT cu.name, bu.username, cu.telegram_id, cu.balance_cents, cu.created_at, (SELECT COUNT(*) FROM orders o WHERE o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') orders_n, (SELECT COALESCE(SUM(o.total_cents),0) FROM orders o WHERE o.customer_id=cu.id AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(o.payment_method,'')<>'prova') spent FROM customers cu LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY spent DESC").fetchall()
+    c = db(); rows = c.execute("SELECT cu.name, bu.username, cu.telegram_id, cu.balance_cents, cu.created_at, (SELECT COUNT(*) FROM orders o WHERE o.customer_id=cu.id AND o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova') orders_n, (SELECT COALESCE(SUM(o.total_cents),0) FROM orders o WHERE o.customer_id=cu.id AND o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova') spent FROM customers cu LEFT JOIN bot_users bu ON bu.telegram_id=cu.telegram_id ORDER BY spent DESC").fetchall()
     log_admin(c, admin["username"], "export_download", f"clienti.csv · {len(rows)} righe"); c.commit(); c.close()
     buf = _io.StringIO(); w = _csv.writer(buf, delimiter=";")
     w.writerow(["Nome", "Username", "Telegram ID", "Cliente dal", "Ordini validi", "Speso EUR", "Saldo EUR"])
@@ -28934,7 +29064,7 @@ def create_review(body: ReviewIn, authorization: Optional[str] = Header(None), x
         o = c.execute("SELECT * FROM orders WHERE id=? AND (customer_id=? OR gift_customer_id=?)", (body.order_id, cust["id"], cust["id"])).fetchone()
         if not o: raise HTTPException(400, "Ordine non trovato tra i tuoi")
         if str(o["payment_method"] or "") == "prova": raise HTTPException(400, "Le prove gratuite non si recensiscono: dopo l'acquisto potrai lasciare la tua recensione")
-        if o["status"] not in ("Completato", "Consegnato"): raise HTTPException(400, "Puoi recensire solo ordini completati")
+        if o["status"] not in ("Completato",): raise HTTPException(400, "Puoi recensire solo ordini completati")
         it = c.execute("SELECT * FROM order_items WHERE order_id=? AND product_id=?", (body.order_id, body.product_id)).fetchone()
         if not it: raise HTTPException(400, "Prodotto non presente in questo ordine")
         _ex = c.execute("SELECT id, visible FROM reviews WHERE order_id=? AND product_id=?", (body.order_id, body.product_id)).fetchone()
@@ -28956,7 +29086,7 @@ def create_review(body: ReviewIn, authorization: Optional[str] = Header(None), x
 def product_reviews(pid: int):
     def _fn():
         c = db()
-        rows = c.execute("SELECT r.stars, r.text, r.created_at, cu.name, CASE WHEN o.id IS NOT NULL AND COALESCE(o.payment_method,'')<>'prova' AND o.status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') THEN 1 ELSE 0 END AS verified FROM reviews r LEFT JOIN customers cu ON cu.id=r.customer_id LEFT JOIN orders o ON o.id=r.order_id WHERE r.product_id=? AND r.visible=1 ORDER BY r.created_at DESC LIMIT 20", (pid,)).fetchall()
+        rows = c.execute("SELECT r.stars, r.text, r.created_at, cu.name, CASE WHEN o.id IS NOT NULL AND COALESCE(o.payment_method,'')<>'prova' AND o.status='Completato' THEN 1 ELSE 0 END AS verified FROM reviews r LEFT JOIN customers cu ON cu.id=r.customer_id LEFT JOIN orders o ON o.id=r.order_id WHERE r.product_id=? AND r.visible=1 ORDER BY r.created_at DESC LIMIT 20", (pid,)).fetchall()
         agg = c.execute("SELECT AVG(stars) a, COUNT(*) n FROM reviews WHERE product_id=? AND visible=1", (pid,)).fetchone()
         _pr = c.execute("SELECT seed_stars, seed_count FROM products WHERE id=?", (pid,)).fetchone()
         _ss = float(_pr["seed_stars"] or 0) if _pr else 0; _sc = int(_pr["seed_count"] or 0) if _pr else 0
