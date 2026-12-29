@@ -650,6 +650,8 @@ def init_db():
     # et: callback_requests gia eliminata in es; nessuna DDL a ogni avvio (lock/crash loop)
     c.execute("CREATE TABLE IF NOT EXISTS product_photos(product_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, updated_at INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS order_proofs(order_id INTEGER PRIMARY KEY, mime TEXT, data BLOB, created_at INTEGER)")
+    c.execute("CREATE TABLE IF NOT EXISTS order_bot_messages(order_id INTEGER NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'text', base_text TEXT NOT NULL DEFAULT '', last_status TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(order_id, chat_id, message_id))")
+    c.execute("CREATE TABLE IF NOT EXISTS order_bot_sync(id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, old_status TEXT NOT NULL DEFAULT '', new_status TEXT NOT NULL DEFAULT '', actor TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, done_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, claim_until INTEGER NOT NULL DEFAULT 0)")
     try:
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_restock_pending ON restock_alerts(product_id, telegram_id) WHERE notified=0")
     except Exception:
@@ -1585,7 +1587,14 @@ def notify_telegram(chat_id, text, reply_markup=None, _detail=None):
             try:
                 _r = httpx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json=payload, timeout=10)
                 if _r.status_code == 200:
-                    _sent = True; break
+                    _sent = True
+                    if _detail is not None:
+                        try:
+                            _res = (_r.json() or {}).get("result") or {}
+                            if _res.get("message_id"): _detail["message_id"] = _res["message_id"]
+                            _detail["chat_id"] = ((_res.get("chat") or {}).get("id") or chat_id)
+                        except Exception: pass
+                    break
                 if _r.status_code == 429:
                     try: _wait = min(10, int((_r.json().get("parameters") or {}).get("retry_after") or 2))
                     except Exception: _wait = 2
@@ -1617,6 +1626,267 @@ def _owner_chat_id(c=None):
         if _own:
             try: c.close()
             except Exception: pass
+
+# ---------- gd: stato ordine sincronizzato sui messaggi bot ----------
+# Prima: l'avviso nuovo ordine/prova restava fermo allo stato iniziale;
+# un annullo del cliente dalla mini app non si vedeva sul bot. Ora ogni
+# messaggio ordine inviato a proprietario/aiutanti viene registrato e a
+# ogni transizione committata viene modificato sul posto; se l'edit e
+# impossibile (messaggio cancellato/troppo vecchio) parte un avviso
+# nuovo chiaro, registrato a sua volta. L'outbox order_bot_sync e
+# scritto nella stessa transazione del cambio stato: un riavvio a meta
+# ripete la sincronizzazione (edit idempotente), mai gli effetti.
+def _order_bot_tables(c):
+    c.execute("CREATE TABLE IF NOT EXISTS order_bot_messages(order_id INTEGER NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'text', base_text TEXT NOT NULL DEFAULT '', last_status TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(order_id, chat_id, message_id))")
+    c.execute("CREATE TABLE IF NOT EXISTS order_bot_sync(id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, old_status TEXT NOT NULL DEFAULT '', new_status TEXT NOT NULL DEFAULT '', actor TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, done_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, claim_until INTEGER NOT NULL DEFAULT 0)")
+
+def _order_bot_recipients(c, order=None):
+    """Proprietario + aiutanti attivi con permesso ordini + venditore."""
+    out = []; seen = set()
+    try:
+        rows = c.execute("SELECT * FROM admins WHERE active=1").fetchall()
+    except Exception:
+        rows = []
+    seller_id = None
+    try: seller_id = int(order["seller_admin_id"]) if order is not None and order["seller_admin_id"] else None
+    except Exception: pass
+    for r in rows:
+        try:
+            is_owner = r["role"] == "owner"
+            if not is_owner and "orders" not in admin_perms(r) and int(r["id"]) != seller_id:
+                continue
+            chat = str((OWNER_CHAT_ID if is_owner and OWNER_CHAT_ID else "") or r["chat_id"] or r["telegram_id"] or "").strip()
+        except Exception:
+            continue
+        if chat and chat not in seen:
+            seen.add(chat); out.append(chat)
+    if OWNER_CHAT_ID and str(OWNER_CHAT_ID) not in seen:
+        out.insert(0, str(OWNER_CHAT_ID))
+    return out
+
+def _order_bot_kb(oid, status, is_trial=False):
+    status = _canonical_order_status(status)
+    if status in ("In attesa", "Da verificare"):
+        row = [{"text": "✅ Presa in carico", "callback_data": f"ordok_{oid}"},
+               {"text": "🎉 Completa (attiva)" if is_trial else "🎉 Completa", "callback_data": f"orddone_{oid}"},
+               {"text": "❌ Annulla", "callback_data": f"ordcanc_{oid}"}]
+    elif status == "In lavorazione":
+        row = [{"text": "🎉 Completa (attiva la prova)" if is_trial else "🎉 Completa", "callback_data": f"orddone_{oid}"},
+               {"text": "❌ Annulla", "callback_data": f"ordcanc_{oid}"}]
+        if not is_trial: row.append({"text": "↩️ Rimborsa", "callback_data": f"ordref_{oid}"})
+    elif status == "Completato":
+        row = [{"text": "❌ Annulla", "callback_data": f"ordcanc_{oid}"},
+               {"text": "↩️ Rimborsa", "callback_data": f"ordref_{oid}"}]
+    else:
+        row = [{"text": "🎉 Ri-completa", "callback_data": f"orddone_{oid}"}]
+    rows = [row]
+    if PUBLIC_URL: rows.append([{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}])
+    return {"inline_keyboard": rows}
+
+def _order_bot_base_clean(text):
+    t = str(text or "")
+    for marker in ("\n\n➡️ <b>Stato aggiornato:", "\n\n⏳ <b>Aggiorno l'ordine", "\n\n🎉 Completare", "\n\n🎉 Ri-completare",
+                   "\n\n❌ Annullare", "\n\n↩️ Rimborsare", "\n\n⚠️ <b>Non riuscito:"):
+        i = t.find(marker)
+        if i >= 0: t = t[:i]
+    return t.rstrip()
+
+def _order_actor_label(actor):
+    a = str(actor or "").strip()
+    if a.startswith("customer:"): return "cliente (mini app)"
+    if a.startswith("bot:"): return "team (bot)"
+    if a in ("sistema", "system"): return "sistema (automatico)"
+    return a or "team"
+
+def _order_bot_status_text(base, order, actor=""):
+    status = _canonical_order_status(order["status"])
+    is_trial = str(order["payment_method"] or "") == "prova"
+    icon = {"In attesa": "🕐", "Da verificare": "📎", "In lavorazione": "🔧",
+            "Completato": "🎉", "Annullato": "❌", "Rimborsato": "↩️"}.get(status, "📦")
+    try:
+        from datetime import datetime as _dt
+        from zoneinfo import ZoneInfo as _zi
+        when = _dt.now(_zi("Europe/Rome")).strftime("%d/%m %H:%M")
+    except Exception:
+        when = ""
+    txt = _order_bot_base_clean(base) + f"\n\n{icon} <b>Stato aggiornato: {esc_html(status)}</b>"
+    if actor: txt += f"\n👤 Da: {esc_html(_order_actor_label(actor))}"
+    if when: txt += f"\n🕒 {when}"
+    if is_trial and status == "In lavorazione":
+        txt += "\n🎁 Prova presa in carico: <b>non è ancora attiva</b> e il tempo non scorre. Premi 🎉 Completa quando dai le credenziali."
+    if is_trial and status == "Annullato":
+        txt += "\n🎁 Prova annullata: nessuna attivazione da fare."
+    return txt
+
+def _order_bot_fresh_text(c, order, actor="", old_status=""):
+    oid = int(order["id"]); status = _canonical_order_status(order["status"])
+    is_trial = str(order["payment_method"] or "") == "prova"
+    items = c.execute("SELECT name, qty, plan_label FROM order_items WHERE order_id=?", (oid,)).fetchall()
+    lines = "\n".join(f"• {esc_html(i['name'])}" + (f" · {esc_html(i['plan_label'])}" if i["plan_label"] else "") + (f" ×{int(i['qty'] or 1)}" if int(i["qty"] or 1) > 1 else "") for i in items) or "• —"
+    cust = None
+    try: cust = c.execute("SELECT telegram_id, username FROM customers WHERE id=?", (order["customer_id"],)).fetchone()
+    except Exception: pass
+    who = esc_html(order["customer_name"] or "Cliente")
+    if cust and cust["telegram_id"]:
+        who = f'<a href="tg://user?id={cust["telegram_id"]}">{who}</a>'
+        try:
+            if cust["username"]: who += f' · <a href="https://t.me/{esc_html(cust["username"])}">@{esc_html(cust["username"])}</a>'
+        except Exception: pass
+        who += f"\n🆔 ID Telegram: <code>{cust['telegram_id']}</code>"
+    head = f"🎁 <b>Prova gratuita #{_ocode(order)}</b>" if is_trial else f"🔔 <b>Ordine #{_ocode(order)}</b>"
+    base = f"{head}\n\n👤 Cliente: <b>{who}</b>\n\n🛒 <b>Prodotti:</b>\n{lines}"
+    if not is_trial: base += f"\n\n💰 <b>TOTALE: {eur_fmt(int(order['total_cents'] or 0))}</b>"
+    if old_status and _canonical_order_status(old_status) != status:
+        base += f"\n\n🔄 Stato: {esc_html(_canonical_order_status(old_status))} → <b>{esc_html(status)}</b>"
+    return _order_bot_status_text(base, order, actor)
+
+def _register_order_bot_message(oid, chat_id, message_id, base_text="", kind="text", status=""):
+    if not oid or not chat_id or not message_id: return False
+    try:
+        c = db(); _order_bot_tables(c)
+        c.execute("INSERT INTO order_bot_messages(order_id,chat_id,message_id,kind,base_text,last_status,updated_at) VALUES(?,?,?,?,?,?,?) "
+                  "ON CONFLICT(order_id,chat_id,message_id) DO UPDATE SET kind=excluded.kind, "
+                  "base_text=CASE WHEN excluded.base_text<>'' THEN excluded.base_text ELSE order_bot_messages.base_text END, updated_at=excluded.updated_at",
+                  (int(oid), str(chat_id), int(message_id), kind or "text", _order_bot_base_clean(base_text)[:3500], _canonical_order_status(status) if status else "", int(time.time())))
+        c.commit(); c.close(); return True
+    except Exception:
+        return False
+
+def _send_order_bot_alert(oid, text, kb=None, status=""):
+    """Invia l'avviso ordine a proprietario/aiutanti e registra i messaggi."""
+    sent = 0
+    try:
+        c = db(); _order_bot_tables(c)
+        order = c.execute("SELECT * FROM orders WHERE id=?", (int(oid),)).fetchone()
+        chats = _order_bot_recipients(c, order); c.close()
+    except Exception:
+        chats = [_owner_chat_id()] if _owner_chat_id() else []
+    for chat in chats:
+        detail = {}
+        if notify_telegram(chat, text, kb, _detail=detail):
+            sent += 1
+            if detail.get("message_id"):
+                _register_order_bot_message(oid, detail.get("chat_id") or chat, detail["message_id"], text, "text", status)
+    return sent
+
+def _tg_edit_order_message(chat_id, message_id, text, kb=None, kind="text"):
+    if not BOT_TOKEN or not chat_id or not message_id: return False, "no_token"
+    import httpx
+    method = "editMessageCaption" if kind == "photo" else "editMessageText"
+    body = _safe_caption(text) if kind == "photo" else text
+    for attempt in range(3):
+        payload = {"chat_id": chat_id, "message_id": int(message_id), "parse_mode": "HTML",
+                   ("caption" if kind == "photo" else "text"): body}
+        if kb: payload["reply_markup"] = kb
+        try:
+            r = httpx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload, timeout=10)
+            if r.status_code == 200: return True, ""
+            err = _tg_error(r); desc = str(err.get("description") or "")
+            if "message is not modified" in desc.lower(): return True, ""
+            if r.status_code == 429:
+                try: wait = min(10, int((err.get("parameters") or {}).get("retry_after") or 2))
+                except Exception: wait = 2
+                time.sleep(wait); continue
+            if r.status_code == 400 and payload.get("parse_mode"):
+                body = re.sub(r"<[^>]+>", "", body); continue
+            return False, desc or f"http{r.status_code}"
+        except Exception as e:
+            if attempt == 2: return False, f"rete: {e}"[:160]
+            time.sleep(1 + attempt)
+    return False, "retry"
+
+def _safe_caption(text):
+    t = str(text or "")
+    if len(t) <= 1024: return t
+    cut = t[:1024]; lt = cut.rfind("<"); gt = cut.rfind(">")
+    if lt > gt: cut = cut[:lt]
+    return cut
+
+def _sync_order_bot_messages_now(oid, actor="", old_status=""):
+    """Allinea tutti i messaggi bot dell'ordine allo stato canonico DB."""
+    c = db(); _order_bot_tables(c)
+    order = c.execute("SELECT * FROM orders WHERE id=?", (int(oid),)).fetchone()
+    if not order: c.commit(); c.close(); return True
+    status = _canonical_order_status(order["status"])
+    is_trial = str(order["payment_method"] or "") == "prova"
+    chats = _order_bot_recipients(c, order)
+    stored = {}
+    for r in c.execute("SELECT * FROM order_bot_messages WHERE order_id=? ORDER BY updated_at DESC, message_id DESC", (int(oid),)).fetchall():
+        stored.setdefault(str(r["chat_id"]), r)
+    fresh = _order_bot_fresh_text(c, order, actor, old_status)
+    c.commit(); c.close()
+    if not chats: return True
+    kb = _order_bot_kb(int(oid), status, is_trial)
+    all_ok = True
+    for chat in chats:
+        row = stored.get(str(chat))
+        done = False
+        if row:
+            base = row["base_text"] or fresh
+            text = _order_bot_status_text(base, order, actor)
+            ok, _err = _tg_edit_order_message(chat, row["message_id"], text, kb, row["kind"] or "text")
+            if ok:
+                done = True
+                try:
+                    c2 = db(); c2.execute("UPDATE order_bot_messages SET last_status=?, updated_at=? WHERE order_id=? AND chat_id=? AND message_id=?",
+                                          (status, int(time.time()), int(oid), str(chat), int(row["message_id"]))); c2.commit(); c2.close()
+                except Exception: pass
+        if not done:
+            detail = {}
+            if notify_telegram(chat, fresh, kb, _detail=detail):
+                if detail.get("message_id"):
+                    _register_order_bot_message(oid, detail.get("chat_id") or chat, detail["message_id"], fresh, "text", status)
+            else:
+                all_ok = False
+    return all_ok
+
+def _queue_order_bot_sync(c, oid, old_status, new_status, actor):
+    try:
+        _order_bot_tables(c)
+        cur = c.execute("INSERT INTO order_bot_sync(order_id,old_status,new_status,actor,created_at) VALUES(?,?,?,?,?)",
+                        (int(oid), _canonical_order_status(old_status) if old_status else "", _canonical_order_status(new_status), str(actor or ""), int(time.time())))
+        return cur.lastrowid
+    except Exception:
+        return None
+
+def _process_order_bot_syncs(job_id=None, order_id=None, limit=20):
+    """Worker outbox: claim con lease, replay sicuro dopo riavvio."""
+    done_all = True
+    try:
+        c = db(); _order_bot_tables(c)
+        q = "SELECT * FROM order_bot_sync WHERE done_at=0 AND claim_until<?"
+        args = [int(time.time())]
+        if job_id: q += " AND id=?"; args.append(int(job_id))
+        if order_id: q += " AND order_id=?"; args.append(int(order_id))
+        jobs = c.execute(q + " ORDER BY id LIMIT ?", (*args, int(limit))).fetchall()
+        c.commit(); c.close()
+    except Exception:
+        return False
+    for job in jobs:
+        try:
+            c = db()
+            claim = c.execute("UPDATE order_bot_sync SET claim_until=?, attempts=attempts+1 WHERE id=? AND done_at=0 AND claim_until<? RETURNING id",
+                              (int(time.time()) + 180, int(job["id"]), int(time.time()))).fetchone()
+            c.commit(); c.close()
+            if claim is None: continue
+            ok = _sync_order_bot_messages_now(job["order_id"], job["actor"], job["old_status"])
+            c = db()
+            if ok:
+                c.execute("UPDATE order_bot_sync SET done_at=? WHERE id=?", (int(time.time()), int(job["id"])))
+            else:
+                done_all = False
+                back = min(900, 60 * max(1, int(job["attempts"] or 0) + 1))
+                c.execute("UPDATE order_bot_sync SET claim_until=? WHERE id=?", (int(time.time()) + back, int(job["id"])))
+            c.commit(); c.close()
+        except Exception:
+            done_all = False
+    return done_all
+
+def _order_bot_sync_loop():
+    while True:
+        try: _process_order_bot_syncs(limit=20)
+        except BaseException: pass
+        time.sleep(45)
 
 def eur_fmt(cents):
     return f"€{cents/100:.2f}".replace(".", ",")
@@ -3239,6 +3509,7 @@ def _start_expiry_job():
     threading.Thread(target=_after_db_ready(_matches_auto_loop), daemon=True).start()
     threading.Thread(target=_after_db_ready(_event_reminder_loop), daemon=True).start()
     threading.Thread(target=_after_db_ready(_daily_post_loop), daemon=True).start()
+    threading.Thread(target=_after_db_ready(_order_bot_sync_loop), daemon=True).start()
 threading.Thread(target=_after_db_ready(broadcast_job), daemon=True).start()
 def _translate_backfill():
     try:
@@ -4154,7 +4425,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gc"
+_REF_CARD_VERSION = "20261214gd"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4405,7 +4676,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gc): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gd): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4456,10 +4727,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gc): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gd): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gc): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gd): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -4763,7 +5034,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "18"  # gc: layout righe evento + loghi volley/basket ridondanti
+_MATCHES_SCHEMA = "19"  # gd: sync stati bot + priorita loghi volley
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -4984,7 +5255,7 @@ def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_day
 # gentile: poche richieste ogni refresh (6h), UA identificabile,
 # robots rispettati, tetto byte/timeout, 429 = stop host, niente
 # canali inventati (solo se la fonte ufficiale li dichiara).
-_OFFICIAL_MAX_CALLS = 72  # gc: audit loghi near volley/basket bounded/cache, pacing invariati
+_OFFICIAL_MAX_CALLS = 84  # gd: loghi volley priorita + ridondanza Lega, pacing invariati
 _OFFICIAL_PACING = 0.7
 _OFFICIAL_MAX_BYTES = 2560 * 1024  # fs: matchdaily puo superare 1,5MB
 _robots_cache = {}
@@ -6442,16 +6713,16 @@ _LOGO_OFFICIAL_PAGES = {
     "modena": ["https://www.modenavolley.it/", "https://www.legavolley.it/team/6867"],
     "buducnost voli podgorica": ["https://kkbuducnost.me/"],
     "dolomiti energia trento": ["https://www.aquilabasket.it/"],
-    "sir susa scai perugia": ["https://www.sirsafetyperugia.it/"],
-    "sir safety perugia": ["https://www.sirsafetyperugia.it/"],
-    "vero volley monza": ["https://www.verovolley.com/"],
-    "itas trentino": ["https://www.trentinovolley.it/"],
-    "trentino volley": ["https://www.trentinovolley.it/"],
-    "rana verona": ["https://www.veronavolley.it/"],
-    "verona volley": ["https://www.veronavolley.it/"],
-    "cucine lube civitanova": ["https://www.lubevolley.it/"],
-    "volley lube": ["https://www.lubevolley.it/"],
-    "cisterna volley": ["https://www.cisternavolley.it/"],
+    "sir susa scai perugia": ["https://www.sirsafetyperugia.it/", "https://www.legavolley.it/team/6865"],
+    "sir safety perugia": ["https://www.sirsafetyperugia.it/", "https://www.legavolley.it/team/6865"],
+    "vero volley monza": ["https://www.verovolley.com/", "https://www.legavolley.it/team/6868"],
+    "itas trentino": ["https://www.trentinovolley.it/", "https://www.legavolley.it/team/6862"],
+    "trentino volley": ["https://www.trentinovolley.it/", "https://www.legavolley.it/team/6862"],
+    "rana verona": ["https://www.veronavolley.it/", "https://www.legavolley.it/team/6864"],
+    "verona volley": ["https://www.veronavolley.it/", "https://www.legavolley.it/team/6864"],
+    "cucine lube civitanova": ["https://www.lubevolley.it/", "https://www.legavolley.it/team/6860"],
+    "volley lube": ["https://www.lubevolley.it/", "https://www.legavolley.it/team/6860"],
+    "cisterna volley": ["https://www.cisternavolley.it/", "https://www.legavolley.it/team/6859"],
     "turk telekom ankara": ["https://www.turktelekombasketbol.com.tr/"],
     "london lions": ["https://www.thelondonlions.com/"],
     "fenerbahce tarfin istanbul": ["https://www.fenerbahce.org/basketbol"],
@@ -6498,7 +6769,11 @@ def _badge_from_page(raw, side, title, page_url, wiki=True):
         _host = urlparse(_u).netloc
         _fn = _ev_norm(_u.rsplit("/", 1)[-1])
         _ctxn = _ev_norm(_ctx)
-        if re.search(r"stadium|arena|stadio|photo|portrait|kit|shirt|fans|match|flag|pictogram|sponsor|partner|banner|hero|player|roster|news|favicon", _fn + " " + _ctxn):
+        if re.search(r"stadium|arena|stadio|photo|portrait|kit|shirt|fans|match|flag|pictogram|sponsor|partner|banner|hero|player|roster|news|favicon|commons logo|wikipedia|wikimedia|wikidata|edit clear|disambig|symbol question|red pog", _fn + " " + _ctxn):
+            continue
+        if _fn in ("commons logo svg", "wikipedia logo", "wikimedia logo"):
+            continue
+        if False:
             continue
         if wiki:
             # gb: miniature reali stanno su thumb.wikimedia.org,
@@ -6518,7 +6793,7 @@ def _badge_from_page(raw, side, title, page_url, wiki=True):
 def _wiki_team_badge(side, sport, fetch_text):
     """gb: logo squadra multi-sito robots-compliant. Wikipedia
     canonica multilingua (alias correnti, thumb+upload), poi
-    pagine ufficiali club/lega note; max 6 tentativi/squadra,
+    pagine ufficiali club/lega note; max 8 tentativi/squadra,
     cache 7g successo/1h fallimento. Iniziali UI solo se tutte
     le fonti mancano davvero. Ritorna URL o \"\"."""
     from urllib.parse import quote
@@ -6542,7 +6817,7 @@ def _wiki_team_badge(side, sport, fetch_text):
     _seq += [("official", u) for u in (_LOGO_OFFICIAL_PAGES.get(norm) or [])]
     _seq += [("wiki", t) for t in titles[1:]]
     for _kind, _item in _seq:
-        if attempts >= 6: break
+        if attempts >= 8: break
         attempts += 1
         if _kind == "wiki":
             _lang, _title = _item
@@ -6905,9 +7180,14 @@ def _matches_official_events(fetch_text, diag=None):
         for _side, _bk in zip(_parts, ("hb", "ab")):
             _key = (_ev.get("sport"), _ev_norm(_side))
             if not _ev.get(_bk) and _key not in _logo_seen2:
-                _logo_seen2.add(_key); _logo_need.append((_side, _ev.get("sport")))
+                _logo_seen2.add(_key); _logo_need.append((_side, _ev.get("sport"), int(_ev.get("ts") or 0)))
     _logo_missing = []
-    for _side, _sport in _logo_need[:18]:
+    # gd: pallavolo vicina prima (cap cronologico 18 veniva
+    # consumato da calcio/basket di oggi e i quarti volley di
+    # domani restavano con le iniziali pur con budget residuo:
+    # refresh locale 46/72 chiamate, hb/ab volley assenti).
+    _logo_need.sort(key=lambda x: (0 if x[1] == "pallavolo" else 1, x[2]))
+    for _side, _sport, _lts in _logo_need[:28]:
         try:
             _badge = _wiki_team_badge(_side, _sport, lambda u: grab("LogoWiki" if "wikipedia.org" in u else "LogoOfficial", u))
         except Exception:
@@ -6923,7 +7203,7 @@ def _matches_official_events(fetch_text, diag=None):
         else:
             _logo_missing.append(_ev_norm(_side).replace(" ", "_")[:24])
     if _logo_missing:
-        failed.setdefault("LogoMissing", ",".join(_logo_missing[:18]))
+        failed.setdefault("LogoMissing", ",".join(_logo_missing[:28]))
     elif _logo_need:
         failed.pop("LogoWiki", None); failed.pop("LogoOfficial", None)
     _fill_event_logos(events)
@@ -7877,7 +8157,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gc", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gd", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -8507,7 +8787,7 @@ def _request_trial_inner(body, cust, tg):
         _tid_txt = f"\n🆔 ID Telegram: <code>{cust['telegram_id']}</code>" if cust["telegram_id"] else ""
         _msg = f"🎁 <b>Richiesta prova gratuita #{_ocode(o)}</b>\n\n👤 {_who} {_un}{_tid_txt}\n📺 {esc_html(pr['name'])} · {_lbl}\n\n«Presa in carico» avvisa il cliente che la prova non è ancora partita (il tempo non scorre). «Completa» la attiva e fa partire il tempo: premilo quando gli dai le credenziali."
         _kb = {"inline_keyboard": [[{"text": "✅ Presa in carico", "callback_data": f"ordok_{o['id']}"}, {"text": "🎉 Completa (attiva)", "callback_data": f"orddone_{o['id']}"}, {"text": "❌ Annulla", "callback_data": f"ordcanc_{o['id']}"}]]}
-        if owner_chat: notify_telegram(owner_chat, _msg, _kb)
+        _send_order_bot_alert(o["id"], _msg, _kb, status="In attesa")
     except Exception:
         pass
     try:
@@ -8745,7 +9025,9 @@ def upload_proof(oid: int, body: ProofIn, x_telegram_init_data: Optional[str] = 
     finally:
         _lk.release()
     if _notify:
-        notify_telegram(_notify[0], _notify[1], _notify[2])
+        _send_order_bot_alert(oid, _notify[1], _notify[2], status="Da verificare")
+        try: _process_order_bot_syncs(order_id=oid)
+        except Exception: pass
     return _out
 
 def _upload_proof_locked(oid, tg_user, mime, raw):
@@ -8765,6 +9047,9 @@ def _upload_proof_locked(oid, tg_user, mime, raw):
     if _upd is None:
         c.close(); raise HTTPException(400, "Ordine già chiuso")
     c.execute("INSERT INTO order_proofs(order_id,mime,data,created_at) VALUES(?,?,?,?) ON CONFLICT(order_id) DO UPDATE SET mime=excluded.mime, data=excluded.data, created_at=excluded.created_at", (oid, mime, raw, int(time.time())))
+    if o["status"] == "In attesa":
+        _queue_order_bot_sync(c, oid, "In attesa", "Da verificare", "customer:" + str(tg_user.get("id") or ""))
+        log_admin(c, "customer:" + str(tg_user.get("id") or ""), "order_status", f"#{oid} In attesa -> Da verificare (prova pagamento)")
     _pc = o["public_code"] if "public_code" in o.keys() else ""
     _cname = o["customer_name"] or "Cliente"
     _tot = int(o["total_cents"] or 0); _balu = int(o["balance_used_cents"] or 0)
@@ -9108,8 +9393,7 @@ def _create_order_inner(body, _admin_auth, tg):
     _rows = [[{"text": "✅ Presa in carico", "callback_data": f"ordok_{oid}"}, {"text": "🎉 Completa", "callback_data": f"orddone_{oid}"}, {"text": "❌ Annulla", "callback_data": f"ordcanc_{oid}"}]]
     if PUBLIC_URL: _rows.append([{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}])
     kb = {"inline_keyboard": _rows}
-    if owner_chat: notify_telegram(owner_chat, msg, kb)
-    if seller and seller["chat_id"] and str(seller["chat_id"]) != str(owner_chat): notify_telegram(seller["chat_id"], msg, kb)
+    _send_order_bot_alert(oid, msg, kb, status=status)
     if tid:
         _en = tg_lang(tg) == "en"
         _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q)}</b>" for _, n, p, q, _d, _pl, _bq, _pd2 in items)
@@ -9425,8 +9709,10 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
         if not admin or admin["role"] != "owner": c.close(); raise HTTPException(403, "Solo il proprietario assegna gli ordini")
         c.execute("UPDATE orders SET seller_admin_id=? WHERE id=?", (seller_admin_id or None, oid))
         if r["customer_id"]: c.execute("UPDATE customers SET seller_admin_id=? WHERE id=?", (seller_admin_id or None, r["customer_id"]))
+    _bot_sync_job = None
     if status != old_status:
         log_admin(c, actor, "order_status", f"#{oid} {old_status} -> {status}")
+        _bot_sync_job = _queue_order_bot_sync(c, oid, old_status, status, actor)
         try:
             # completed_at = quando la vendita e diventata effettiva:
             # entra in uno stato di vendita -> ora; esce dagli stati di
@@ -9494,6 +9780,9 @@ def _apply_order_status_inner(oid, status, actor, seller_admin_id=None, admin=No
     # Telegram notifications go out in the background: the tap must feel
     # instant, the message follows a moment later.
     def _notify_bg():
+        try:
+            if _bot_sync_job: _process_order_bot_syncs(job_id=_bot_sync_job)
+        except BaseException: pass
         try:
             if status != old_status: notify_customer_status(r, status, old_status=old_status, auto_cancel=(str(actor) == "sistema"), trial_auto_close=trial_auto_close)
         except BaseException: pass
@@ -30361,7 +30650,11 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
     log_admin(c, admin["username"], "manual_order", f"#{oid} {iname} {eur_fmt(total)} cliente {cid}")
     _ach_m = get_settings(c).get("auto_cancel_hours", "48")
     _idem_finish(c, ("manual:" + body.client_key) if body.client_key else "", {"ok": True, "order_id": oid, "public_code": _moc, "total_cents": total})
+    if body.status == "In attesa": _queue_order_bot_sync(c, oid, "", "In attesa", admin["username"])
     c.commit(); c.close()
+    if body.status == "In attesa":
+        try: threading.Thread(target=lambda: _process_order_bot_syncs(order_id=oid), daemon=True).start()
+        except Exception: pass
     _bust_lists()
     if _mstock_after == 0 or (_mstock_after <= 2 and _mstock_after + body.qty > 2):
         _cs = db(); _stock_alerts(_cs, [(iname, _mstock_after)]); _cs.close()
@@ -30434,7 +30727,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gc): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gd): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -31341,7 +31634,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gc", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gd", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -31353,7 +31646,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gc"
+    out["version"] = "20261214gd"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -31498,7 +31791,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gc", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gd", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),

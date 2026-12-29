@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214gc") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214gd") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -498,12 +498,12 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     """
     if not _USERNAME_BACKFILL_LOCK.acquire(blocking=False):
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="already_running")
-        print(f"Username backfill fo (20261214gc): reason={reason} skipped_run=already_running", flush=True)
+        print(f"Username backfill fo (20261214gd): reason={reason} skipped_run=already_running", flush=True)
         return 0
     try:
         if not TOKEN:
             _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="no_token")
-            print(f"Username backfill fo (20261214gc): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
+            print(f"Username backfill fo (20261214gd): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
             return 0
         _chats = _backfill_chats()
         c = db()
@@ -684,7 +684,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
         _reason_txt = ",".join(f"{k}:{_reasons[k]}" for k in sorted(_reasons)) or "none"
         _USERNAME_BACKFILL_LAST.update(ok=True, candidates=len(_todo),
                                        checked_calls=_checked_calls, error="")
-        print(f"Username backfill fo (20261214gc): reason={reason} force={1 if force else 0} "
+        print(f"Username backfill fo (20261214gd): reason={reason} force={1 if force else 0} "
               f"candidates={len(_todo)} candidates_all={_candidates_all} chats={len(_chats)} "
               f"attempted={_attempted} checked_calls={_checked_calls} recovered={_found} "
               f"skipped={_skipped_candidates} remaining={_remaining} cleared_markers={_cleared} "
@@ -693,7 +693,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     except Exception as _e:
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0,
                                        error=type(_e).__name__)
-        print(f"Username backfill fo (20261214gc): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
+        print(f"Username backfill fo (20261214gd): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
         return 0
     finally:
         _USERNAME_BACKFILL_LOCK.release()
@@ -1563,7 +1563,13 @@ def handle_callback(cq):
                 _kb0 = {"inline_keyboard": [[{"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}, {"text": "↩️ Rimborsa", "callback_data": "ordref_" + _oid}]]}
             else:
                 _kb0 = {"inline_keyboard": [[{"text": "✅ Presa in carico", "callback_data": "ordok_" + _oid}, {"text": "🎉 Completa", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
-            edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "").split("\n\n🎉 Completare")[0].split("\n\n❌ Annullare")[0].split("\n\n↩️ Rimborsare")[0], _kb0, has_photo)
+            try:
+                import app as _app_keep
+                _app_keep._register_order_bot_message(int(_oid), chat, mid, msg0.get("text") or msg0.get("caption") or "", "photo" if has_photo else "text", _cur_st)
+                if not _app_keep._sync_order_bot_messages_now(int(_oid), "bot:" + str(user.get("id"))):
+                    raise RuntimeError("sync")
+            except Exception:
+                edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "").split("\n\n🎉 Completare")[0].split("\n\n❌ Annullare")[0].split("\n\n↩️ Rimborsare")[0], _kb0, has_photo)
             return
         _st = {"ordok": "In lavorazione", "orddoneok": "Completato", "ordcancok": "Annullato", "ordrefok": "Rimborsato"}[_act]
         # Instant feedback: the message changes the moment the button is
@@ -1571,19 +1577,15 @@ def handle_callback(cq):
         edit_msg(chat, mid, (msg0.get("text") or msg0.get("caption") or "") + "\n\n⏳ <b>Aggiorno l'ordine…</b>", None, has_photo)
         try:
             import app as _app
+            _app._register_order_bot_message(int(_oid), chat, mid, msg0.get("text") or msg0.get("caption") or "", "photo" if has_photo else "text")
             _app._db_retry(lambda: _app.apply_order_status(int(_oid), _st, "bot:" + str(user.get("id"))))
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": f"Ordine #{_ocode(_oid)} → {_st} ✅"})
-            _orig = (msg0.get("text") or msg0.get("caption") or "")
-            _kb2 = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
-            _extra = ""
-            if _st == "In lavorazione":
-                try:
-                    _cc2 = db(); _pm = _cc2.execute("SELECT payment_method FROM orders WHERE id=?", (int(_oid),)).fetchone(); _cc2.close()
-                    if _pm and str(_pm["payment_method"] or "") == "prova":
-                        _extra = "\n🎁 Prova presa in carico: <b>non è ancora attiva</b> e il tempo non scorre. Premi 🎉 Completa quando dai le credenziali: da lì parte il tempo."
-                        _kb2 = {"inline_keyboard": [[{"text": "🎉 Completa (attiva la prova)", "callback_data": "orddone_" + _oid}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + _oid}]]}
-                except Exception: pass
-            edit_msg(chat, mid, _orig + f"\n\n➡️ <b>Stato aggiornato: {_st}</b>" + _extra, _kb2, has_photo)
+            # gd: sincronizza TUTTI i messaggi team (questo incluso) sullo
+            # stato canonico; fallback locale solo se la sync fallisce.
+            if not _app._process_order_bot_syncs(order_id=int(_oid)):
+                _orig = (msg0.get("text") or msg0.get("caption") or "")
+                _kb2 = {"inline_keyboard": [[{"text": "📦 Apri gli ordini", "web_app": {"url": PUBLIC_URL + "/?admin=1&tab=orders"}}]]} if PUBLIC_URL else None
+                edit_msg(chat, mid, _orig + f"\n\n➡️ <b>Stato aggiornato: {_st}</b>", _kb2, has_photo)
         except Exception as e:
             _det = getattr(e, "detail", None) or str(e)
             api_call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "⚠️ " + str(_det)[:180], "show_alert": True})
@@ -2003,14 +2005,26 @@ def run_bot():
                                 _prev_proof = _c.execute("SELECT created_at FROM order_proofs WHERE order_id=?", (_o["id"],)).fetchone()
                                 _notify_owner = not _prev_proof or int(time.time()) - int(_prev_proof["created_at"] or 0) > 600
                                 _c.execute("INSERT INTO order_proofs(order_id,mime,data,created_at) VALUES(?,?,?,?) ON CONFLICT(order_id) DO UPDATE SET mime=excluded.mime, data=excluded.data, created_at=excluded.created_at", (_o["id"], "image/jpeg", _raw, int(time.time())))
+                                _was_waiting = _o["status"] == "In attesa"
                                 _c.execute("UPDATE orders SET status='Da verificare' WHERE id=? AND status='In attesa'", (_o["id"],))
-                                _c.commit()
-                                _orow = _c.execute("SELECT telegram_id, chat_id FROM admins WHERE role='owner' AND active=1").fetchone()
-                                _ochat = (_orow["chat_id"] or _orow["telegram_id"]) if _orow else None
                                 _amt = _c.execute("SELECT total_cents - COALESCE(balance_used_cents,0) due FROM orders WHERE id=?", (_o["id"],)).fetchone()
-                                if _ochat and _notify_owner:
-                                    _kbp = {"inline_keyboard": [[{"text": "✅ Presa in carico", "callback_data": "ordok_" + str(_o["id"])}, {"text": "🎉 Completa", "callback_data": "orddone_" + str(_o["id"])}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + str(_o["id"])}]]}
-                                    api_call("sendPhoto", {"chat_id": _ochat, "photo": _fid, "caption": f"📎 <b>Prova di pagamento</b> — ordine #{_ocode(_o['id'])} · da incassare {eur(_amt['due'] if _amt else 0)}", "parse_mode": "HTML", "reply_markup": _kbp})
+                                _ord_full = _c.execute("SELECT * FROM orders WHERE id=?", (_o["id"],)).fetchone()
+                                _c.commit()
+                                try:
+                                    import app as _app_proof
+                                    if _was_waiting:
+                                        _cp = _app_proof.db(); _app_proof._queue_order_bot_sync(_cp, _o["id"], "In attesa", "Da verificare", "customer:" + str(user.get("id"))); _cp.commit(); _cp.close()
+                                    if _notify_owner:
+                                        _kbp = {"inline_keyboard": [[{"text": "✅ Presa in carico", "callback_data": "ordok_" + str(_o["id"])}, {"text": "🎉 Completa", "callback_data": "orddone_" + str(_o["id"])}, {"text": "❌ Annulla", "callback_data": "ordcanc_" + str(_o["id"])}]]}
+                                        _cap = f"📎 <b>Prova di pagamento</b> — ordine #{_ocode(_o['id'])} · da incassare {eur(_amt['due'] if _amt else 0)}"
+                                        _ccp = _app_proof.db(); _chats = _app_proof._order_bot_recipients(_ccp, _ord_full); _ccp.close()
+                                        for _chat_p in _chats:
+                                            _rp = api_call("sendPhoto", {"chat_id": _chat_p, "photo": _fid, "caption": _cap, "parse_mode": "HTML", "reply_markup": _kbp})
+                                            _mid_p = (((_rp or {}).get("result") or {}).get("message_id"))
+                                            if _mid_p: _app_proof._register_order_bot_message(_o["id"], _chat_p, _mid_p, _cap, "photo", "Da verificare")
+                                    _app_proof._process_order_bot_syncs(order_id=int(_o["id"]))
+                                except Exception:
+                                    pass
                                 send(chat, ((f"✅ Updated payment proof for order #{_ocode(_o['id'])}. We will check it soon!" if _updated else f"✅ Payment proof received for order #{_ocode(_o['id'])}. We will check it soon!") if _en else (f"✅ Prova di pagamento aggiornata per l'ordine #{_ocode(_o['id'])}. La verifichiamo presto!" if _updated else f"✅ Prova di pagamento ricevuta per l'ordine #{_ocode(_o['id'])}. La verifichiamo presto!")))
                             else:
                                 send(chat, ("⚠️ Could not save the photo, please try from the shop profile." if _en else "⚠️ Non sono riuscito a salvare la foto, riprova dal profilo del negozio."))
