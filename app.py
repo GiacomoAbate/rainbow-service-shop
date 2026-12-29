@@ -4154,7 +4154,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214ga"
+_REF_CARD_VERSION = "20261214gb"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4405,7 +4405,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214ga): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gb): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4456,10 +4456,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214ga): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gb): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214ga): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gb): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -4763,7 +4763,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "16"  # ga: finale Six Kings ancorata sessione, loghi wiki canonici, VBTV Coppa
+_MATCHES_SCHEMA = "17"  # gb: loghi multi-sito alias correnti/thumb/ufficiali
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -4984,7 +4984,7 @@ def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_day
 # gentile: poche richieste ogni refresh (6h), UA identificabile,
 # robots rispettati, tetto byte/timeout, 429 = stop host, niente
 # canali inventati (solo se la fonte ufficiale li dichiara).
-_OFFICIAL_MAX_CALLS = 47  # ga: + slug volley IT/EN + OpenFootball 5 leghe, bounded/pacing invariati
+_OFFICIAL_MAX_CALLS = 55  # gb: + ridondanza loghi bounded/cache, pacing invariati
 _OFFICIAL_PACING = 0.7
 _OFFICIAL_MAX_BYTES = 2560 * 1024  # fs: matchdaily puo superare 1,5MB
 _robots_cache = {}
@@ -6389,58 +6389,128 @@ def _six_kings_players(raw):
 
 
 _LOGO_WIKI_ALIASES = {
-    "benfica": "S.L. Benfica", "sl benfica": "S.L. Benfica",
-    "sporting cp": "Sporting CP", "sporting clube de portugal": "Sporting CP",
-    "gas sales bluenergy piacenza": "Volley Piacenza",
-    "gas sales bluenergy volley piacenza": "Volley Piacenza",
-    "piacenza": "Volley Piacenza",
-    "valsa group modena": "Modena Volley", "modena": "Modena Volley",
+    "benfica": [("en", "S.L. Benfica"), ("pt", "Sport Lisboa e Benfica")],
+    "sl benfica": [("en", "S.L. Benfica"), ("pt", "Sport Lisboa e Benfica")],
+    "sporting cp": [("en", "Sporting CP"), ("pt", "Sporting Clube de Portugal")],
+    "sporting clube de portugal": [("en", "Sporting CP"), ("pt", "Sporting Clube de Portugal")],
+    # gb: Piacenza attuale = You Energy Volley (2018), non la
+    # vecchia Volley/Copra Piacenza sciolta nel 2018: alias ga
+    # puntava alla societa sbagliata/pagina senza logo corrente.
+    "gas sales bluenergy piacenza": [("it", "You Energy Volley"), ("pt", "You Energy Volley"), ("pl", "You Energy Volley")],
+    "gas sales bluenergy volley piacenza": [("it", "You Energy Volley"), ("pt", "You Energy Volley"), ("pl", "You Energy Volley")],
+    "you energy volley": [("it", "You Energy Volley"), ("pt", "You Energy Volley")],
+    "piacenza": [("it", "You Energy Volley"), ("pt", "You Energy Volley")],
+    "valsa group modena": [("it", "Modena Volley"), ("en", "Modena Volley"), ("de", "Pallavolo Modena")],
+    "modena volley": [("it", "Modena Volley"), ("en", "Modena Volley")],
+    "modena": [("it", "Modena Volley"), ("en", "Modena Volley")],
+    # gb audit near basket: nomi sponsor -> titoli canonici
+    "buducnost voli podgorica": [("en", "KK Budućnost")],
+    "buducnost voli": [("en", "KK Budućnost")],
+    "dolomiti energia trento": [("en", "Aquila Basket Trento"), ("it", "Aquila Basket Trento")],
+}
+# gb: pagine ufficiali club/lega come ridondanza se Wikipedia
+# 404/robots/senza logo. Solo URL noti verificati, robots via grab.
+_LOGO_OFFICIAL_PAGES = {
+    "gas sales bluenergy piacenza": ["https://www.gassalespiacenza.it/", "https://www.legavolley.it/team/6861"],
+    "gas sales bluenergy volley piacenza": ["https://www.gassalespiacenza.it/", "https://www.legavolley.it/team/6861"],
+    "you energy volley": ["https://www.gassalespiacenza.it/", "https://www.legavolley.it/team/6861"],
+    "piacenza": ["https://www.gassalespiacenza.it/", "https://www.legavolley.it/team/6861"],
+    "valsa group modena": ["https://www.modenavolley.it/", "https://www.legavolley.it/team/6867"],
+    "modena volley": ["https://www.modenavolley.it/", "https://www.legavolley.it/team/6867"],
+    "modena": ["https://www.modenavolley.it/", "https://www.legavolley.it/team/6867"],
+    "buducnost voli podgorica": ["https://kkbuducnost.me/"],
+    "dolomiti energia trento": ["https://www.aquilabasket.it/"],
 }
 _logo_page_cache = {}
+def _logo_candidates(raw):
+    """(url, contesto alt/class/id/rel) da meta/link/img/srcset."""
+    out = []
+    raw = str(raw or "")
+    for _m in re.finditer(r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+content=["\']([^"\']+)', raw, re.I):
+        out.append((_m.group(1), "og:image"))
+    for _m in re.finditer(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\']', raw, re.I):
+        out.append((_m.group(1), "og:image"))
+    for _m in re.finditer(r'<link[^>]+rel=["\'][^"\']*(?:apple-touch-icon|icon)[^"\']*["\'][^>]+href=["\']([^"\']+)', raw, re.I):
+        out.append((_m.group(1), "icon"))
+    for _m in re.finditer(r'<link[^>]+href=["\']([^"\']+)["\'][^>]+rel=["\'][^"\']*(?:apple-touch-icon|icon)[^"\']*["\']', raw, re.I):
+        out.append((_m.group(1), "icon"))
+    for _m in re.finditer(r'<img\b([^>]*)>', raw, re.I):
+        _attrs = _m.group(1)
+        _src = re.search(r'\bsrc=["\']([^"\']+)', _attrs, re.I)
+        _set = re.search(r'\bsrcset=["\']([^"\']+)', _attrs, re.I)
+        _ctx = " ".join(re.findall(r'\b(?:alt|class|id|title)=["\']([^"\']*)', _attrs, re.I))
+        if _src: out.append((_src.group(1), _ctx))
+        if _set:
+            for _part in _set.group(1).split(","):
+                _u = _part.strip().split(" ")[0]
+                if _u: out.append((_u, _ctx))
+    # infobox prima: riordina candidati con contesto logo/infobox
+    return out
+def _badge_from_page(raw, side, title, page_url, wiki=True):
+    from urllib.parse import urljoin, urlparse
+    _toks = _ev_distinctive_tokens(title) | _ev_distinctive_tokens(side)
+    _page_host = urlparse(page_url).netloc
+    for _u, _ctx in _logo_candidates(raw):
+        _u = _logo_url(urljoin(page_url, str(_u).replace("&amp;", "&")).split("?")[0])
+        if not _u: continue
+        _host = urlparse(_u).netloc
+        _fn = _ev_norm(_u.rsplit("/", 1)[-1])
+        _ctxn = _ev_norm(_ctx)
+        if re.search(r"stadium|arena|stadio|photo|portrait|kit|shirt|fans|match|flag|pictogram|sponsor|partner|banner|hero|player|roster|news|favicon", _fn + " " + _ctxn):
+            continue
+        if wiki:
+            # gb: miniature reali stanno su thumb.wikimedia.org,
+            # non solo upload.wikimedia.org (Modena scartata in ga)
+            if _host not in ("upload.wikimedia.org", "thumb.wikimedia.org"): continue
+            if re.search(r"logo|crest|badge|emblem|stemma", _fn + " " + _ctxn) or (_toks and _toks <= set(_fn.split())):
+                return _u
+        else:
+            if _host != _page_host and not _host.endswith("." + _page_host.replace("www.", "")): continue
+            _logoish = re.search(r"logo|crest|badge|emblem|stemma", _fn + " " + _ctxn)
+            _teamish = bool(_toks & set((_fn + " " + _ctxn).split()))
+            if _logoish and (_teamish or _ctxn in ("og image", "icon")):
+                return _u
+            if _ctxn in ("og image", "icon") and _teamish:
+                return _u
+    return ""
 def _wiki_team_badge(side, sport, fetch_text):
-    """ga: logo da pagina canonica Wikipedia /wiki/Titolo (niente
-    query, niente /w/api.php ne /api/: robots Wikimedia li vieta,
-    live fz LogoWiki=robots). Alias esatto o titolo squadra
-    esatto; og:image/infobox solo se file logo/crest/badge su
-    upload.wikimedia.org, mai foto stadio/ritratto. Cache processo
-    7 giorni successo / 1 ora fallimento: refresh ufficiali non
-    martellano le pagine. Ritorna URL o "". """
+    """gb: logo squadra multi-sito robots-compliant. Wikipedia
+    canonica multilingua (alias correnti, thumb+upload), poi
+    pagine ufficiali club/lega note; max 4 tentativi/squadra,
+    cache 7g successo/1h fallimento. Iniziali UI solo se tutte
+    le fonti mancano davvero. Ritorna URL o \"\"."""
     from urllib.parse import quote
     norm = _ev_norm(side)
-    title = _LOGO_WIKI_ALIASES.get(norm, "")
-    if not title:
-        for k, v in _LOGO_WIKI_ALIASES.items():
-            if k in norm and sport in ("calcio", "pallavolo"):
-                title = v; break
-    if not title:
-        # solo titolo esatto plausibile, niente ricerca automatica
-        if not re.match(r"^[A-Z][A-Za-z0-9.' -]{2,48}$", str(side or "").strip()):
-            return ""
-        title = str(side).strip()
-    _ck = (sport, _ev_norm(title))
+    _ck = (sport, norm)
     _hit = _logo_page_cache.get(_ck)
     if _hit and time.time() - _hit[0] < (7 * 86400 if _hit[1] else 3600):
         return _hit[1]
-    url = "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"), safe="._-()")
-    raw = fetch_text(url)
-    badge = ""
-    if raw:
-        _cands = []
-        for _pat in (r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)',
-                     r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
-                     r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)',
-                     r'class=["\'][^"\']*infobox[^"\']*["\'][\s\S]{0,4000}?<img[^>]+src=["\']([^"\']+)'):
-            for _m in re.finditer(_pat, str(raw), re.I):
-                _cands.append(_m.group(1))
-        _toks = _ev_distinctive_tokens(title) | _ev_distinctive_tokens(side)
-        for _u in _cands:
-            _u = _logo_url(str(_u).replace("&amp;", "&"))
-            if not _u or "upload.wikimedia.org" not in _u: continue
-            _fn = _ev_norm(_u.rsplit("/", 1)[-1])
-            if re.search(r"stadium|arena|stadio|photo|portrait|kit|shirt|fans|match", _fn):
-                continue
-            if re.search(r"logo|crest|badge|emblem|stemma", _fn) or (_toks and _toks <= set(_fn.split())):
-                badge = _u; break
+    titles = list(_LOGO_WIKI_ALIASES.get(norm) or [])
+    if not titles:
+        for k, v in _LOGO_WIKI_ALIASES.items():
+            if k in norm and sport in ("calcio", "pallavolo", "basket"):
+                titles = list(v); break
+    if not titles and re.match(r"^[A-Z][A-Za-z0-9.' -]{2,48}$", str(side or "").strip()):
+        titles = [("en", str(side).strip()), ("it", str(side).strip())]
+    badge = ""; attempts = 0
+    for _lang, _title in titles:
+        if attempts >= 4: break
+        attempts += 1
+        url = "https://%s.wikipedia.org/wiki/%s" % (_lang, quote(_title.replace(" ", "_"), safe="._-()"))
+        try: raw = fetch_text(url)
+        except Exception: raw = ""
+        if raw:
+            badge = _badge_from_page(raw, side, _title, url, wiki=True)
+            if badge: break
+    if not badge:
+        for url in _LOGO_OFFICIAL_PAGES.get(norm) or []:
+            if attempts >= 4: break
+            attempts += 1
+            try: raw = fetch_text(url)
+            except Exception: raw = ""
+            if raw:
+                badge = _badge_from_page(raw, side, side, url, wiki=False)
+                if badge: break
     _logo_page_cache[_ck] = (time.time(), badge)
     return badge
 
@@ -6778,7 +6848,8 @@ def _matches_official_events(fetch_text, diag=None):
         if raw: events.extend(_parse_cx_page(raw))
     # fz: loghi near ufficiali mancanti da Wikipedia (indipendente
     # TSDB: live fy lookup solo in refresh TSDB, saltato con 429).
-    # Max 8 squadre uniche entro 3 giorni, pacing/budget ufficiali.
+    # gb audit near: max 10 squadre uniche entro 3 giorni,
+    # priorita cronologica; ogni squadra max 4 fonti in cache.
     _fill_event_logos(events)
     _logo_need = []
     _logo_seen2 = set()
@@ -6793,9 +6864,9 @@ def _matches_official_events(fetch_text, diag=None):
             if not _ev.get(_bk) and _key not in _logo_seen2:
                 _logo_seen2.add(_key); _logo_need.append((_side, _ev.get("sport")))
     _logo_missing = []
-    for _side, _sport in _logo_need[:8]:
+    for _side, _sport in _logo_need[:10]:
         try:
-            _badge = _wiki_team_badge(_side, _sport, lambda u: grab("LogoWiki", u))
+            _badge = _wiki_team_badge(_side, _sport, lambda u: grab("LogoWiki" if "wikipedia.org" in u else "LogoOfficial", u))
         except Exception:
             _badge = ""
         if _badge:
@@ -6809,9 +6880,9 @@ def _matches_official_events(fetch_text, diag=None):
         else:
             _logo_missing.append(_ev_norm(_side).replace(" ", "_")[:24])
     if _logo_missing:
-        failed.setdefault("LogoWikiMissing", ",".join(_logo_missing[:8]))
+        failed.setdefault("LogoMissing", ",".join(_logo_missing[:10]))
     elif _logo_need:
-        failed.pop("LogoWiki", None)
+        failed.pop("LogoWiki", None); failed.pop("LogoOfficial", None)
     _fill_event_logos(events)
     _apply_channel_rights(events)  # ga: VBTV Coppa garantito anche in ufficiale
     # dedupe esatto interno
@@ -7763,7 +7834,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ga", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gb", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -30320,7 +30391,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214ga): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gb): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -31227,7 +31298,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ga", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gb", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -31239,7 +31310,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ga"
+    out["version"] = "20261214gb"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -31384,7 +31455,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ga", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gb", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
