@@ -2390,7 +2390,7 @@ def _delete_admin_logs(c, actor, period="today", from_date="", to_date="",
 # entry leaves one audit entry; deleting that audit entry itself does
 # not create another one, so the owner can also clear the audit row.
 # Already-missing is idempotent success with no duplicate audit.
-_LOG_AUDIT_ACTIONS = {"logs_delete", "logs_delete_one", "logs_delete_group"}
+_LOG_AUDIT_ACTIONS = {"logs_delete", "logs_delete_one", "logs_delete_group", "logs_delete_selected"}
 
 def _delete_admin_log_one(c, actor, log_id, now=None):
     try:
@@ -2433,6 +2433,46 @@ def _delete_admin_log_group(c, actor, ids, now=None):
         c.execute("INSERT INTO admin_logs(actor,action,detail,created_at) VALUES(?,?,?,?)",
                   (str(actor or "owner"),"logs_delete_group",f"Log ordine cancellati insieme: {len(_order_ids)} voci"[:500],int(now or time.time())))
     return {"ok":True,"ids":_order_ids,"deleted":len(_order_ids),"already":not _order_ids,"audit_created":bool(_order_ids)}
+
+def _delete_admin_logs_selected(c, actor, ids, now=None):
+    """gi: delete an explicit non-consecutive selection in one transaction.
+
+    ``ids`` are raw admin_logs row ids: a selected order card sends all
+    of its grouped order_status rows, a selected single card sends one.
+    Already-missing ids are idempotent.  One audit entry is written only
+    when at least one non-audit row was deleted, so selecting audit rows
+    alone never creates a recursive audit entry.
+    """
+    if not isinstance(ids, (list, tuple)):
+        raise ValueError("log non valido")
+    try:
+        _ids = sorted({int(x) for x in ids if not isinstance(x, bool) and int(x) > 0})
+    except Exception:
+        raise ValueError("log non valido")
+    if not _ids or len(_ids) > 500:
+        raise ValueError("log non valido")
+    _ph = ",".join("?" for _ in _ids)
+    _rows = c.execute(
+        f"SELECT id,action FROM admin_logs WHERE id IN ({_ph})", tuple(_ids)
+    ).fetchall()
+    _found = sorted({int(r["id"]) for r in _rows})
+    _non_audit = [r for r in _rows if str(r["action"] or "") not in _LOG_AUDIT_ACTIONS]
+    if _found:
+        _ph2 = ",".join("?" for _ in _found)
+        c.execute(f"DELETE FROM admin_logs WHERE id IN ({_ph2})", tuple(_found))
+        if c.execute(f"SELECT id FROM admin_logs WHERE id IN ({_ph2})", tuple(_found)).fetchone():
+            raise RuntimeError("cancellazione log non verificata")
+    _audit = bool(_non_audit)
+    if _audit:
+        c.execute("INSERT INTO admin_logs(actor,action,detail,created_at) VALUES(?,?,?,?)",
+                  (str(actor or "owner"), "logs_delete_selected",
+                   f"Log selezionati cancellati: {len(_found)} voci"[:500],
+                   int(now or time.time())))
+    return {"ok": True, "ids": _ids, "deleted_ids": _found,
+            "missing_ids": [x for x in _ids if x not in set(_found)],
+            "deleted": len(_found), "already": not _found,
+            "audit_created": _audit}
+
 
 _FN_LOG_CLEANUP_KEY = "fn_log_cleanup_20261228_29_v1"
 
@@ -4474,7 +4514,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gh"
+_REF_CARD_VERSION = "20261214gj"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4725,7 +4765,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gh): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gj): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4776,10 +4816,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gh): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gj): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gh): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gj): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -8206,7 +8246,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gh", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gj", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -30776,7 +30816,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gh): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gj): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -31683,7 +31723,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gh", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gj", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -31695,7 +31735,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gh"
+    out["version"] = "20261214gj"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -31840,7 +31880,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gh", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gj", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
@@ -32134,6 +32174,29 @@ def logs_delete_group(body: dict = None, authorization: Optional[str] = Header(N
     _cache_bust("logs_list");_res["logs"]=_logs_load()["logs"]
     if any(int(_r.get("id") or 0) in set(_res["ids"]) for _r in _res["logs"]):
         raise HTTPException(500,"cancellazione log non verificata")
+    return _res
+
+@app.post("/api/logs/delete-selected")
+def logs_delete_selected(body: dict = None, authorization: Optional[str] = Header(None),
+                    x_telegram_init_data: Optional[str] = Header(None)):
+    _admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    _ids = (body or {}).get("ids")
+    def _w():
+        c = db()
+        try:
+            _res = _delete_admin_logs_selected(c, _admin["username"], _ids)
+            c.commit()
+            return _res
+        finally:
+            c.close()
+    try:
+        _res = _db_retry(_w)
+    except ValueError as _e:
+        raise HTTPException(400, str(_e))
+    _cache_bust("logs_list")
+    _res["logs"] = _logs_load()["logs"]
+    if any(int(_r.get("id") or 0) in set(_res["deleted_ids"]) for _r in _res["logs"]):
+        raise HTTPException(500, "cancellazione log non verificata")
     return _res
 
 def _logs_load():
