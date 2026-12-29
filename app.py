@@ -3719,7 +3719,7 @@ def _ev_is_single(teams, comp="", sport=""):
     parts = [x.strip() for x in str(teams or "").split(" - ", 1)]
     return len(parts) == 2 and bool(_SINGLE_DESC.search(parts[1])) and not _ev_national_codes(teams)
 
-def _ev_display_title(teams, comp="", sport="", flags=False):
+def _ev_display_title(teams, comp="", sport="", flags=False, codes=None):
     teams = " ".join(str(teams or "").split())
     if _ev_is_single(teams, comp, sport):
         title = re.sub(r"\s+-\s+", " · ", teams)
@@ -3730,7 +3730,7 @@ def _ev_display_title(teams, comp="", sport="", flags=False):
                 break
         return title
     if flags:
-        codes = _ev_national_codes(teams)
+        codes = codes or _ev_national_codes(teams)
         if codes:
             p = [x.strip() for x in teams.split(" - ", 1)]
             return f"{_flag_emoji(codes[0])} {p[0]} - {_flag_emoji(codes[1])} {p[1]}"
@@ -4154,7 +4154,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214ft"
+_REF_CARD_VERSION = "20261214fu"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4405,7 +4405,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214ft): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214fu): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4456,10 +4456,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214ft): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214fu): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214ft): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214fu): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -4567,7 +4567,7 @@ def events_feed(lang: str = "it"):
             continue
         comp = str(m.get("comp") or "")[:120]
         icon = _SPORT_ICON.get(str(m.get("sport") or "calcio"), "⚽")
-        title = _ev_display_title(teams, comp, m.get("sport"), flags=True)
+        title = _ev_display_title(teams, comp, m.get("sport"), flags=True, codes=(m.get("hf"), m.get("af")) if m.get("hf") and m.get("af") else None)
         uid = hashlib.sha256(f"{ts}|{teams}".encode("utf-8")).hexdigest()[:24]
         desc = (comp + "\n" if comp else "") + ("Rainbow Service Shop events: " if en else "Eventi Rainbow Service Shop: ") + "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario"
         lines += ["BEGIN:VEVENT", f"UID:{uid}@rainbow-service-shop",
@@ -4763,7 +4763,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "9"  # ft: refresh ufficiale prompt/indipendente da TheSportsDB 429
+_MATCHES_SCHEMA = "10"  # fu: tennis ATP/WTA prioritario + Six Kings ufficiale
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -4851,6 +4851,7 @@ def _match_parse_event(ev, label, expected, sport="calcio", api_sport="Soccer"):
         for _src, _dst, _cap in (("strVenue", "venue", 60), ("strCity", "city", 40), ("strCountry", "country", 40)):
             _v = str(ev.get(_src) or "").strip()
             if _v: out[_dst] = _v[:_cap]
+        if not _ev_valid_event(out): return None
         if hb.startswith("https://"): out["hb"] = hb[:200]
         if ab.startswith("https://"): out["ab"] = ab[:200]
         if lb.startswith("https://"): out["lb"] = lb[:200]
@@ -4937,6 +4938,7 @@ def _matches_enrich_league(entry, first, get_json, day_today=False):
             if m and (m["ts"], m["teams"]) not in seen:
                 seen.add((m["ts"], m["teams"])); out.append(m)
         out.sort(key=lambda x: x["ts"])
+        if sport == "tennis": out = out[:16]  # fu: giornata tennis bounded
         return out, (None if out else "empty")
     try:
         rnd = int((first or {}).get("intRound") or 0)
@@ -4991,9 +4993,45 @@ def _ev_ts(day, hhmm):
     except Exception:
         return 0
 
-def _ev_event(ts, teams, comp, sport, channel="", venue="", city="", hb="", ab="", lb=""):
+
+# fu: validazione rigorosa eventi. Testo di articoli/RSS non deve mai
+# diventare squadre: "Alex Nikolov - 6 punti ai 300..." era una nota
+# statistica in un articolo Lega Volley, non una partita.
+_EV_BAD_SIDE = re.compile(
+    r"(^\d)|(\d+\s*(punti|points|ace|muri|attacchi|ricezioni|%|su\s+\d+))|"
+    r"\b(punti|classifica|statistich\w*|intervista|dichiar\w+|secondo|"
+    r"perche|perché|quindi|inoltre|tuttavia|ha\s+segnato|realizza\w*|"
+    r"top\s+scorer|mvp|record|carriera|stagione\s+scorsa|articolo|"
+    r"leggi|continua|scopri|guarda|video|foto|gallery)\b|"
+    r"[.;:!?]{1}|\.\.\.|…", re.I)
+def _ev_side_ok(side):
+    side = _ev_clean(side, 60)
+    if len(side) < 3 or len(side) > 48: return False
+    if len(side.split()) > 6: return False
+    if _EV_BAD_SIDE.search(side): return False
+    # nomi squadra/giocatore/nazione o descrittore sessione: niente
+    # frasi (verbi/articoli iniziali, minuscole iniziali)
+    if re.match(r"^(il|la|le|gli|lo|un|una|con|per|che|del|della|dei|delle|e|a|in|su|da)\b", side, re.I):
+        return False
+    if side[0].islower(): return False
+    return True
+def _ev_valid_event(m):
+    if not isinstance(m, dict): return False
+    teams = _ev_clean(m.get("teams"), 100); comp = _ev_clean(m.get("comp"), 48)
+    sport = str(m.get("sport") or "")
+    if not teams or not comp or sport not in _SPORT_ICON: return False
+    if _EV_BAD_SIDE.search(comp): return False
+    parts = [x.strip() for x in teams.split(" - ")]
+    if len(parts) == 1:
+        return _ev_side_ok(parts[0])
+    if len(parts) != 2: return False
+    return _ev_side_ok(parts[0]) and _ev_side_ok(parts[1])
+
+def _ev_event(ts, teams, comp, sport, channel="", venue="", city="", hb="", ab="", lb="", hf="", af=""):
     teams = _ev_clean(teams, 100); comp = _ev_clean(comp, 48)
     if not ts or not teams or not comp:
+        return None
+    if not _ev_valid_event({"teams": teams, "comp": comp, "sport": sport}):
         return None
     out = {"ts": int(ts), "teams": teams, "comp": comp, "sport": sport}
     if _ev_clean(channel, 80): out["channel"] = _ev_clean(channel, 80)
@@ -5001,6 +5039,10 @@ def _ev_event(ts, teams, comp, sport, channel="", venue="", city="", hb="", ab="
     if _ev_clean(city, 40): out["city"] = _ev_clean(city, 40)
     for k, v in (("hb", hb), ("ab", ab), ("lb", lb)):
         if str(v or "").startswith("https://"): out[k] = str(v)[:220]
+    # fu: bandiere giocatore/nazione solo se la fonte dichiara il paese
+    for k, v in (("hf", hf), ("af", af)):
+        code = str(v or "").strip().upper()
+        if len(code) == 2 and code.isalpha(): out[k] = code
     return out
 
 class _HTMLGrab:
@@ -5008,20 +5050,21 @@ class _HTMLGrab:
     def __init__(self, raw):
         from html.parser import HTMLParser
         grab = self
-        grab.chunks = []; grab.links = []; grab.rows = []
+        grab.chunks = []; grab.links = []; grab.rows = []; grab.row_imgs = []
         class P(HTMLParser):
             def __init__(self):
                 super().__init__(convert_charrefs=True)
-                self.skip = 0; self.row = None; self.cell = None; self.link = None
+                self.skip = 0; self.row = None; self.cell = None; self.link = None; self.row_img = None; self.cell_imgs = None
             def handle_starttag(self, tag, attrs):
                 a = dict(attrs)
                 if tag in ("script", "style", "noscript", "svg"): self.skip += 1
                 if tag == "img" and a.get("src"):
                     grab.chunks.append(("img", a["src"]))
+                    if self.cell_imgs is not None: self.cell_imgs.append(a["src"])
                 if tag == "a" and a.get("href"):
                     self.link = [a["href"], ""]
-                if tag == "tr": self.row = []
-                if tag in ("td", "th") and self.row is not None: self.cell = ""
+                if tag == "tr": self.row = []; self.row_img = []
+                if tag in ("td", "th") and self.row is not None: self.cell = ""; self.cell_imgs = []
                 if tag in ("br", "p", "div", "li", "h1", "h2", "h3", "h4", "tr"):
                     grab.chunks.append(("text", "\n"))
             def handle_endtag(self, tag):
@@ -5030,9 +5073,12 @@ class _HTMLGrab:
                     grab.links.append((self.link[0], _ev_clean(self.link[1], 160))); self.link = None
                 if tag in ("td", "th") and self.row is not None and self.cell is not None:
                     self.row.append(_ev_clean(self.cell, 160)); self.cell = None
+                    if self.row_img is not None: self.row_img.append(list(self.cell_imgs or []))
+                    self.cell_imgs = None
                 if tag == "tr" and self.row is not None:
-                    if any(self.row): grab.rows.append(self.row)
-                    self.row = None
+                    if any(self.row):
+                        grab.rows.append(self.row); grab.row_imgs.append(self.row_img or [])
+                    self.row = None; self.row_img = None
             def handle_data(self, data):
                 if self.skip: return
                 t = " ".join(str(data or "").split())
@@ -5084,15 +5130,19 @@ def _parse_legavolley_matchdaily(raw):
     Coppa Italia pur essendo presente nella fonte ufficiale."""
     from datetime import date
     out = []; seen = set()
-    def add(day, hhmm, home, away, comp, venue=""):
+    def add(day, hhmm, home, away, comp, venue="", hb="", ab=""):
         home = _ev_clean(home, 60); away = _ev_clean(away, 60)
         if not day or not home or not away or not comp: return
         if re.search(r"^(home|away|casa|ospite|scheduled|data)$", home, re.I): return
-        ev = _ev_event(_ev_ts(day, hhmm), home + " - " + away, comp, "pallavolo", venue=venue)
+        ev = _ev_event(_ev_ts(day, hhmm), home + " - " + away, comp, "pallavolo", venue=venue, hb=hb, ab=ab)
         if ev and (ev["ts"], _ev_norm(ev["teams"])) not in seen:
             seen.add((ev["ts"], _ev_norm(ev["teams"]))); out.append(ev)
     grab = _HTMLGrab(raw)
-    for row in grab.rows:
+    for _ri, row in enumerate(grab.rows):
+        _imgs = grab.row_imgs[_ri] if _ri < len(grab.row_imgs) else []
+        def _img_at(i):
+            lst = _imgs[i] if i < len(_imgs) else []
+            return next((u for u in lst if str(u).startswith("https://")), "")
         cells = [_ev_clean(c, 220) for c in row if _ev_clean(c, 220)]
         if len(cells) < 3: continue
         comp = _volley_comp(" ".join(cells))
@@ -5108,7 +5158,7 @@ def _parse_legavolley_matchdaily(raw):
                 and not re.search(r"Gara Unica|Quarti|Semifinal|Finale|Regular Season", c, re.I)]
         # forma classica: data | casa | ospite | match | round
         if len(cells) >= 5 and di == 0:
-            add(day, dm.group(4), cells[1], cells[2], comp)
+            add(day, dm.group(4), cells[1], cells[2], comp, hb=_img_at(1), ab=_img_at(2))
         elif len(rest) >= 2:
             # scarta eventuale cella match duplicata "data casa - ospite"
             rest = [c for c in rest if not re.search(r"\d{1,2}/\d{1,2}/\d{4}", c)]
@@ -5186,8 +5236,10 @@ def _parse_schedule_events_text(text, comp_hint=""):
             continue
         m = re.match(r"^(?:ore\s+)?(\d{1,2}[.:]\d{2})$", line, re.I)
         if m: hhmm = m.group(1).replace(".", ":"); continue
-        m = re.match(r"^(.+?)\s+[–—-]\s+(.+?)(?:\s*\((?:Diretta\s+)?([^)]{2,60})\))?$", line)
-        if m and day and hhmm and comp:
+        m = re.match(r"^(.+?)\s+[–—-]\s+(.+?)\s*\((?:Diretta\s+)?([^)]{2,60})\)$", line)
+        # fu: da RSS/articoli solo righe-programmazione esplicite con
+        # (Diretta canale): note/statistiche articolo mai squadre.
+        if m and day and hhmm and comp and re.search(r"Rai|VBTV|DAZN|Eurosport|Discovery|FLIMA|Sportface", m.group(3) or "", re.I):
             home, away = _ev_clean(m.group(1), 60), _ev_clean(m.group(2), 60)
             if len(home) < 3 or len(away) < 3: continue
             if re.search(r"^(il|la|le|gli|con|per|che|del|della)\b", home, re.I): continue
@@ -5433,6 +5485,136 @@ def _robots_allowed(url, fetch_raw):
             continue
     return True if best is None else bool(best[1])
 
+def _parse_six_kings(raw, channel_raw=""):
+    """fu: Six Kings Slam da fonte ufficiale Riyadh Season/Webook.
+
+    La pagina ufficiale dichiara date, ora di inizio sessione a Riad,
+    sede e line-up; gli accoppiamenti finali possono arrivare solo
+    dopo le semifinali. Se la fonte non li dichiara NON inventiamo
+    avversari: mostriamo la sessione come evento singolo
+    (Six Kings Slam · Finale e 3° posto). Se dichiara X vs Y,
+    mostriamo le partite vere. Canale solo se dichiarato (SPA/
+    Webook: Netflix). Orari Riad -> Europe/Rome via ZoneInfo.
+    """
+    from datetime import date, datetime, timedelta
+    from zoneinfo import ZoneInfo
+    text = _HTMLGrab(raw).text() if "<" in str(raw or "") else str(raw or "")
+    flat = " ".join(text.split())
+    if "six kings" not in flat.lower():
+        return []
+    # date sessioni: "27, 28 and 30 December 2026" / "December 27, 28 and 30, 2026"
+    dates = []
+    m = re.search(r"(\d{1,2})(?:\s*,\s*(\d{1,2}))?(?:\s+and\s+(\d{1,2}))?\s+(" + "|".join(_EN_MONTHS) + r")\s+(\d{4})", flat, re.I)
+    if not m:
+        m2 = re.search(r"(" + "|".join(_EN_MONTHS) + r")\s+(\d{1,2})(?:\s*,\s*(\d{1,2}))?(?:\s+and\s+(\d{1,2}))?,?\s+(\d{4})", flat, re.I)
+        if m2:
+            mon = _EN_MONTHS[m2.group(1).lower()]; year = int(m2.group(5))
+            days = [g for g in m2.groups()[1:4] if g]
+            dates = [date(year, mon, int(d)) for d in days]
+    else:
+        mon = _EN_MONTHS[m.group(4).lower()]; year = int(m.group(5))
+        days = [g for g in m.groups()[:3] if g]
+        dates = [date(year, mon, int(d)) for d in days]
+    if not dates:
+        return []
+    dates = sorted(set(dates))
+    # inizio sessione a Riad (default dichiarato 7:30 PM)
+    start_hhmm = "19:30"
+    sm = re.search(r"(?:first match|match start|play begins|starts?)[^.]{0,60}?(\d{1,2})(?::(\d{2}))?\s*(am|pm)", flat, re.I)
+    if sm:
+        h = int(sm.group(1)) % 12 + (12 if sm.group(3).lower() == "pm" else 0)
+        start_hhmm = "%02d:%02d" % (h, int(sm.group(2) or 0))
+    venue = "ANB Arena" if "ANB Arena" in flat else ("The Venue" if "The Venue" in flat else "")
+    city = "Riyadh" if re.search(r"\bRiyadh\b", flat) else ""
+    channel = "Netflix" if re.search(r"\bNetflix\b", flat + " " + str(channel_raw or ""), re.I) else ""
+    def ts_riyadh(day, hhmm):
+        h, mi = [int(x) for x in hhmm.split(":")]
+        return int(datetime(day.year, day.month, day.day, h, mi,
+                            tzinfo=ZoneInfo("Asia/Riyadh")).timestamp())
+    # line-up dichiarato (per riconoscere accoppiamenti espliciti)
+    players = []
+    lm = re.search(r"line-?up is ([^.]+)\.", flat, re.I)
+    if lm:
+        for part in re.split(r",|\band\b", lm.group(1)):
+            name = _ev_clean(part, 40)
+            if re.match(r"^[A-Z][a-z]+(?: [A-Z][a-z]+)+$", name):
+                players.append(name)
+    lines = [_ev_clean(x, 300) for x in text.splitlines() if _ev_clean(x, 300)]
+    explicit = []  # (day, hhmm_riyadh, home, away, hf, af, round_label)
+    def _country_after(name, line):
+        cm = re.search(re.escape(name) + r"\s*\(([A-Za-z ]+)\)", line)
+        return _ev_country_code(cm.group(1)) if cm else ""
+    for line in lines:
+        low = line.lower()
+        if "six kings" in low and " vs" not in low and " v " not in low:
+            continue
+        pairs = []
+        if players:
+            for a in players:
+                for b in players:
+                    if a != b and re.search(re.escape(a) + r"(?:\s*\([^)]*\))?\s+(?:vs\.?|v\.?|against)\s+" + re.escape(b), line, re.I):
+                        pairs.append((a, b))
+        if not pairs:
+            gm = re.search(r"\b([A-Z][a-z]+ [A-Z][a-z]+)(?:\s*\(([A-Za-z ]+)\))?\s+(?:vs\.?|v\.?)\s+([A-Z][a-z]+ [A-Z][a-z]+)(?:\s*\(([A-Za-z ]+)\))?", line)
+            if gm and re.search(r"final|third|quarter|semi", low):
+                pairs.append((gm.group(1), gm.group(3)))
+        for a, b in pairs[:1]:
+            # data: esplicita nella riga, altrimenti dal turno
+            day = None
+            dm = re.search(r"(\d{1,2})\s+(" + "|".join(_EN_MONTHS) + r")", line, re.I)
+            dm2 = re.search(r"(" + "|".join(_EN_MONTHS) + r")\s+(\d{1,2})", line, re.I)
+            if dm:
+                day = date(dates[0].year, _EN_MONTHS[dm.group(2).lower()], int(dm.group(1)))
+            elif dm2:
+                day = date(dates[0].year, _EN_MONTHS[dm2.group(1).lower()], int(dm2.group(2)))
+            elif re.search(r"third|final", low):
+                day = dates[-1]
+            elif "semi" in low and len(dates) > 1:
+                day = dates[1]
+            elif "quarter" in low:
+                day = dates[0]
+            if day not in dates:
+                continue
+            # ora: esplicita Riad, altrimenti sessione / seconda partita
+            hhmm = start_hhmm
+            tm = re.search(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)", line, re.I)
+            if tm and not re.search(r"\b(cet|et|gmt|uk)\b", low):
+                h = int(tm.group(1)) % 12 + (12 if tm.group(3).lower() == "pm" else 0)
+                hhmm = "%02d:%02d" % (h, int(tm.group(2) or 0))
+            elif re.search(r"\bfinal\b", low) and not re.search(r"third", low):
+                hhmm = "21:00"  # seconda partita, non prima delle 21 Riad
+            label = ("Finale 3° posto" if "third" in low else
+                     "Finale" if re.search(r"\bfinal\b", low) else
+                     "Semifinale" if "semi" in low else
+                     "Quarti di finale" if "quarter" in low else "")
+            explicit.append((day, hhmm, a, b, _country_after(a, line),
+                             _country_after(b, line), label))
+    out = []; seen = set(); explicit_days = set()
+    for day, hhmm, a, b, hf, af, label in explicit:
+        comp = "Six Kings Slam" + ((" · " + label) if label else "")
+        ev = _ev_event(ts_riyadh(day, hhmm), a + " - " + b, comp, "tennis",
+                       channel=channel, venue=venue, city=city, hf=hf, af=af)
+        if ev and (ev["ts"], _ev_norm(ev["teams"])) not in seen:
+            seen.add((ev["ts"], _ev_norm(ev["teams"]))); out.append(ev)
+            explicit_days.add(day)
+    # sessioni senza accoppiamenti dichiarati: evento singolo onesto
+    labels = []
+    if re.search(r"quarter", flat, re.I): labels.append("Quarti di finale")
+    if re.search(r"semi", flat, re.I): labels.append("Semifinali")
+    if re.search(r"third|final", flat, re.I): labels.append("Finale e 3° posto")
+    for i, day in enumerate(dates):
+        if day in explicit_days:
+            continue
+        label = labels[i] if i < len(labels) else "Sessione"
+        ev = _ev_event(ts_riyadh(day, start_hhmm),
+                       "Six Kings Slam - " + label, "Six Kings Slam", "tennis",
+                       channel=channel, venue=venue, city=city)
+        if ev and (ev["ts"], _ev_norm(ev["teams"])) not in seen:
+            seen.add((ev["ts"], _ev_norm(ev["teams"]))); out.append(ev)
+    out.sort(key=lambda x: x["ts"])
+    return out
+
+
 def _matches_official_events(fetch_text):
     """fetch_text(url)->str con budget/pacing/429 gestiti dal chiamante.
     Ritorna (eventi, fallimenti dict). Ogni fonte isolata: un guasto
@@ -5583,6 +5765,22 @@ def _matches_official_events(fetch_text):
     for url in cx_urls[:3]:
         raw = grab("Ciclocross", url)
         if raw: events.extend(_parse_cx_page(raw))
+    # fu: tennis Six Kings Slam, fonte ufficiale Riyadh Season
+    # (Webook) + canale dichiarato SPA. ATP/WTA non vengono raschiati:
+    # i loro termini vietano accesso automatico/recupero sistematico;
+    # ATP/WTA arrivano da TheSportsDB prioritizzato in fase 2.
+    sk_raw = grab("SixKings", "https://webook.com/blog/six-kings-slam-2026-riyadh-tickets/")
+    sk_chan = ""
+    if sk_raw:
+        sk_chan = grab("SixKingsChannel", "https://www.spa.gov.sa/en/N2710838")
+        if sk_chan:
+            failed.pop("SixKingsChannel", None)
+    sk = _parse_six_kings(sk_raw, sk_chan) if sk_raw else []
+    if sk:
+        failed.pop("SixKings", None); failed.pop("SixKingsChannel", None)
+    elif sk_raw:
+        failed.setdefault("SixKings", "empty")
+    events.extend(sk)
     # dedupe esatto interno
     out = []; seen = set()
     for ev in events:
@@ -5624,10 +5822,15 @@ def _matches_merge_events(groups, now=None, stats=None):
             except Exception: continue
             teams = str(m.get("teams") or "")[:100]
             if ts < now - 3 * 3600 or not teams: continue
+            if not _ev_valid_event(m):
+                note("invalid_purged", m, m); continue
             ev = {"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:48],
                   "sport": str(m.get("sport") or "calcio")[:12]}
             for bk in ("hb", "ab", "lb"):
                 if str(m.get(bk) or "").startswith("https://"): ev[bk] = str(m[bk])[:220]
+            for fk in ("hf", "af"):
+                code = str(m.get(fk) or "").strip().upper()
+                if len(code) == 2 and code.isalpha(): ev[fk] = code
             for vk, cap in (("venue", 60), ("city", 40), ("country", 40), ("channel", 80)):
                 if str(m.get(vk) or "").strip(): ev[vk] = str(m[vk]).strip()[:cap]
             found = None; found_prio = None
@@ -5636,7 +5839,7 @@ def _matches_merge_events(groups, now=None, stats=None):
                 if abs(old["ts"] - ts) > 12 * 3600: continue
                 same_teams = _ev_norm(old["teams"]) == _ev_norm(teams)
                 common = tokens(old) & tokens(ev)
-                comp_compat = (not old["comp"] or not ev["comp"] or
+                comp_compat = same_teams or (not old["comp"] or not ev["comp"] or
                                _ev_norm(old["comp"]) in _ev_norm(ev["comp"]) or
                                _ev_norm(ev["comp"]) in _ev_norm(old["comp"]) or
                                ({"coppa", "supercoppa", "cup"} <= set(_ev_norm(old["comp"] + " " + ev["comp"]).split())))
@@ -5667,13 +5870,33 @@ def _matches_merge_events(groups, now=None, stats=None):
                     # solo se contiene gli stessi token distintivi
                     if len(ev["teams"]) > len(found["teams"]) and tokens(found) <= tokens(ev):
                         found["teams"] = ev["teams"]
+    # fu: loghi squadra accanto ai nomi anche per eventi ufficiali
+    # senza logo proprio (Coppa Italia volley): mappa squadra->logo
+    # da eventi affidabili gia noti (TheSportsDB/cache Superlega),
+    # solo match inequivocabile per token distintivi.
+    _badge_by_team = {}
+    for _p, ev in merged:
+        _parts = [x.strip() for x in ev["teams"].split(" - ")]
+        if len(_parts) != 2: continue
+        for _side, _bk in zip(_parts, ("hb", "ab")):
+            if ev.get(_bk):
+                _badge_by_team.setdefault((ev["sport"], _ev_norm(_side)), set()).add(ev[_bk])
+    for _p, ev in merged:
+        _parts = [x.strip() for x in ev["teams"].split(" - ")]
+        if len(_parts) != 2: continue
+        for _side, _bk in zip(_parts, ("hb", "ab")):
+            if ev.get(_bk): continue
+            _cands = _badge_by_team.get((ev["sport"], _ev_norm(_side))) or set()
+            if len(_cands) == 1:
+                ev[_bk] = next(iter(_cands))
+                if stats is not None: stats["logo_filled"] = int(stats.get("logo_filled") or 0) + 1
     out = [ev for _p, ev in merged]
     out.sort(key=lambda x: x["ts"])
     return out
 
 
 _MATCHES_INCOMPLETE = {}
-_MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","EuroCup","Champions League","Serie A basket","Lega Basket Femminile","Sci alpino","Salto sci","Superlega volley","Liga Portugal"}
+_MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","EuroCup","Champions League","Serie A basket","Lega Basket Femminile","Sci alpino","Salto sci","Superlega volley","Liga Portugal","ATP","WTA"}
 # eb: seme verificato dalla fonte 2026-12-25 (Serie B giornata 19,
 # eventsround id=4394 r=19): da Render la giornata intera viene
 # strozzata e domenica 27/12 spariva. Solo dati fonte, scade da solo.
@@ -5872,14 +6095,14 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
     _nearest = {}
     for m in fresh:
         _nearest[m["comp"]] = min(_nearest.get(m["comp"], 1 << 62), int(m["ts"]))
-    _enrich = [e for e in _ordered if e[1] in _first_by_label or e[1] in ("Sci alpino", "Salto sci")]
+    _enrich = [e for e in _ordered if e[1] in _first_by_label or e[1] in ("Sci alpino", "Salto sci", "ATP", "WTA")]
     from datetime import datetime as _dtm, timedelta as _tdm
     from zoneinfo import ZoneInfo as _ZI
     _tom_end = int((_dtm.now(_ZI("Europe/Rome")).replace(hour=0, minute=0, second=0, microsecond=0) + _tdm(days=2)).timestamp())
     # fs: sci/salto giornata odierna per primi in fase 2: in fr
     # Salto sci, senza prossimo evento noto, finiva in coda e il
     # budget/429 lo tagliava fuori pur essendo oggi.
-    _enrich.sort(key=lambda e: (0 if e[1] in ("Sci alpino", "Salto sci") else 1,
+    _enrich.sort(key=lambda e: (0 if e[1] in ("Sci alpino", "Salto sci") else (1 if e[1] in ("ATP", "WTA") else 2),
                                 0 if _nearest.get(e[1], 1 << 62) <= _tom_end else 1,
                                 0 if e[1] in _MATCHES_PRIORITY else 1,
                                 _nearest.get(e[1], 1 << 62)))
@@ -5888,7 +6111,7 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
             break
         time.sleep(_MATCHES_PACING)
         try:
-            got, reason = _matches_enrich_league(entry, _first_by_label.get(entry[1]) or {}, _get, day_today=entry[1] in ("Sci alpino", "Salto sci"))
+            got, reason = _matches_enrich_league(entry, _first_by_label.get(entry[1]) or {}, _get, day_today=entry[1] in ("Sci alpino", "Salto sci", "ATP", "WTA"))
         except Exception as e:
             reason = _matches_fail_reason(e); got = []
             if reason == "http429": _throttled[0] = True
@@ -6047,10 +6270,15 @@ def _matches_list(st):
             teams = str(m.get("teams") or "")[:100]
             if ts < now - 3 * 3600 or not teams or (ts, teams) in seen:
                 continue
+            if not _ev_valid_event(m):
+                continue  # fu: purge display righe articolo/cache
             seen.add((ts, teams))
             ev = {"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]}
             for bk in ("hb", "ab", "lb"):
                 if str(m.get(bk) or "").startswith("https://"): ev[bk] = str(m[bk])[:200]
+            for fk in ("hf", "af"):
+                code = str(m.get(fk) or "").strip().upper()
+                if len(code) == 2 and code.isalpha(): ev[fk] = code
             for vk, _cap in (("venue", 60), ("city", 40), ("country", 40), ("channel", 80)):
                 if str(m.get(vk) or "").strip(): ev[vk] = str(m[vk]).strip()[:_cap]
             out.append(ev)
@@ -6275,7 +6503,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ft", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fu", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -8434,8 +8662,8 @@ def _daily_logo_stat(stats, url, ok):
         stats["missing"] = int(stats.get("missing") or 0) + 1
         stats.setdefault("missing_urls", []).append(url)
 
-_DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Liga Portugal", "Champions League", "Europa League", "Conference League", "NBA", "Eurolega", "EuroCup", "Serie A basket", "Lega Basket Femminile", "Sci alpino", "Salto sci", "Superlega volley", "Coppa Italia volley", "Supercoppa volley", "Supercoppa basket femminile", "Coppa Italia basket femminile", "Sardinia Cup", "Ciclocross Coppa del Mondo", "Champions volley", "ATP", "WTA", "Formula 1", "MotoGP"]
-_DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Supercoppa Italiana": "IT", "Premier League": "EN", "FA Cup": "EN", "La Liga": "ES", "Copa del Rey": "ES", "Bundesliga": "DE", "DFB-Pokal": "DE", "Ligue 1": "FR", "Coupe de France": "FR", "Champions League": "EU", "Europa League": "EU", "Conference League": "EU", "NBA": "US", "Eurolega": "EU", "ATP": "EU", "WTA": "EU", "Formula 1": "EU", "MotoGP": "EU"}
+_DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Liga Portugal", "Champions League", "Europa League", "Conference League", "NBA", "Eurolega", "EuroCup", "Serie A basket", "Lega Basket Femminile", "Sci alpino", "Salto sci", "Superlega volley", "Coppa Italia volley", "Supercoppa volley", "Supercoppa basket femminile", "Coppa Italia basket femminile", "Sardinia Cup", "Ciclocross Coppa del Mondo", "Champions volley", "Six Kings Slam", "ATP", "WTA", "Formula 1", "MotoGP"]
+_DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Supercoppa Italiana": "IT", "Premier League": "EN", "FA Cup": "EN", "La Liga": "ES", "Copa del Rey": "ES", "Bundesliga": "DE", "DFB-Pokal": "DE", "Ligue 1": "FR", "Coupe de France": "FR", "Champions League": "EU", "Europa League": "EU", "Conference League": "EU", "NBA": "US", "Eurolega": "EU", "Six Kings Slam": "SA", "ATP": "EU", "WTA": "EU", "Formula 1": "EU", "MotoGP": "EU"}
 
 # fg base approvata esatta caricata da Giacomo 2026-12-28: base-neon-joytv.jpg (JoyTV neon) sha256=8a73858b9b68d6698c9b101e02e4c157609c0ad18ab9b82cd156643cc9c5c927
 _DAILY_BASE_NEON_B64 = (
@@ -28079,7 +28307,7 @@ def _daily_collage_render(st, style=None, target_date=None):
                 _teams = str(_m.get("teams") or "")
                 # fs: singoli = titolo unico, mai VS; nazionali = bandiere
                 _single = _ev_is_single(_teams, _comp, _m.get("sport"))
-                _nat = None if _single else _ev_national_codes(_teams)
+                _nat = None if _single else ((_m.get("hf"), _m.get("af")) if _m.get("hf") and _m.get("af") else _ev_national_codes(_teams))
                 _parts = [_ev_display_title(_teams, _comp, _m.get("sport")).replace(" · ", " • ")] if _single else \
                     ([x.strip() for x in _teams.split(" - ", 1)] if " - " in _teams else [_teams])
                 _ex0 = _tx1 + 16; _ex1 = _x1 - 12; _emid = (_ex0 + _ex1) / 2
@@ -28192,7 +28420,7 @@ def _daily_collage_render(st, style=None, target_date=None):
             dr.line([(389,ry+79),(398,ry+84)],fill=(255,255,255),width=4)
             dr.text((474,ry+60),_t,font=font(36,True,not elegant),fill=(255,255,255),anchor="ma")
             teams=str(m.get("teams") or "")
-            _single=_ev_is_single(teams, comp, m.get("sport")); _nat=None if _single else _ev_national_codes(teams)
+            _single=_ev_is_single(teams, comp, m.get("sport")); _nat=None if _single else ((m.get("hf"), m.get("af")) if m.get("hf") and m.get("af") else _ev_national_codes(teams))
             parts=[_ev_display_title(teams, comp, m.get("sport")).replace(" · ", " • ")] if _single else ([x.strip() for x in teams.split(" - ",1)] if " - " in teams else [teams])
             if len(parts)==2:
                 for _bi,(cx,nm,url) in enumerate(((638,parts[0],m.get("hb")),(928,parts[1],m.get("ab")))):
@@ -28832,7 +29060,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214ft): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214fu): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -29739,7 +29967,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ft", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fu", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -29751,7 +29979,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ft"
+    out["version"] = "20261214fu"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -29896,7 +30124,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ft", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fu", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
