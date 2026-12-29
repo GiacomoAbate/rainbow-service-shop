@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214gh">
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214gj">
 <title>Rainbow Service Shop</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
@@ -377,6 +377,7 @@ input[type=date]{max-width:100%}
 .stchip{flex:none;white-space:nowrap}
 .card .acts button{overflow:hidden;text-overflow:ellipsis}
 .row>span{min-width:0}
+.logsel{display:flex;align-items:center;justify-content:center;width:44px;min-height:44px;margin:0;flex:none;cursor:pointer}.logsel input{width:24px;height:24px;margin:0;padding:0;accent-color:var(--gold);flex:none}.logrow.logselected{outline:2px solid var(--gold);outline-offset:-2px}.logselbar{position:sticky;bottom:calc(82px + env(safe-area-inset-bottom));z-index:6;margin:12px 0;background:var(--card2);color:var(--txt);border:1px solid var(--gold)}.logselbar .acts{display:flex;flex-wrap:wrap;gap:8px}.logselbar .acts button{flex:1 1 100px}
 .logrow{display:flex;gap:12px;align-items:flex-start;padding:12px}.logico{font-size:22px;line-height:1.2}.logmain{flex:1;min-width:0}.logmain .small{font-size:12px}.logdet{padding:4px 12px;font-size:12px;border-radius:999px;margin-left:8px;vertical-align:middle}.logday{font-weight:700;margin:14px 2px 6px;text-transform:capitalize}.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}.chip{border:1px solid var(--border,#333);background:var(--surface,#1c1c22);color:inherit;border-radius:999px;padding:10px 14px;font-size:14px;min-height:44px;display:inline-flex;align-items:center}.chip.on{background:#f5b301;color:#111;border-color:#f5b301;font-weight:700}
 button:active{transform:scale(.97);opacity:.85}button{transition:transform .06s ease,opacity .06s ease}
 #grid{align-items:stretch}
@@ -503,6 +504,57 @@ body.bigtext .evrow{height:auto!important;min-height:132px!important;max-height:
 .evrow .mteam-away .mbadge-wrap{margin:0 0 0 5px}
 .evrow .mflag{vertical-align:-3px}
 body.bigtext .evrow .mbadge-wrap{vertical-align:-7px}
+/* gj: loghi evento in box uguali centrati (lista+dettaglio);
+   competizione/luogo/TV in colonna icona fissa con gap, niente
+   sovrapposizione del logo sul testo (screenshot Giacomo). */
+.evrow .mbadge-wrap{width:24px;height:24px;vertical-align:middle}
+.evrow .mbadge-wrap .mbadge{inset:0;margin:auto;object-fit:contain}
+.evrow .mteamname,.evrow .mteamline .mut{vertical-align:middle}
+.evrow .lbadge-wrap{width:18px;height:18px;flex:0 0 18px;vertical-align:middle;margin-right:5px}
+.evrow .lbadge-wrap .lbadge{width:18px!important;height:18px!important;max-width:18px!important;max-height:18px!important;inset:0;margin:auto;object-fit:contain}
+.evteams{align-items:start}
+.evlogo{gap:8px;min-width:0}
+.evlogo-wrap{width:64px;height:64px;flex:0 0 64px}
+.evlogo-wrap img{width:64px!important;height:64px!important;max-width:64px!important;max-height:64px!important;inset:0;margin:auto;object-fit:contain!important}
+.evlogo-init{width:64px;height:64px}
+.evflag{display:flex;width:64px;height:64px;align-items:center;justify-content:center;font-size:46px;line-height:1}
+.evteam-name{display:flex;align-items:flex-start;justify-content:center;min-height:2.5em;width:100%;overflow-wrap:anywhere;word-break:break-word}
+.evvs{align-self:center;margin-top:22px}
+.evmeta{display:grid;grid-template-columns:36px minmax(0,1fr);column-gap:12px;align-items:center}
+.evmeta-ic{display:flex;width:36px;height:36px;align-items:center;justify-content:center;font-size:20px;line-height:1;overflow:hidden}
+.evmeta-ic .lbadge-wrap{width:32px;height:32px;flex:0 0 32px;margin:0;vertical-align:middle}
+.evmeta-ic img.lbadge{width:32px!important;height:32px!important;max-width:32px!important;max-height:32px!important;inset:0;margin:auto;object-fit:contain!important}
+.evmeta-txt{min-width:0;overflow-wrap:anywhere;word-break:break-word}
+@media (max-width:390px){.evlogo-wrap,.evflag{width:56px;height:56px;flex-basis:56px}.evlogo-wrap img{width:56px!important;height:56px!important;max-width:56px!important;max-height:56px!important}.evlogo-init{width:56px;height:56px}.evvs{margin-top:18px}}
+/* gj audit visivo completo phone: niente testi/bottoni tagliati,
+   nomi lunghi interi a capo, righe allineate, controlli fermi. */
+*{box-sizing:border-box}
+img{max-width:100%}
+button{line-height:1.25;overflow-wrap:anywhere}
+.hbtns button,.card .acts button{white-space:normal;overflow:visible;text-overflow:clip}
+.tabs button{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.greet-name,.greet-sub{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.ell{display:inline;max-width:none;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.hrow .hl{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.chval,.chday{white-space:normal;overflow:visible;overflow-wrap:anywhere}
+.pname{display:block;overflow:visible;-webkit-line-clamp:unset;overflow-wrap:anywhere}
+.row{align-items:flex-start}
+.row>span{min-width:0;overflow-wrap:anywhere}
+.stchip{white-space:normal;text-align:center;overflow-wrap:anywhere;flex:0 1 auto}
+.orditem{flex-wrap:wrap}
+.oiname{min-width:0;overflow-wrap:anywhere}
+.oiplan{white-space:normal;text-align:center}
+.cirow>div,.citem>div{min-width:0;overflow-wrap:anywhere}
+.cattile{min-width:0;overflow-wrap:anywhere}
+.pill2{white-space:normal;overflow-wrap:anywhere;text-align:center}
+.statcard{min-width:0;overflow-wrap:anywhere}
+.logrow{min-width:0;overflow-wrap:anywhere}
+input,select,textarea{max-width:100%;min-width:0}
+.mbox{max-width:min(560px,100%)}
+#detailBox{overflow-x:hidden}
+.evkicker{overflow-wrap:anywhere}
+body.light .minitials,body.light .evlogo-init{background:#f3eee1;color:#1d1a13}
+@media (max-width:390px){.grid{grid-template-columns:repeat(auto-fill,minmax(142px,1fr))}.evgrid{grid-template-columns:1fr 1fr}}
 </style></head><body><script>try{var _t=localStorage.getItem('shop_theme'); if(!_t&&window.Telegram&&Telegram.WebApp)_t=Telegram.WebApp.colorScheme; if(_t==='light')document.body.classList.add('light');}catch(e){}</script>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);color:#f5f5f8;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -590,7 +642,7 @@ body.bigtext .evrow .mbadge-wrap{vertical-align:-7px}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214gh';sc.src='/static/shop.js?v=20261214gh';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214gj';sc.src='/static/shop.js?v=20261214gj';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 <input type="file" id="proofFile" accept="image/*" style="display:none" onchange="if(this.files[0])uploadProof(this.files[0]); this.value='';">
 </body></html>
