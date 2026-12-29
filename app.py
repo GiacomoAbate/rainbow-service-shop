@@ -23,6 +23,10 @@ DB_PATH = os.environ.get("DATABASE_PATH", str(BASE / "shop.db"))
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "")
 OWNER_TELEGRAM_ID = os.environ.get("OWNER_TELEGRAM_ID", "")
+# fr: l'ID proprietario noto resta valido anche se la variabile Render
+# viene persa/rinominata: initData e' firmata da Telegram, quindi il
+# riconoscimento e' sicuro e Giacomo non puo' restare fuori da Admin.
+_KNOWN_OWNER_TELEGRAM_ID = "1308427516"
 OWNER_CHAT_ID = os.environ.get("OWNER_CHAT_ID", "")
 SETUP_CODE = os.environ.get("SETUP_CODE", "")
 
@@ -1287,9 +1291,29 @@ def rowdict(r): return dict(r) if r else None
 
 def admin_public(r):
     if not r: return None
-    d = dict(r); d.pop("pin_hash", None); d["active"] = bool(d["active"])
+    d = dict(r); d.pop("pin_hash", None); d["active"] = bool(d.get("active", 1))
     d["permissions"] = admin_perms(r) if "permissions" in d else []
     return d
+
+def _known_owner_telegram_ids():
+    _ids = {_KNOWN_OWNER_TELEGRAM_ID}
+    if str(OWNER_TELEGRAM_ID or "").strip():
+        _ids.add(str(OWNER_TELEGRAM_ID).strip())
+    return _ids
+
+def _is_owner_telegram_id(tid):
+    return str(tid or "").strip() in _known_owner_telegram_ids()
+
+def _synthetic_owner(tg_user):
+    """fr: proprietario riconosciuto dalla sola initData firmata quando
+    il DB e' in avvio/lento. Serve a farlo atterrare subito in Admin
+    (niente catalogo/flash); le sezioni si riempiono al retry boot."""
+    _tid = str((tg_user or {}).get("id") or "")
+    return {"id": 0, "username": "owner",
+            "name": str((tg_user or {}).get("first_name") or "Giacomo")[:60],
+            "role": "owner", "seller_code": "owner", "telegram_id": _tid,
+            "chat_id": _tid, "has_pin": 0, "active": 1,
+            "permissions": json.dumps(PERMS) if 'PERMS' in globals() else "[]"}
 
 # ---------- Telegram initData ----------
 def validate_init_data(init_data: str):
@@ -1311,16 +1335,43 @@ def validate_init_data(init_data: str):
         return None
 
 _admin_cache = {}
+def _bind_owner_row(tg_user):
+    """fr: riga proprietario collegata/riattivata all'ID verificato.
+    Se il DB non risponde, identita' sintetica owner (mai cliente)."""
+    tid = str((tg_user or {}).get("id") or "")
+    try:
+        c = db()
+        owner = c.execute("SELECT * FROM admins WHERE role='owner' ORDER BY id LIMIT 1").fetchone()
+        if not owner:
+            name = str((tg_user or {}).get("first_name") or "Giacomo")[:60]
+            cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code,telegram_id,chat_id,active) VALUES(?,?,?,?,?,?,?,1)",
+                            ("owner", name, hash_pin(secrets.token_hex(16)), "owner", "owner", tid, tid))
+            c.commit(); owner = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone()
+        elif str(owner["telegram_id"] or "") != tid or not int(owner["active"] or 0):
+            c.execute("UPDATE admins SET telegram_id=?, chat_id=COALESCE(NULLIF(chat_id,''),?), active=1 WHERE id=?", (tid, tid, owner["id"]))
+            c.commit(); owner = c.execute("SELECT * FROM admins WHERE id=?", (owner["id"],)).fetchone()
+        c.close()
+        if owner:
+            _admin_cache[tid] = (time.time(), owner)
+            return owner
+    except BaseException:
+        pass
+    return _synthetic_owner(tg_user)
+
 def current_admin(authorization: Optional[str], x_telegram_init_data: Optional[str]):
     tg_user = validate_init_data(x_telegram_init_data or "")
     if tg_user:
         tid = str(tg_user.get("id", ""))
+        _is_owner = _is_owner_telegram_id(tid)
         _hit = _admin_cache.get(tid)
-        if _hit and time.time() - _hit[0] < 120:
+        # fr: una copia negativa NON deve mai bloccare il proprietario
+        # (prima: lookup vuota + cache None = fallback owner irraggiungibile
+        # per sempre nel processo). Positiva ok per 120s (revoche Admin
+        # svuotano la cache); negativa solo 20s e mai per l'owner.
+        if _hit and _hit[1] is not None and time.time() - _hit[0] < 120 and not (_is_owner and _hit[1]["role"] != "owner"):
             return _hit[1], tg_user
-        # Bounded lookup: identity resolution must never stall a request
-        # during a database hiccup. On timeout serve the last known row
-        # (or none) and refresh in the background.
+        if _hit and _hit[1] is None and not _is_owner and time.time() - _hit[0] < 20:
+            return None, tg_user
         def _lookup():
             c2 = db()
             r2 = c2.execute("SELECT * FROM admins WHERE telegram_id=? AND active=1", (tid,)).fetchone()
@@ -1332,53 +1383,34 @@ def current_admin(authorization: Optional[str], x_telegram_init_data: Optional[s
         try:
             r = _f.result(timeout=1.5)
             _ex.shutdown(wait=False)
-            if r:
-                _admin_cache[tid] = (time.time(), r)
-                return r, tg_user
-            if _hit and _hit[1] is not None:
-                # dn: la lookup e' COMPLETATA e vuota = il DB ha risposto:
-                # l'admin e' stato disattivato/eliminato/rilegato, la
-                # revoca vale subito. Solo un timeout (ramo except) tiene
-                # la copia nota durante uno stallo.
-                _admin_cache[tid] = (time.time(), None)
-                return None, tg_user
-            if _hit:
-                _admin_cache[tid] = (time.time(), None)
-                return None, tg_user
         except Exception:
             _ex.shutdown(wait=False)
-            if _hit:
+            if _hit and _hit[1] is not None:
                 def _bg():
                     try:
                         r3 = _f.result(timeout=20)
-                        _admin_cache[tid] = (time.time(), r3)
+                        if r3 is not None or not _is_owner:
+                            _admin_cache[tid] = (time.time(), r3)
                     except BaseException:
                         pass
                 threading.Thread(target=_bg, daemon=True).start()
                 return _hit[1], tg_user
-            # No last-known row: admin recognition is critical, so give
-            # the same lookup a longer window instead of answering
-            # "not an admin" on a slow database moment.
+            if _is_owner:
+                # DB lento/in avvio: Giacomo entra comunque in Admin.
+                return _synthetic_owner(tg_user), tg_user
             try:
                 r = _f.result(timeout=6)
-                _admin_cache[tid] = (time.time(), r)
-                if r:
-                    return r, tg_user
             except BaseException:
-                pass
-            return None, tg_user
-        c = db()
-        r = c.execute("SELECT * FROM admins WHERE telegram_id=? AND active=1", (tid,)).fetchone()
-        if r: c.close(); _admin_cache[tid] = (time.time(), r); return r, tg_user
-        if OWNER_TELEGRAM_ID and tid == str(OWNER_TELEGRAM_ID):
-            owner = c.execute("SELECT * FROM admins WHERE role='owner'").fetchone()
-            if not owner:
-                name = (tg_user.get("first_name") or "Proprietario")
-                cur = c.execute("INSERT INTO admins(username,name,pin_hash,role,seller_code,telegram_id) VALUES(?,?,?,?,?,?)",
-                                ("owner", name, hash_pin(secrets.token_hex(16)), "owner", "owner", tid))
-                c.commit(); owner = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone()
-            c.close(); return owner, tg_user
-        c.close(); _admin_cache[tid] = (time.time(), None); return None, tg_user
+                return None, tg_user
+        if r and not (_is_owner and r["role"] != "owner"):
+            _admin_cache[tid] = (time.time(), r)
+            return r, tg_user
+        # Lookup completata e vuota: revoca aiutante immediata; per il
+        # proprietario invece si ricollega/ricrea la riga owner.
+        if _is_owner:
+            return _bind_owner_row(tg_user), tg_user
+        _admin_cache[tid] = (time.time(), None)
+        return None, tg_user
     if not (authorization and authorization.startswith("Bearer ")):
         return None, None
     c = db()
@@ -1792,8 +1824,7 @@ def _valid_username(v):
 
 def _staff_telegram_ids(c):
     out = set()
-    if str(OWNER_TELEGRAM_ID or "").strip():
-        out.add(str(OWNER_TELEGRAM_ID).strip())
+    out.update(_known_owner_telegram_ids())
     try:
         for r in c.execute("SELECT telegram_id FROM admins WHERE telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
             out.add(str(r["telegram_id"]).strip())
@@ -1803,8 +1834,7 @@ def _staff_telegram_ids(c):
 
 def _owner_telegram_ids(c):
     out = set()
-    if str(OWNER_TELEGRAM_ID or "").strip():
-        out.add(str(OWNER_TELEGRAM_ID).strip())
+    out.update(_known_owner_telegram_ids())
     try:
         for r in c.execute("SELECT telegram_id FROM admins WHERE role='owner' AND telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
             out.add(str(r["telegram_id"]).strip())
@@ -2244,7 +2274,7 @@ def _repair_owner_provenance_once():
             if c.execute("SELECT value FROM settings WHERE key='ff_owner_direct_v1'").fetchone():
                 return
             _tids = set()
-            if str(OWNER_TELEGRAM_ID or "").strip(): _tids.add(str(OWNER_TELEGRAM_ID).strip())
+            _tids.update(_known_owner_telegram_ids())
             for _r in c.execute("SELECT telegram_id FROM admins WHERE role='owner' AND telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
                 _tids.add(str(_r["telegram_id"]))
             for _tid in _tids:
@@ -2275,7 +2305,7 @@ def _repair_direct_provenance_once():
             if c.execute("SELECT value FROM settings WHERE key='fi_direct_repair_v1'").fetchone():
                 return
             _owners = set()
-            if str(OWNER_TELEGRAM_ID or "").strip(): _owners.add(str(OWNER_TELEGRAM_ID).strip())
+            _owners.update(_known_owner_telegram_ids())
             try:
                 for _r in c.execute("SELECT telegram_id FROM admins WHERE role='owner' AND telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
                     _owners.add(str(_r["telegram_id"]))
@@ -3343,7 +3373,7 @@ def build_backup(c):
 def send_backup_document(c, payload_text):
     if not BOT_TOKEN: return False
     owner = c.execute("SELECT telegram_id FROM admins WHERE role='owner'").fetchone()
-    chat_id = (owner["telegram_id"] if owner else "") or OWNER_CHAT_ID or OWNER_TELEGRAM_ID
+    chat_id = (owner["telegram_id"] if owner else "") or OWNER_CHAT_ID or OWNER_TELEGRAM_ID or _KNOWN_OWNER_TELEGRAM_ID
     if not chat_id: return False
     try:
         import httpx
@@ -3955,7 +3985,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fq"
+_REF_CARD_VERSION = "20261214fr"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4206,7 +4236,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214fq): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214fr): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4257,10 +4287,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214fq): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214fr): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214fq): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214fr): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -4562,7 +4592,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "6"  # fq: nuove leghe + arricchimento oggi/domani prima
+_MATCHES_SCHEMA = "7"  # fr: seconda fonte ufficiale + canali TV dichiarati
 _MATCHES_STALE_AFTER = 3600
 _MATCHES_PACING = 2.5  # ey: ritmo piu gentile (crash dopo tempesta 429)
 _MATCHES_RETRY_PAUSE = 30
@@ -4717,6 +4747,454 @@ def _matches_enrich_league(entry, first, get_json, day_today=False):
     out.sort(key=lambda x: x["ts"])
     return out, (None if out else "empty")
 
+
+# fr: seconda fonte gratuita ufficiale, solo competizioni che
+# TheSportsDB non copre (Coppa/Supercoppa volley e basket femminile,
+# pallanuoto nazionale FIN, ciclocross Coppa del Mondo). Lettura
+# gentile: poche richieste ogni refresh (6h), UA identificabile,
+# robots rispettati, tetto byte/timeout, 429 = stop host, niente
+# canali inventati (solo se la fonte ufficiale li dichiara).
+_OFFICIAL_MAX_CALLS = 14
+_OFFICIAL_PACING = 0.7
+_OFFICIAL_MAX_BYTES = 1536 * 1024
+_robots_cache = {}
+_CX_KNOWN_PAGES = [
+    ("2026-12-29", "https://www.ucicyclocrossworldcup.com/en/calendar/2026-2027/besancon-2"),
+    ("2027-01-03", "https://www.ucicyclocrossworldcup.com/en/calendar/2026-2027/zonhoven-4"),
+    ("2027-01-17", "https://www.ucicyclocrossworldcup.com/en/calendar/2026-2027/benidorm-4"),
+    ("2027-01-23", "https://www.ucicyclocrossworldcup.com/en/calendar/2026-2027/hamme"),
+    ("2027-01-24", "https://www.ucicyclocrossworldcup.com/en/calendar/2026-2027/hoogerheide-6"),
+]
+
+def _ev_clean(v, cap=120):
+    import html as _html
+    return " ".join(_html.unescape(str(v or "")).split())[:cap].strip(" -–—|·")
+
+def _ev_norm(v):
+    import unicodedata as _ud
+    s = _ud.normalize("NFKD", str(v or "")).encode("ascii", "ignore").decode().lower()
+    return " ".join("italia" if t == "italy" else t for t in re.sub(r"[^a-z0-9]+", " ", s).split())
+
+def _ev_ts(day, hhmm):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    try:
+        h, m = [int(x) for x in str(hhmm).replace(".", ":").split(":")[:2]]
+        return int(datetime(day.year, day.month, day.day, h, m, tzinfo=ZoneInfo("Europe/Rome")).timestamp())
+    except Exception:
+        return 0
+
+def _ev_event(ts, teams, comp, sport, channel="", venue="", city="", hb="", ab="", lb=""):
+    teams = _ev_clean(teams, 100); comp = _ev_clean(comp, 48)
+    if not ts or not teams or not comp:
+        return None
+    out = {"ts": int(ts), "teams": teams, "comp": comp, "sport": sport}
+    if _ev_clean(channel, 80): out["channel"] = _ev_clean(channel, 80)
+    if _ev_clean(venue, 60): out["venue"] = _ev_clean(venue, 60)
+    if _ev_clean(city, 40): out["city"] = _ev_clean(city, 40)
+    for k, v in (("hb", hb), ("ab", ab), ("lb", lb)):
+        if str(v or "").startswith("https://"): out[k] = str(v)[:220]
+    return out
+
+class _HTMLGrab:
+    """Testo, link, immagini e righe tabella da HTML ufficiale."""
+    def __init__(self, raw):
+        from html.parser import HTMLParser
+        grab = self
+        grab.chunks = []; grab.links = []; grab.rows = []
+        class P(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.skip = 0; self.row = None; self.cell = None; self.link = None
+            def handle_starttag(self, tag, attrs):
+                a = dict(attrs)
+                if tag in ("script", "style", "noscript", "svg"): self.skip += 1
+                if tag == "img" and a.get("src"):
+                    grab.chunks.append(("img", a["src"]))
+                if tag == "a" and a.get("href"):
+                    self.link = [a["href"], ""]
+                if tag == "tr": self.row = []
+                if tag in ("td", "th") and self.row is not None: self.cell = ""
+                if tag in ("br", "p", "div", "li", "h1", "h2", "h3", "h4", "tr"):
+                    grab.chunks.append(("text", "\n"))
+            def handle_endtag(self, tag):
+                if tag in ("script", "style", "noscript", "svg") and self.skip: self.skip -= 1
+                if tag == "a" and self.link:
+                    grab.links.append((self.link[0], _ev_clean(self.link[1], 160))); self.link = None
+                if tag in ("td", "th") and self.row is not None and self.cell is not None:
+                    self.row.append(_ev_clean(self.cell, 160)); self.cell = None
+                if tag == "tr" and self.row is not None:
+                    if any(self.row): grab.rows.append(self.row)
+                    self.row = None
+            def handle_data(self, data):
+                if self.skip: return
+                t = " ".join(str(data or "").split())
+                if not t: return
+                grab.chunks.append(("text", t))
+                if self.cell is not None: self.cell += " " + t
+                if self.link is not None: self.link[1] += " " + t
+        try:
+            P().feed(str(raw or ""))
+        except Exception:
+            pass
+    def text(self):
+        return "\n".join(v for k, v in self.chunks if k == "text")
+
+def _rss_items(raw):
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(str(raw or "").encode("utf-8", "replace"))
+    except Exception:
+        return []
+    out = []
+    for item in root.iter("item"):
+        d = {}
+        for child in list(item):
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag in ("title", "link", "description", "pubDate", "encoded"):
+                d[tag] = child.text or ""
+        if d:
+            d["text"] = _HTMLGrab((d.get("description") or "") + "\n" + (d.get("encoded") or "")).text()
+            out.append(d)
+    return out
+
+_IT_MONTHS = {"gennaio": 1, "febbraio": 2, "marzo": 3, "aprile": 4, "maggio": 5, "giugno": 6,
+              "luglio": 7, "agosto": 8, "settembre": 9, "ottobre": 10, "novembre": 11, "dicembre": 12}
+_EN_MONTHS = {"january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+              "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12}
+
+def _parse_legavolley_matchdaily(raw):
+    out = []
+    for row in _HTMLGrab(raw).rows:
+        if len(row) < 5: continue
+        m = re.match(r"(\d{2})/(\d{2})/(\d{4})\s+(\d{1,2}:\d{2})", row[0])
+        if not m: continue
+        comp_raw = row[4]
+        if "Coppa Italia" in comp_raw: comp = "Coppa Italia volley"
+        elif "Supercoppa" in comp_raw: comp = "Supercoppa volley"
+        else: continue
+        from datetime import date
+        try: day = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        except Exception: continue
+        ev = _ev_event(_ev_ts(day, m.group(4)), row[1] + " - " + row[2], comp, "pallavolo")
+        if ev: out.append(ev)
+    return out
+
+def _channel_map_from_schedule_text(text, comp_hint=""):
+    """Righe ufficiali tipo: data / ora / Squadra - Squadra (Diretta X)."""
+    from datetime import date
+    out = {}; day = None; hhmm = ""
+    for line in [ _ev_clean(x, 220) for x in str(text or "").splitlines() ]:
+        if not line: continue
+        m = re.search(r"(\d{1,2})\s+(" + "|".join(_IT_MONTHS) + r")\s+(\d{4})(?:,?\s+ore\s+(\d{1,2}[.:]\d{2}))?", line, re.I)
+        if m:
+            try: day = date(int(m.group(3)), _IT_MONTHS[m.group(2).lower()], int(m.group(1)))
+            except Exception: day = None
+            hhmm = (m.group(4) or "").replace(".", ":")
+            continue
+        m = re.match(r"^(?:ore\s+)?(\d{1,2}[.:]\d{2})$", line, re.I)
+        if m:
+            hhmm = m.group(1).replace(".", ":"); continue
+        m = re.match(r"^(.+?)\s+[–—-]\s+(.+?)\s*\((?:Diretta\s+)?([^)]{2,60})\)$", line)
+        if m and day and hhmm:
+            chan = _ev_clean(m.group(3), 80).replace(" – ", " · ").replace(" - ", " · ")
+            if re.search(r"Rai|VBTV|DAZN|Eurosport|Discovery|FLIMA|Sportface", chan, re.I):
+                out[(_ev_ts(day, hhmm), _ev_norm(m.group(1)), _ev_norm(m.group(2)))] = chan
+    return out
+
+def _parse_legavolley_rss(raw):
+    chans = {}
+    for item in _rss_items(raw):
+        if re.search(r"Coppa Italia|Supercoppa", (item.get("title") or "") + " " + item.get("text", ""), re.I):
+            chans.update(_channel_map_from_schedule_text(item.get("text", "")))
+    return chans
+
+def _parse_lbf_home(raw, now=None):
+    from datetime import date, timedelta
+    now = now or time.time()
+    from zoneinfo import ZoneInfo
+    from datetime import datetime
+    today = datetime.fromtimestamp(now, ZoneInfo("Europe/Rome")).date()
+    grab = _HTMLGrab(raw)
+    toks = [(k, _ev_clean(v, 160) if k == "text" else v) for k, v in grab.chunks]
+    toks = [(k, v) for k, v in toks if v and v != "\n"]
+    out = []; comp = ""
+    for i, (k, v) in enumerate(toks):
+        if k == "text" and re.match(r"^(Supercoppa|Coppa Italia)\b", v):
+            comp = "Supercoppa basket femminile" if v.startswith("Supercoppa") else "Coppa Italia basket femminile"
+            continue
+        if k == "text" and re.match(r"^Serie A[12]\b", v):
+            comp = ""; continue
+        if not comp or k != "text": continue
+        m = re.match(r"^(\d{2})/(\d{2})\s*·\s*(\d{1,2}:\d{2})$", v)
+        if not m: continue
+        # indietro: [img] squadra [img] squadra data
+        teams = []; logos = []
+        j = i - 1
+        while j >= 0 and len(teams) < 2:
+            kk, vv = toks[j]
+            if kk == "text" and not re.search(r"In programma|Conclusa|Finale|Semifinali|Giornata", vv):
+                teams.append(vv)
+                if j > 0 and toks[j - 1][0] == "img": logos.append(toks[j - 1][1])
+                else: logos.append("")
+            j -= 1
+        if len(teams) < 2: continue
+        teams.reverse(); logos.reverse()
+        day = None
+        for year in (today.year - 1, today.year, today.year + 1):
+            try: cand = date(year, int(m.group(2)), int(m.group(1)))
+            except Exception: continue
+            if today - timedelta(days=1) <= cand <= today + timedelta(days=120):
+                day = cand; break
+        if not day: continue
+        ev = _ev_event(_ev_ts(day, m.group(3)), teams[0] + " - " + teams[1], comp, "basket",
+                       hb=logos[0] if logos else "", ab=logos[1] if len(logos) > 1 else "")
+        if ev: out.append(ev)
+    return out
+
+def _parse_fin_text(text, title="", year_hint=None):
+    from datetime import date
+    out = []
+    title = _ev_clean(title or "", 160)
+    comp = ""
+    m = re.search(r"CALENDARIO\s+(?:DELLA|DEL|DELL'|DI)\s+([A-ZÀ-Ú][A-Za-zÀ-ú' ]{2,40})", text or "")
+    if m: comp = _ev_clean(m.group(1).title(), 48)
+    elif "Sardinia Cup" in title or "Sardinia Cup" in (text or ""): comp = "Sardinia Cup"
+    if not comp: return out
+    if "pallanuoto" not in comp.lower() and "Cup" not in comp and "Coppa" not in comp:
+        comp = comp + " pallanuoto"
+    day = None
+    for line in [_ev_clean(x, 220) for x in str(text or "").splitlines()]:
+        if not line: continue
+        dm = re.search(r"(\d{1,2})\s+(" + "|".join(_IT_MONTHS) + r")(?:\s+(\d{4}))?", line, re.I)
+        if dm and not re.match(r"^\d{1,2}:\d{2}\b", line):
+            y = int(dm.group(3)) if dm.group(3) else (year_hint or date.today().year)
+            try: day = date(y, _IT_MONTHS[dm.group(2).lower()], int(dm.group(1)))
+            except Exception: day = None
+            if day and year_hint and day.month == 1 and date.today().month == 12:
+                try: day = date(year_hint + 1, 1, day.day)
+                except Exception: pass
+            continue
+        em = re.match(r"^(\d{1,2}:\d{2})\s+(.+?)\s*[-–—]\s*(.+?)(?:\s*\((?:diretta\s+)?([^)]{2,60})\))?$", line, re.I)
+        if em and day:
+            home, away = _ev_clean(em.group(2), 50), _ev_clean(em.group(3), 50)
+            if re.search(r"\d+\s*[-–]\s*\d+", home + away): continue
+            chan = _ev_clean(em.group(4) or "", 80)
+            chan = chan.replace("Raisport", "Rai Sport").replace("RaiSport", "Rai Sport")
+            if chan.lower().startswith("rai"):
+                chan = ""  # fr: canale Rai FIN non verificabile su fonte Rai riusabile
+            ev = _ev_event(_ev_ts(day, em.group(1)), home + " - " + away, comp, "pallanuoto", channel=chan)
+            if ev: out.append(ev)
+    return out
+
+def _parse_fin_rss(raw):
+    out = []
+    for item in _rss_items(raw):
+        pm = re.search(r"(\d{4})", item.get("pubDate") or "")
+        out.extend(_parse_fin_text(item.get("text", ""), item.get("title") or "",
+                                   int(pm.group(1)) if pm else None))
+    return out
+
+def _parse_cx_page(raw):
+    from datetime import date
+    grab = _HTMLGrab(raw); text = grab.text()
+    lines = [_ev_clean(x, 200) for x in text.splitlines() if _ev_clean(x, 200)]
+    name = ""
+    for line in lines[:12]:
+        if "|" in line and "Flanders" in line:
+            name = _ev_clean(line.split("|")[0], 60); break
+    day = None
+    for line in lines[:40]:
+        m = re.search(r"(\d{1,2})\s+(" + "|".join(_EN_MONTHS) + r")\s+(\d{4})", line, re.I)
+        if m:
+            try: day = date(int(m.group(3)), _EN_MONTHS[m.group(2).lower()], int(m.group(1)))
+            except Exception: pass
+            break
+    if not name or not day: return []
+    flat = " ".join(lines)
+    out = []
+    for label, it_label in (("Women Elite", "Elite donne"), ("Men Elite", "Elite uomini")):
+        m = (re.search(re.escape(label) + r"\s*,?\s*(\d{1,2}:\d{2})", flat) or
+             re.search(r"(\d{1,2}:\d{2})\s*,?\s*" + re.escape(label), flat))
+        if not m: continue
+        ev = _ev_event(_ev_ts(day, m.group(1)), name + " - " + it_label,
+                       "Ciclocross Coppa del Mondo", "ciclismo", city=name)
+        if ev: out.append(ev)
+    return out
+
+def _robots_allowed(url, fetch_raw):
+    from urllib.parse import urlparse
+    p = urlparse(url); host = p.netloc
+    now = time.time()
+    hit = _robots_cache.get(host)
+    if not hit or now - hit[0] > 86400:
+        rules = []
+        try:
+            raw = fetch_raw(p.scheme + "://" + host + "/robots.txt", count=False)
+            agents = []
+            for line in str(raw or "").splitlines():
+                line = line.split("#", 1)[0].strip()
+                if not line: continue
+                if ":" not in line: continue
+                k, v = [x.strip() for x in line.split(":", 1)]
+                if k.lower() == "user-agent": agents = [v.lower()]
+                elif k.lower() == "disallow" and v and ("*" in agents or "rainbowserviceshop" in agents):
+                    rules.append(v)
+        except Exception:
+            rules = []
+        _robots_cache[host] = (now, rules)
+        hit = _robots_cache[host]
+    path = p.path or "/"
+    return not any(path.startswith(r) for r in hit[1] if r != "/")
+
+def _matches_official_events(fetch_text):
+    """fetch_text(url)->str con budget/pacing/429 gestiti dal chiamante.
+    Ritorna (eventi, fallimenti dict). Ogni fonte isolata: un guasto
+    non blocca le altre ne' TheSportsDB."""
+    events = []; failed = {}
+    def grab(name, url):
+        try:
+            if not _robots_allowed(url, fetch_text):
+                failed[name] = "robots"; return ""
+            return fetch_text(url)
+        except Exception as e:
+            failed[name] = _matches_fail_reason(e); return ""
+    # Volley Coppa/Supercoppa + canali da RSS ufficiale Lega
+    raw = grab("LegaVolley", "https://www.legavolley.it/matchdaily?campionato=-201&fase=&AllMatches=false&giornata=&lang=en&lang=en")
+    volley = _parse_legavolley_matchdaily(raw) if raw else []
+    if volley:
+        rss = grab("LegaVolleyRSS", "https://www.legavolley.it/feed/")
+        chans = _parse_legavolley_rss(rss) if rss else {}
+        for ev in volley:
+            parts = ev["teams"].split(" - ")
+            if len(parts) >= 2:
+                chan = chans.get((ev["ts"], _ev_norm(parts[0]), _ev_norm(parts[1])))
+                if chan: ev["channel"] = chan
+        events.extend(volley)
+    # Basket femminile Supercoppa/Coppa dalla home ufficiale LBF
+    raw = grab("LBF", "https://www.legabasketfemminile.it/it/")
+    lbf = _parse_lbf_home(raw) if raw else []
+    if lbf:
+        # canale solo da articolo ufficiale esplicito sulla finale
+        news = grab("LBFNews", "https://www.legabasketfemminile.it/it/news/")
+        if news:
+            links = []
+            for href, label in _HTMLGrab(news).links:
+                if re.search(r"Supercoppa|Coppa Italia", label + " " + href, re.I) and "/news/" in href:
+                    links.append(href if href.startswith("http") else "https://www.legabasketfemminile.it" + href)
+            for link in links[:2]:
+                art = grab("LBFArticle", link)
+                if not art: break
+                text = _HTMLGrab(art).text()
+                for ev in lbf:
+                    _toks = {t for t in _ev_norm(ev["teams"]).split() if len(t) >= 4}
+                    if "Supercoppa" in ev["comp"] and re.search(r"finale", text, re.I) and (_toks & set(_ev_norm(text).split())):
+                        chans = []
+                        if re.search(r"RaiSport\s*HD|Rai Sport", text): chans.append("Rai Sport HD")
+                        if "RaiPlay" in text: chans.append("RaiPlay")
+                        if re.search(r"FLIMA|flima\.tv", text, re.I): chans.append("FLIMA")
+                        if chans: ev["channel"] = " · ".join(chans)
+        events.extend(lbf)
+    # Pallanuoto nazionale da RSS ufficiale FIN
+    raw = grab("FIN", "https://www.federnuoto.it/feed-rss-pallanuoto.feed?type=rss")
+    fin = _parse_fin_rss(raw) if raw else []
+    if not fin:
+        # fallback: lista ufficiale + max 2 articoli calendario espliciti
+        page = grab("FINList", "https://www.federnuoto.it/feed-rss-pallanuoto.html")
+        if page:
+            links = []
+            for href, label in _HTMLGrab(page).links:
+                if re.search(r"Sardinia Cup|calendario|Coppa", label + " " + href, re.I) and "federnuoto" in href or "/feed-rss-pallanuoto/" in href:
+                    u = href if href.startswith("http") else "https://www.federnuoto.it" + (href if href.startswith("/") else "/" + href)
+                    if u not in links: links.append(u)
+            for u in links[:2]:
+                art = grab("FINArticle", u)
+                if art:
+                    fin.extend(_parse_fin_text(_HTMLGrab(art).text()))
+                if fin: break
+            if fin:
+                failed.pop("FIN", None); failed.pop("FINList", None)
+    if not fin and raw:
+        failed.setdefault("FIN", "empty")
+    events.extend(fin)
+    # Ciclocross: discovery indice ufficiale, fallback pagine note
+    from datetime import date, timedelta
+    today = date.today()
+    cx_urls = []
+    raw = grab("CiclocrossIndex", "https://www.ucicyclocrossworldcup.com/en/calendar")
+    if raw:
+        for href, label in _HTMLGrab(raw).links:
+            if "/en/calendar/" in href and re.search(r"\d{4}-\d{4}", href):
+                cx_urls.append(href if href.startswith("http") else "https://www.ucicyclocrossworldcup.com" + href)
+    _known_up = []
+    for dstr, url in _CX_KNOWN_PAGES:
+        try: d = date.fromisoformat(dstr)
+        except Exception: continue
+        if today - timedelta(days=1) <= d <= today + timedelta(days=21):
+            _known_up.append(url)
+    if cx_urls:
+        _picked = [u for u in _known_up if u in cx_urls]
+        cx_urls = (_picked or cx_urls)[:3]
+    else:
+        failed.pop("CiclocrossIndex", None)
+        cx_urls = _known_up
+    for url in cx_urls[:3]:
+        raw = grab("Ciclocross", url)
+        if raw: events.extend(_parse_cx_page(raw))
+    # dedupe esatto interno
+    out = []; seen = set()
+    for ev in events:
+        k = (ev["ts"], _ev_norm(ev["teams"]), _ev_norm(ev["comp"]))
+        if k not in seen:
+            seen.add(k); out.append(ev)
+    return out, failed
+
+def _matches_merge_events(groups, now=None):
+    """Unione mai-perdere + arricchimento: stesso evento da due fonti
+    non si duplica; canale/luogo/loghi mancanti si completano."""
+    now = now or int(time.time())
+    merged = []
+    generic = {"volley", "basket", "team", "club", "gas", "sales", "bluenergy",
+               "valsa", "group", "famila", "wuber", "umana", "reyer"}
+    def tokens(m):
+        return {t for t in _ev_norm(m.get("teams")).split() if len(t) >= 4 and t not in generic}
+    for group in groups:
+        for m in group or []:
+            if not isinstance(m, dict): continue
+            try: ts = int(m.get("ts") or 0)
+            except Exception: continue
+            teams = str(m.get("teams") or "")[:100]
+            if ts < now - 3 * 3600 or not teams: continue
+            ev = {"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:48],
+                  "sport": str(m.get("sport") or "calcio")[:12]}
+            for bk in ("hb", "ab", "lb"):
+                if str(m.get(bk) or "").startswith("https://"): ev[bk] = str(m[bk])[:220]
+            for vk, cap in (("venue", 60), ("city", 40), ("country", 40), ("channel", 80)):
+                if str(m.get(vk) or "").strip(): ev[vk] = str(m[vk]).strip()[:cap]
+            found = None
+            for old in merged:
+                if old["ts"] != ts or old["sport"] != ev["sport"]: continue
+                if _ev_norm(old["teams"]) == _ev_norm(teams):
+                    found = old; break
+                common = tokens(old) & tokens(ev)
+                comp_compat = (not old["comp"] or not ev["comp"] or
+                               _ev_norm(old["comp"]) in _ev_norm(ev["comp"]) or
+                               _ev_norm(ev["comp"]) in _ev_norm(old["comp"]) or
+                               bool({"coppa", "supercoppa", "cup"} & set(_ev_norm(old["comp"] + " " + ev["comp"]).split())))
+                if comp_compat and len(common) >= 2:
+                    found = old; break
+            if found is None:
+                merged.append(ev)
+            else:
+                for k, v in ev.items():
+                    if k not in found or not found[k]:
+                        found[k] = v
+                if len(ev["teams"]) > len(found["teams"]):
+                    found["teams"] = ev["teams"]
+    merged.sort(key=lambda x: x["ts"])
+    return merged
+
+
 _MATCHES_INCOMPLETE = {}
 _MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","EuroCup","Champions League","Serie A basket","Lega Basket Femminile","Sci alpino","Salto sci","Superlega volley","Liga Portugal"}
 # eb: seme verificato dalla fonte 2026-12-25 (Serie B giornata 19,
@@ -4837,23 +5315,54 @@ def _matches_auto_refresh_inner(force=False):
                 failed.setdefault(entry[1], "incomplete")
         elif reason not in (None, "empty", "noround"):
             failed.setdefault(entry[1], reason)
-    _complete = _attempted >= len(_MATCH_LEAGUES) and not _throttled[0]
+    # fr: seconda fonte ufficiale (budget separato, pacing gentile,
+    # 429 = stop host, tetto byte). Anche se TheSportsDB e' in 429,
+    # le fonti ufficiali possono coprire gli eventi mancanti.
+    _off_calls = [0]; _off_blocked = set(); _off_last = {}
+    def _get_text(url, count=True):
+        from urllib.parse import urlparse as _up
+        _host = _up(url).netloc
+        if _host in _off_blocked or (count and _off_calls[0] >= _OFFICIAL_MAX_CALLS):
+            raise ValueError("budget fonte ufficiale")
+        if count:
+            _delay = 10.0 if "federnuoto.it" in _host else _OFFICIAL_PACING
+            _wait = _delay - (time.time() - _off_last.get(_host, 0))
+            if _off_calls[0] and _wait > 0: time.sleep(_wait)
+            _off_last[_host] = time.time()
+            _off_calls[0] += 1
+        _req = urllib.request.Request(url, headers={
+            "User-Agent": "RainbowServiceShop/1.0 (+https://rainbow-shop.abagiacomo35.workers.dev)",
+            "Accept": "text/html,application/rss+xml,application/xml,text/plain;q=0.9"})
+        try:
+            with urllib.request.urlopen(_req, timeout=6) as _r:
+                _raw = _r.read(_OFFICIAL_MAX_BYTES + 1)
+                _ct = str(getattr(_r, "headers", {}).get("Content-Type") or "")
+        except urllib.error.HTTPError as _e:
+            if _e.code == 429: _off_blocked.add(_host)
+            raise
+        if len(_raw) > _OFFICIAL_MAX_BYTES:
+            raise ValueError("risposta fonte ufficiale troppo grande")
+        _enc = "utf-8"
+        if "charset=" in _ct: _enc = _ct.split("charset=", 1)[1].split(";")[0].strip() or "utf-8"
+        try: return _raw.decode(_enc, "replace")
+        except Exception: return _raw.decode("utf-8", "replace")
+    try:
+        _official, _off_failed = _matches_official_events(_get_text)
+    except BaseException as _e:
+        _official, _off_failed = [], {"Ufficiali": _matches_fail_reason(_e)}
+    if _official: fresh.extend(_official)
+    for _k, _v in _off_failed.items():
+        failed.setdefault("ufficiale:" + _k, _v)
+    print("PARTITE UFFICIALI: eventi %d chiamate %d fallite: %s" % (
+        len(_official), _off_calls[0],
+        ",".join("%s(%s)" % kv for kv in sorted(_off_failed.items())) or "nessuna"), flush=True)
+    _complete = _attempted >= len(_MATCH_LEAGUES) and not _throttled[0] and not _off_failed
     now = int(time.time())
     # eb: unione mai-perdere: eventi futuri gia noti (cache precedente
     # per lega + seme verificato) restano finche non passano.
     kept_old = [m for m in old + _MATCHES_SEED if isinstance(m, dict)
                 and int(m.get("ts") or 0) >= now - 3 * 3600]
-    merged, seen = [], set()
-    for m in fresh + kept_old:
-        k = (int(m.get("ts") or 0), str(m.get("teams") or ""))
-        if k[0] >= now - 3 * 3600 and k not in seen:
-            seen.add(k)
-            ev = {"ts": k[0], "teams": k[1][:100], "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]}
-            for bk in ("hb", "ab", "lb"):
-                if str(m.get(bk) or "").startswith("https://"): ev[bk] = str(m[bk])[:200]
-            for vk, _cap in (("venue", 60), ("city", 40), ("country", 40)):
-                if str(m.get(vk) or "").strip(): ev[vk] = str(m[vk]).strip()[:_cap]
-            merged.append(ev)
+    merged = _matches_merge_events([fresh, kept_old], now=now)
     ok_n = _attempted - len([k for k in failed if k in {e[1] for e in _ordered[:_attempted]}])
     fail_txt = (",".join("%s(%s)" % (k, v) for k, v in sorted(failed.items())) or "nessuna") + (" vuote:" + ",".join(sorted(empty)) if empty else "")
     fresh_sports = {m.get("sport") for m in fresh}
@@ -4962,7 +5471,7 @@ def _matches_list(st):
             ev = {"ts": ts, "teams": teams, "comp": str(m.get("comp") or "")[:40], "sport": str(m.get("sport") or "calcio")[:12]}
             for bk in ("hb", "ab", "lb"):
                 if str(m.get(bk) or "").startswith("https://"): ev[bk] = str(m[bk])[:200]
-            for vk, _cap in (("venue", 60), ("city", 40), ("country", 40)):
+            for vk, _cap in (("venue", 60), ("city", 40), ("country", 40), ("channel", 80)):
                 if str(m.get(vk) or "").strip(): ev[vk] = str(m[vk]).strip()[:_cap]
             out.append(ev)
         out.sort(key=lambda x: x["ts"])
@@ -5030,9 +5539,11 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
     if _sync_db_ready():
         admin, tg = current_admin(authorization, x_telegram_init_data)
     else:
-        # fd: durante init niente lookup DB: boot degradato immediato,
-        # il frontend riprova e l'Admin si riconosce appena ready.
-        admin, tg = None, validate_init_data(x_telegram_init_data or "")
+        # fd/fr: durante init niente lookup DB, ma il proprietario si
+        # riconosce dalla initData firmata: atterra subito in Admin,
+        # niente catalogo come se l'Admin fosse stato rimosso.
+        tg = validate_init_data(x_telegram_init_data or "")
+        admin = _synthetic_owner(tg) if tg and _is_owner_telegram_id(tg.get("id")) else None
     _t_admin = time.perf_counter()
     def _settings_load():
         c = db(); s2 = get_settings(c); c.close(); return s2
@@ -5089,7 +5600,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _vals["home_reviews"] = _swr_peek("home_reviews", 60, _home_reviews_load, {"home_reviews": []})
     _parts["ann"] = round((time.perf_counter() - _t_admin) * 1000)
     try:
-        _vals["me"] = _me_core(admin, tg) if _sync_db_ready() else {"admin": None, "telegram_user": tg, "has_owner": True}
+        _vals["me"] = _me_core(admin, tg) if _sync_db_ready() else {"admin": admin_public(admin), "telegram_user": tg, "has_owner": True}
     except BaseException:
         _vals["me"] = {"admin": admin_public(admin), "telegram_user": tg, "has_owner": True}
     _parts["me"] = round((time.perf_counter() - _t_admin) * 1000)
@@ -5184,7 +5695,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fq", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fr", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -7339,7 +7850,7 @@ def _daily_logo_stat(stats, url, ok):
         stats["missing"] = int(stats.get("missing") or 0) + 1
         stats.setdefault("missing_urls", []).append(url)
 
-_DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Liga Portugal", "Champions League", "Europa League", "Conference League", "NBA", "Eurolega", "EuroCup", "Serie A basket", "Lega Basket Femminile", "Sci alpino", "Salto sci", "Superlega volley", "Champions volley", "ATP", "WTA", "Formula 1", "MotoGP"]
+_DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Liga Portugal", "Champions League", "Europa League", "Conference League", "NBA", "Eurolega", "EuroCup", "Serie A basket", "Lega Basket Femminile", "Sci alpino", "Salto sci", "Superlega volley", "Coppa Italia volley", "Supercoppa volley", "Supercoppa basket femminile", "Coppa Italia basket femminile", "Sardinia Cup", "Ciclocross Coppa del Mondo", "Champions volley", "ATP", "WTA", "Formula 1", "MotoGP"]
 _DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Supercoppa Italiana": "IT", "Premier League": "EN", "FA Cup": "EN", "La Liga": "ES", "Copa del Rey": "ES", "Bundesliga": "DE", "DFB-Pokal": "DE", "Ligue 1": "FR", "Coupe de France": "FR", "Champions League": "EU", "Europa League": "EU", "Conference League": "EU", "NBA": "US", "Eurolega": "EU", "ATP": "EU", "WTA": "EU", "Formula 1": "EU", "MotoGP": "EU"}
 
 # fg base approvata esatta caricata da Giacomo 2026-12-28: base-neon-joytv.jpg (JoyTV neon) sha256=8a73858b9b68d6698c9b101e02e4c157609c0ad18ab9b82cd156643cc9c5c927
@@ -27659,7 +28170,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214fq): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214fr): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -27857,6 +28368,7 @@ def create_admin(body: AdminIn, authorization: Optional[str] = Header(None), x_t
         c.close(); raise HTTPException(409, "Nome utente già esistente")
     log_admin(c, _me["username"], "helper_create", f"aiutante {body.name} (@{username}) · permessi {', '.join([p for p in (body.permissions or []) if p in PERMS]) or 'base'}")
     c.commit(); r = c.execute("SELECT * FROM admins WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
+    if tid: _admin_cache.pop(str(tid), None)  # fr: niente cache negativa
     return admin_public(r)
 
 @app.patch("/api/admins/{aid}")
@@ -28565,7 +29077,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fq", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fr", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -28577,7 +29089,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fq"
+    out["version"] = "20261214fr"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -28722,7 +29234,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fq", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fr", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
@@ -28780,7 +29292,7 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
         # fi: il proprietario compare in provenienza (Giacomo: "io non
         # compaio piu") ma resta fuori dai conteggi Utenti/canali.
         _owner_tids = set()
-        if str(OWNER_TELEGRAM_ID or "").strip(): _owner_tids.add(str(OWNER_TELEGRAM_ID).strip())
+        _owner_tids.update(_known_owner_telegram_ids())
         try:
             for _or in c.execute("SELECT telegram_id FROM admins WHERE role='owner' AND telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
                 _owner_tids.add(str(_or["telegram_id"]))
