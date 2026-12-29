@@ -153,7 +153,32 @@ def _start_sync_loop():
                 _conn[0] = None
     _threading.Thread(target=_loop, daemon=True).start()
 
-_NO_ID_TABLES = {"settings", "sessions", "bot_users", "product_photos", "order_proofs", "cart_state", "idempotency_keys"}
+# fn: only tables whose schema really has an id column may get an
+# automatic RETURNING id on Postgres.  The old denylist missed newer
+# tables (group_identities, username_backfill_checks, daily_post_claims,
+# search_misses, broadcast_sent, new_product_alerts): every insert into
+# them failed on Neon with "column id does not exist", which is exactly
+# why a found username was never persisted (store_failed).  A whitelist
+# fails safe for any future table.
+_ID_TABLES = {"admin_logs", "admins", "announcements", "backups",
+              "balance_movements", "bc_photos", "categories", "coupon_uses",
+              "coupons", "customers", "event_reminders", "identity_history",
+              "order_items", "order_sub_effects", "orders", "price_alerts",
+              "product_qa", "products", "referrals", "restock_alerts",
+              "reviews", "scheduled_broadcasts", "source_touches",
+              "subscriptions"}
+_NO_ID_TABLES = {"settings", "sessions", "bot_users", "product_photos",
+                 "order_proofs", "cart_state", "idempotency_keys",
+                 "group_identities", "username_backfill_checks",
+                 "daily_post_claims", "search_misses", "broadcast_sent",
+                 "new_product_alerts"}
+
+def _pg_wants_returning_id(sql):
+    """True only for INSERT into a known id table without RETURNING."""
+    import re as _re
+    _m = _re.match(r"(?is)\s*INSERT\s+INTO\s+([a-zA-Z0-9_]+)", sql or "")
+    return bool(_m and "RETURNING" not in (sql or "").upper()
+                and _m.group(1).lower() in _ID_TABLES)
 def _pg_translate(sql):
     import re as _re
     _s = sql.strip()
@@ -205,11 +230,9 @@ class _PgConn:
         _tsql, _tparams = _pg_translate(sql)
         if _tparams is not None:
             params = _tparams
-        _want_id = False
-        _m = _re.match(r"(?is)\s*INSERT\s+INTO\s+([a-zA-Z0-9_]+)", _tsql)
-        if _m and "RETURNING" not in _tsql.upper() and _m.group(1).lower() not in _NO_ID_TABLES:
+        _want_id = _pg_wants_returning_id(_tsql)
+        if _want_id:
             _tsql = _tsql.rstrip().rstrip(";") + " RETURNING id"
-            _want_id = True
         try:
             cur = self._conn.execute(_tsql, tuple(params))
         except BaseException as e:

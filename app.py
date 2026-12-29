@@ -1239,6 +1239,7 @@ def _init_db_background():
             init_db()
             _repair_owner_provenance_once()
             _repair_direct_provenance_once()
+            _cleanup_test_logs_once()
             try:
                 import dbconn as _dbc_mig
                 _dbc_mig.migrate_to_pg()
@@ -1928,6 +1929,121 @@ def _log_event(actor, action, detail=""):
         c = db(); log_admin(c, actor, action, detail); c.commit(); c.close()
     except Exception:
         pass
+
+
+# fn: Admin Log cleanup (owner-only).  Periods are Europe/Rome local
+# days; deletion writes one fresh audit entry AFTER deleting, so even
+# "Tutto" leaves exactly the honest record of the cleanup itself.
+_LOG_DELETE_PERIODS = {
+    "today": "Oggi", "yesterday": "Ieri", "last7": "Ultimi 7 giorni",
+    "all": "Tutto", "range": "Periodo scelto",
+}
+
+def _rome_day_bounds(day):
+    """[start,end) epoch for one Europe/Rome calendar date."""
+    from datetime import datetime as _dt, timedelta as _td
+    from zoneinfo import ZoneInfo as _zi
+    _tz = _zi("Europe/Rome")
+    _start = _dt(day.year, day.month, day.day, tzinfo=_tz)
+    _next = day + _td(days=1)
+    _end = _dt(_next.year, _next.month, _next.day, tzinfo=_tz)
+    return int(_start.timestamp()), int(_end.timestamp())
+
+def _log_delete_range(period="today", from_date="", to_date="", now=None):
+    """Return (start,end,label) epoch bounds; end None means open."""
+    from datetime import date as _date, datetime as _dt, timedelta as _td
+    from zoneinfo import ZoneInfo as _zi
+    period = str(period or "today").strip().lower()
+    if period not in _LOG_DELETE_PERIODS:
+        raise ValueError("periodo non valido")
+    _today = _dt.fromtimestamp(int(now or time.time()), _zi("Europe/Rome")).date()
+    if period == "all":
+        return 0, None, _LOG_DELETE_PERIODS[period]
+    if period == "range":
+        try:
+            _from = _date.fromisoformat(str(from_date or "").strip())
+            _to = _date.fromisoformat(str(to_date or "").strip())
+        except Exception:
+            raise ValueError("date non valide")
+        if _to < _from:
+            raise ValueError("data finale prima della iniziale")
+        return (_rome_day_bounds(_from)[0], _rome_day_bounds(_to)[1],
+                f"{_from.isoformat()} – {_to.isoformat()}")
+    if period == "today":
+        _a, _b = _rome_day_bounds(_today)
+    elif period == "yesterday":
+        _a, _b = _rome_day_bounds(_today - _td(days=1))
+    else:  # last7: today and the six Rome days before it
+        _a = _rome_day_bounds(_today - _td(days=6))[0]
+        _b = _rome_day_bounds(_today)[1]
+    return _a, _b, _LOG_DELETE_PERIODS[period]
+
+def _log_range_where(start, end):
+    if end is None:
+        return "created_at>=?", (int(start),)
+    return "created_at>=? AND created_at<?", (int(start), int(end))
+
+def _log_delete_count(c, start, end):
+    _where, _args = _log_range_where(start, end)
+    return int(c.execute(f"SELECT COUNT(*) n FROM admin_logs WHERE {_where}", _args).fetchone()["n"] or 0)
+
+def _delete_admin_logs(c, actor, period="today", from_date="", to_date="",
+                       now=None, audit=True):
+    """Delete one period in the caller's transaction; audit after.
+
+    Returns dict with verified deleted count (count before minus the
+    pre-existing rows still in range after, excluding the new audit).
+    Caller commits; on any exception the caller must not commit.
+    """
+    _start, _end, _label = _log_delete_range(period, from_date, to_date, now=now)
+    _before = _log_delete_count(c, _start, _end)
+    _where, _args = _log_range_where(_start, _end)
+    c.execute(f"DELETE FROM admin_logs WHERE {_where}", _args)
+    _remaining = _log_delete_count(c, _start, _end)
+    _deleted = max(0, _before - _remaining)
+    if audit:
+        # Written after deletion on purpose: for Oggi/Tutto it is the
+        # single remaining entry and says what was cleared.
+        c.execute("INSERT INTO admin_logs(actor,action,detail,created_at) VALUES(?,?,?,?)",
+                  (str(actor or "owner"), "logs_delete",
+                   f"Log cancellati: {_label} · {_deleted} voci", int(now or time.time())))
+    return {"ok": True, "period": str(period or "today"), "label": _label,
+            "count": _before, "deleted": _deleted, "remaining": _remaining,
+            "start": _start, "end": _end}
+
+_FN_LOG_CLEANUP_KEY = "fn_log_cleanup_20261228_29_v1"
+
+def _cleanup_test_logs_once():
+    """fn one-time: Giacomo asked to delete the 28+29 Dec 2026 test
+    logs.  Europe/Rome bounds, admin_logs only, idempotent flag set in
+    the same transaction as delete+audit; the audit entry (written
+    after) is never re-deleted because the flag stops a second run."""
+    def _w():
+        c = db()
+        try:
+            c.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            c.execute("CREATE TABLE IF NOT EXISTS admin_logs(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT DEFAULT '', created_at INTEGER NOT NULL)")
+            if c.execute("SELECT value FROM settings WHERE key=?", (_FN_LOG_CLEANUP_KEY,)).fetchone():
+                return {"ok": True, "already": True, "deleted": 0}
+            _res = _delete_admin_logs(c, "sistema", period="range",
+                                      from_date="2026-12-28", to_date="2026-12-29")
+            c.execute("INSERT INTO settings(key,value) VALUES(?,?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (_FN_LOG_CLEANUP_KEY, str(int(time.time()))))
+            c.commit()
+            print(f"LOG CLEANUP fn: deleted={_res['deleted']} period=2026-12-28..2026-12-29", flush=True)
+            try:
+                _cache_bust("logs_list")
+            except Exception:
+                pass
+            return _res
+        finally:
+            c.close()
+    try:
+        return _db_retry(_w)
+    except Exception as _e:
+        print(f"LOG CLEANUP fn: rimandata ({type(_e).__name__})", flush=True)
+        return {"ok": False, "deleted": 0}
 
 def customer_spent(c, customer_id):
     r = c.execute("SELECT COALESCE(SUM(total_cents),0) s FROM orders WHERE customer_id=? AND status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato')", (customer_id,)).fetchone()
@@ -3786,7 +3902,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fm"
+_REF_CARD_VERSION = "20261214fn"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4029,15 +4145,16 @@ def _lookup_username_live(tid):
                 if _v0:
                     # fk: persistito subito, non solo restituito: la lista
                     # deve mostrarlo anche alla prossima apertura.
-                    try:
-                        ensure_identity_tables(_c)
-                        _c.execute("INSERT INTO group_identities(telegram_id,username,first_name,chat_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, chat_id=COALESCE(NULLIF(excluded.chat_id,''),group_identities.chat_id), updated_at=excluded.updated_at", (str(tid), _v0, None, "", int(time.time())))
-                        _c.execute("UPDATE bot_users SET username=? WHERE telegram_id=?", (_v0, str(tid)))
-                        _c.commit()
-                        _cache_bust("customers_list", "customers_list_helper", "dashboard")
-                    except Exception:
-                        pass
                     _c.close()
+                    _stored = False; _sreason = "unknown"
+                    try:
+                        from bot import _persist_recovered_username as _persist_uname, _USERNAME_STORE_LAST_ERROR as _store_err
+                        _stored = bool(_persist_uname(str(tid), _v0, "", ""))
+                        _sreason = str(_store_err.get("reason") or "unknown")
+                    except Exception as _se:
+                        _sreason = type(_se).__name__.lower()
+                    print("Username lookup fn (20261214fn): outcome=" + ("found" if _stored else "found_unstored") +
+                          " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
         except Exception:
@@ -4079,22 +4196,18 @@ def _lookup_username_live(tid):
             _found_name = _found_name or _nm
             _uname = _valid_username(_parsed.get("username"))
             if _parsed.get("outcome") == "found" and _uname:
+                _stored = False
                 try:
-                    _c = db()
-                    ensure_identity_tables(_c)
-                    _c.execute("INSERT INTO group_identities(telegram_id,username,first_name,chat_id,updated_at) VALUES(?,?,?,?,?) "
-                               "ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, "
-                               "first_name=COALESCE(NULLIF(excluded.first_name,''),group_identities.first_name), "
-                               "chat_id=COALESCE(NULLIF(excluded.chat_id,''),group_identities.chat_id), updated_at=excluded.updated_at",
-                               (str(tid), _uname, _nm or None, str(_chat_src or ""), int(time.time())))
-                    _c.execute("UPDATE bot_users SET username=? WHERE telegram_id=?", (_uname, str(tid)))
-                    _c.commit(); _c.close()
-                    _cache_bust("customers_list", "customers_list_helper", "dashboard")
-                except Exception:
-                    _reasons.append("store_failed")
-                print("Username lookup fm (20261214fm): outcome=found reasons=" + ",".join(_reasons), flush=True)
+                    from bot import _persist_recovered_username as _persist_uname, _USERNAME_STORE_LAST_ERROR as _store_err
+                    _stored = bool(_persist_uname(str(tid), _uname, _nm, str(_chat_src or "")))
+                    if not _stored:
+                        _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
+                except Exception as _se:
+                    _reasons.append("store_failed_" + type(_se).__name__.lower())
+                print("Username lookup fn (20261214fn): outcome=" + ("found" if _stored else "found_unstored") +
+                      " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fm (20261214fm): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fn (20261214fn): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -4905,7 +5018,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fm", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fn", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -27339,7 +27452,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fm (20261214fm): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fn (20261214fn): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -28256,7 +28369,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fm", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fn", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -28268,7 +28381,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fm"
+    out["version"] = "20261214fn"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -28411,7 +28524,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('Completato','Confermato','In lavorazione','Pronto','Consegnato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fm", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fn", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
@@ -28619,6 +28732,48 @@ def admin_search_misses_clear(authorization: Optional[str] = Header(None), x_tel
 def logs(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     require_admin(authorization, x_telegram_init_data, owner_only=True)
     return _logs_load()  # ff: mai Log vecchio in cache dopo un'azione
+
+@app.get("/api/logs/delete-preview")
+def logs_delete_preview(period: str = "today", from_date: str = "", to_date: str = "",
+                        authorization: Optional[str] = Header(None),
+                        x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    try:
+        _start, _end, _label = _log_delete_range(period, from_date, to_date)
+    except ValueError as _e:
+        raise HTTPException(400, str(_e))
+    c = db()
+    try:
+        _n = _log_delete_count(c, _start, _end)
+    finally:
+        c.close()
+    return {"ok": True, "period": period, "label": _label, "count": _n,
+            "start": _start, "end": _end}
+
+@app.post("/api/logs/delete")
+def logs_delete(body: dict = None, authorization: Optional[str] = Header(None),
+                x_telegram_init_data: Optional[str] = Header(None)):
+    _admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    _body = body or {}
+    _period = str(_body.get("period") or "today")
+    try:
+        _log_delete_range(_period, _body.get("from_date") or "", _body.get("to_date") or "")
+    except ValueError as _e:
+        raise HTTPException(400, str(_e))
+    def _w():
+        c = db()
+        try:
+            _res = _delete_admin_logs(c, _admin["username"], period=_period,
+                                      from_date=_body.get("from_date") or "",
+                                      to_date=_body.get("to_date") or "")
+            c.commit()
+            return _res
+        finally:
+            c.close()
+    _res = _db_retry(_w)
+    _cache_bust("logs_list")
+    _res["logs"] = _logs_load()["logs"]
+    return _res
 
 def _logs_load():
     import re as _re
