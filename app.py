@@ -3566,7 +3566,175 @@ def _ics_fold(line):
     out.append(cur)
     return "\r\n".join(out)
 
-_SPORT_ICON = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️", "sci": "⛷️", "pallavolo": "🏐", "ciclismo": "🚴", "golf": "⛳", "mma": "🥊", "football": "🏈", "hockey": "🏒"}
+_SPORT_ICON = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️", "sci": "⛷️", "pallavolo": "🏐", "pallanuoto": "🤽", "ciclismo": "🚴", "golf": "⛳", "mma": "🥊", "football": "🏈", "hockey": "🏒"}
+
+# fs (Giacomo 2026-12-29, screenshot): Besançon NON e' contro Elite
+# uomini. Eventi singoli/non a squadre = UN titolo (Ciclocross
+# Besançon · Elite uomini), mai VS/trattino da sfida, in lista, menu,
+# poster, share e calendario. Nazionali: bandiera accanto a ogni
+# nazione, icona sport sulla riga competizione sotto, non davanti ai
+# nomi. Helper unico backend; shop-source.js ha il gemello.
+_COUNTRY_CODE = {
+    "italia": "IT", "italy": "IT", "francia": "FR", "france": "FR",
+    "germania": "DE", "germany": "DE", "spagna": "ES", "spain": "ES",
+    "portogallo": "PT", "portugal": "PT", "inghilterra": "EN", "england": "EN",
+    "scozia": "SCT", "scotland": "SCT", "galles": "WLS", "wales": "WLS",
+    "irlanda": "IE", "ireland": "IE", "irlanda del nord": "GB", "northern ireland": "GB",
+    "regno unito": "GB", "united kingdom": "GB", "gran bretagna": "GB", "great britain": "GB",
+    "olanda": "NL", "paesi bassi": "NL", "netherlands": "NL", "holland": "NL",
+    "belgio": "BE", "belgium": "BE", "svizzera": "CH", "switzerland": "CH",
+    "austria": "AT", "polonia": "PL", "poland": "PL", "croazia": "HR", "croatia": "HR",
+    "serbia": "RS", "slovenia": "SI", "slovenia ": "SI", "bosnia": "BA",
+    "bosnia ed erzegovina": "BA", "bosnia and herzegovina": "BA",
+    "montenegro": "ME", "albania": "AL", "macedonia": "MK", "macedonia del nord": "MK",
+    "north macedonia": "MK", "grecia": "GR", "greece": "GR", "turchia": "TR",
+    "turkey": "TR", "turkiye": "TR", "romania": "RO", "bulgaria": "BG",
+    "ungheria": "HU", "hungary": "HU", "cechia": "CZ", "repubblica ceca": "CZ",
+    "czechia": "CZ", "czech republic": "CZ", "slovacchia": "SK", "slovakia": "SK",
+    "ucraina": "UA", "ukraine": "UA", "russia": "RU", "bielorussia": "BY", "belarus": "BY",
+    "danimarca": "DK", "denmark": "DK", "svezia": "SE", "sweden": "SE",
+    "norvegia": "NO", "norway": "NO", "finlandia": "FI", "finland": "FI",
+    "islanda": "IS", "iceland": "IS", "estonia": "EE", "lettonia": "LV", "latvia": "LV",
+    "lituania": "LT", "lithuania": "LT", "georgia": "GE", "armenia": "AM",
+    "azerbaijan": "AZ", "kazakistan": "KZ", "kazakhstan": "KZ", "israele": "IL",
+    "israel": "IL", "cipro": "CY", "cyprus": "CY", "malta": "MT", "lussemburgo": "LU",
+    "luxembourg": "LU", "usa": "US", "stati uniti": "US", "united states": "US",
+    "canada": "CA", "messico": "MX", "mexico": "MX", "brasile": "BR", "brazil": "BR",
+    "argentina": "AR", "uruguay": "UY", "cile": "CL", "chile": "CL", "peru": "PE",
+    "colombia": "CO", "ecuador": "EC", "paraguay": "PY", "venezuela": "VE",
+    "bolivia": "BO", "giappone": "JP", "japan": "JP", "corea del sud": "KR",
+    "south korea": "KR", "corea": "KR", "korea": "KR", "cina": "CN", "china": "CN",
+    "australia": "AU", "nuova zelanda": "NZ", "new zealand": "NZ",
+    "sudafrica": "ZA", "south africa": "ZA", "marocco": "MA", "morocco": "MA",
+    "algeria": "DZ", "algeria ": "DZ", "tunisia": "TN", "egitto": "EG", "egypt": "EG",
+    "nigeria": "NG", "camerun": "CM", "cameroon": "CM", "ghana": "GH",
+    "senegal": "SN", "costa d avorio": "CI", "ivory coast": "CI", "iran": "IR",
+    "iraq": "IQ", "arabia saudita": "SA", "saudi arabia": "SA", "qatar": "QA",
+}
+_FLAG_EMOJI_SPECIAL = {"EN": "🏴󐁧󐁢󐁥󐁮󐁧󐁿", "SCT": "🏴󐁧󐁢󐁳󐁣󐁴󐁿", "WLS": "🏴󐁧󐁢󐁷󐁬󐁳󐁿"}
+
+# fs poster: bandiere nazionali semplificate (strisce) per le caselle
+# badge; GE/GR/TR/croci nordiche disegnate in flag().
+_FLAG_STRIPES = {
+    "NL": (0, [(174, 28, 40), (255, 255, 255), (33, 70, 139)]),
+    "BE": (1, [(0, 0, 0), (253, 218, 36), (237, 41, 57)]),
+    "AT": (0, [(237, 41, 57), (255, 255, 255), (237, 41, 57)]),
+    "PL": (0, [(255, 255, 255), (220, 20, 60)]),
+    "HR": (0, [(255, 0, 0), (255, 255, 255), (0, 0, 205)]),
+    "RS": (0, [(198, 54, 60), (12, 64, 118), (255, 255, 255)]),
+    "SI": (0, [(255, 255, 255), (0, 80, 180), (237, 28, 36)]),
+    "SK": (0, [(255, 255, 255), (11, 78, 162), (238, 28, 37)]),
+    "BA": (0, [(0, 35, 149), (254, 203, 0), (0, 35, 149)]),
+    "ME": (0, [(198, 54, 60), (212, 175, 55), (198, 54, 60)]),
+    "AL": (0, [(218, 41, 28), (0, 0, 0), (218, 41, 28)]),
+    "MK": (0, [(213, 0, 0), (255, 230, 0), (213, 0, 0)]),
+    "RO": (1, [(0, 43, 127), (252, 209, 22), (206, 17, 38)]),
+    "BG": (0, [(255, 255, 255), (0, 150, 110), (214, 38, 18)]),
+    "HU": (0, [(206, 41, 57), (255, 255, 255), (71, 112, 76)]),
+    "CZ": (0, [(255, 255, 255), (215, 20, 26), (17, 69, 126)]),
+    "UA": (0, [(0, 91, 187), (255, 213, 0)]),
+    "RU": (0, [(255, 255, 255), (0, 57, 166), (213, 43, 30)]),
+    "BY": (0, [(206, 23, 32), (0, 124, 48)]),
+    "EE": (0, [(0, 114, 206), (0, 0, 0), (255, 255, 255)]),
+    "LV": (0, [(157, 34, 53), (255, 255, 255), (157, 34, 53)]),
+    "LT": (0, [(253, 185, 19), (0, 106, 68), (193, 39, 45)]),
+    "AM": (0, [(217, 0, 18), (0, 51, 160), (242, 168, 0)]),
+    "AZ": (0, [(0, 181, 226), (239, 51, 64), (80, 158, 47)]),
+    "KZ": (0, [(0, 175, 202), (254, 203, 0), (0, 175, 202)]),
+    "IL": (0, [(255, 255, 255), (0, 56, 184), (255, 255, 255)]),
+    "CY": (0, [(255, 255, 255), (213, 120, 0), (255, 255, 255)]),
+    "MT": (1, [(255, 255, 255), (207, 20, 43)]),
+    "LU": (0, [(239, 51, 64), (255, 255, 255), (0, 161, 222)]),
+    "IE": (1, [(22, 155, 98), (255, 255, 255), (255, 136, 62)]),
+    "PT": (1, [(0, 106, 56), (218, 41, 28), (218, 41, 28)]),
+    "CA": (1, [(255, 0, 0), (255, 255, 255), (255, 0, 0)]),
+    "MX": (1, [(0, 104, 71), (255, 255, 255), (206, 17, 38)]),
+    "BR": (0, [(0, 156, 59), (255, 223, 0), (0, 39, 118)]),
+    "AR": (0, [(116, 172, 223), (255, 255, 255), (116, 172, 223)]),
+    "UY": (0, [(255, 255, 255), (0, 56, 168), (255, 255, 255), (0, 56, 168)]),
+    "CL": (0, [(0, 57, 166), (255, 255, 255), (213, 43, 30)]),
+    "PE": (1, [(213, 16, 35), (255, 255, 255), (213, 16, 35)]),
+    "CO": (0, [(252, 209, 22), (252, 209, 22), (0, 56, 168), (206, 17, 38)]),
+    "EC": (0, [(255, 221, 0), (255, 221, 0), (0, 56, 168), (206, 17, 38)]),
+    "PY": (0, [(213, 43, 30), (255, 255, 255), (0, 56, 168)]),
+    "VE": (0, [(252, 209, 22), (0, 56, 168), (206, 17, 38)]),
+    "BO": (0, [(213, 43, 30), (249, 224, 0), (0, 122, 61)]),
+    "KR": (0, [(255, 255, 255), (205, 46, 58), (0, 71, 160)]),
+    "CN": (0, [(222, 41, 16), (255, 222, 0), (222, 41, 16)]),
+    "AU": (0, [(0, 36, 125), (255, 255, 255), (200, 16, 46)]),
+    "NZ": (0, [(0, 36, 125), (200, 16, 46), (0, 36, 125)]),
+    "ZA": (0, [(222, 56, 49), (255, 255, 255), (0, 122, 61), (255, 182, 18), (0, 20, 137)]),
+    "MA": (0, [(193, 39, 45), (0, 98, 51), (193, 39, 45)]),
+    "DZ": (1, [(0, 98, 51), (255, 255, 255)]),
+    "TN": (0, [(231, 0, 19), (255, 255, 255), (231, 0, 19)]),
+    "EG": (0, [(206, 17, 38), (255, 255, 255), (0, 0, 0)]),
+    "NG": (1, [(0, 135, 81), (255, 255, 255), (0, 135, 81)]),
+    "CM": (1, [(0, 122, 94), (206, 17, 38), (252, 209, 22)]),
+    "GH": (0, [(206, 17, 38), (252, 209, 22), (0, 107, 63)]),
+    "SN": (1, [(0, 133, 63), (253, 239, 66), (227, 27, 35)]),
+    "CI": (1, [(247, 127, 0), (255, 255, 255), (0, 158, 96)]),
+    "IR": (0, [(35, 159, 64), (255, 255, 255), (218, 0, 0)]),
+    "IQ": (0, [(206, 17, 38), (255, 255, 255), (0, 0, 0)]),
+    "SA": (0, [(0, 84, 48), (255, 255, 255), (0, 84, 48)]),
+    "QA": (1, [(255, 255, 255), (141, 27, 61), (141, 27, 61)]),
+}
+
+def _flag_emoji(code):
+    if code in _FLAG_EMOJI_SPECIAL:
+        return _FLAG_EMOJI_SPECIAL[code]
+    if code and len(code) == 2 and code.isalpha():
+        return "".join(chr(0x1F1E6 + ord(c) - 65) for c in code.upper())
+    return ""
+
+def _ev_norm_light(v):
+    import unicodedata as _ud
+    s = _ud.normalize("NFKD", str(v or "")).encode("ascii", "ignore").decode().lower()
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", s).split())
+
+def _ev_country_code(name):
+    n = _ev_norm_light(name)
+    n = re.sub(r"\s+(u\d{2}|under \d{2}|women|femminile|maschile|men)$", "", n).strip()
+    return _COUNTRY_CODE.get(n, "")
+
+def _ev_national_codes(teams):
+    parts = [x.strip() for x in str(teams or "").split(" - ", 1)]
+    if len(parts) != 2:
+        return None
+    a, b = _ev_country_code(parts[0]), _ev_country_code(parts[1])
+    return (a, b) if a and b else None
+
+_SINGLE_SPORTS = {"ciclismo", "sci", "golf", "motori"}
+_SINGLE_DESC = re.compile(
+    r"\b(elite|gara|prova|qualific\w*|finale|semifinal\w*|sprint|discesa|"
+    r"super ?g|slalom|gigante|combinata|inseguimento|individuale|round|"
+    r"giro|tappa|stage|race|gran premio|grand prix|mass start|"
+    r"uomini|donne|maschile|femminile|men|women)\b", re.I)
+_DISCIPLINE = (("ciclocross", "Ciclocross"), ("salto sci", "Salto sci"),
+               ("sci alpino", "Sci alpino"), ("sci di fondo", "Sci di fondo"),
+               ("combinata nordica", "Combinata nordica"), ("biathlon", "Biathlon"))
+
+def _ev_is_single(teams, comp="", sport=""):
+    if str(sport or "") in _SINGLE_SPORTS:
+        return True
+    parts = [x.strip() for x in str(teams or "").split(" - ", 1)]
+    return len(parts) == 2 and bool(_SINGLE_DESC.search(parts[1])) and not _ev_national_codes(teams)
+
+def _ev_display_title(teams, comp="", sport="", flags=False):
+    teams = " ".join(str(teams or "").split())
+    if _ev_is_single(teams, comp, sport):
+        title = re.sub(r"\s+-\s+", " · ", teams)
+        cn = _ev_norm_light(comp)
+        for key, label in _DISCIPLINE:
+            if cn.startswith(key) and not _ev_norm_light(title).startswith(key):
+                title = label + " " + title
+                break
+        return title
+    if flags:
+        codes = _ev_national_codes(teams)
+        if codes:
+            p = [x.strip() for x in teams.split(" - ", 1)]
+            return f"{_flag_emoji(codes[0])} {p[0]} - {_flag_emoji(codes[1])} {p[1]}"
+    return teams
 
 def _ics_body(ts, teams, comp, lang="it", sport="calcio"):
     import datetime as _dt
@@ -3576,15 +3744,16 @@ def _ics_body(ts, teams, comp, lang="it", sport="calcio"):
     fmt = lambda t: _dt.datetime.fromtimestamp(t, _dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     uid = hashlib.sha256(f"{ts}|{teams}".encode("utf-8")).hexdigest()[:24]
     desc = (comp + "\n" if comp else "") + ("Rainbow Service Shop events: " if en else "Eventi Rainbow Service Shop: ") + "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario"
+    title = _ev_display_title(teams, comp, sport, flags=True)
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Rainbow Service Shop//Eventi//IT",
              "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",
              f"UID:{uid}@rainbow-service-shop", f"DTSTAMP:{fmt(now)}",
              f"DTSTART:{fmt(ts)}", f"DTEND:{fmt(ts + 2 * 3600)}",
-             "SUMMARY:" + _ics_escape(icon + " " + teams),
+             "SUMMARY:" + _ics_escape(icon + " " + title),
              "DESCRIPTION:" + _ics_escape(desc),
              "URL:https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario",
              "BEGIN:VALARM", "TRIGGER:-PT15M", "ACTION:DISPLAY",
-             "DESCRIPTION:" + _ics_escape(icon + " " + teams), "END:VALARM",
+             "DESCRIPTION:" + _ics_escape(icon + " " + title), "END:VALARM",
              "END:VEVENT", "END:VCALENDAR"]
     slug = re.sub(r"[^A-Za-z0-9]+", "-", teams).strip("-").lower()[:48] or "partita"
     return ("\r\n".join(_ics_fold(x) for x in lines) + "\r\n"), slug
@@ -3985,7 +4154,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fr"
+_REF_CARD_VERSION = "20261214fs"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4236,7 +4405,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214fr): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214fs): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4287,10 +4456,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214fr): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214fs): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214fr): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214fs): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -4398,15 +4567,16 @@ def events_feed(lang: str = "it"):
             continue
         comp = str(m.get("comp") or "")[:120]
         icon = _SPORT_ICON.get(str(m.get("sport") or "calcio"), "⚽")
+        title = _ev_display_title(teams, comp, m.get("sport"), flags=True)
         uid = hashlib.sha256(f"{ts}|{teams}".encode("utf-8")).hexdigest()[:24]
         desc = (comp + "\n" if comp else "") + ("Rainbow Service Shop events: " if en else "Eventi Rainbow Service Shop: ") + "https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario"
         lines += ["BEGIN:VEVENT", f"UID:{uid}@rainbow-service-shop",
                   f"DTSTAMP:{fmt(now)}", f"DTSTART:{fmt(ts)}", f"DTEND:{fmt(ts + 2 * 3600)}",
-                  "SUMMARY:" + _ics_escape(icon + " " + teams),
+                  "SUMMARY:" + _ics_escape(icon + " " + title),
                   "DESCRIPTION:" + _ics_escape(desc),
                   "URL:https://t.me/RainbowServiceShopBot?startapp=dl_e_c-calendario",
                   "BEGIN:VALARM", "TRIGGER:-PT15M", "ACTION:DISPLAY",
-                  "DESCRIPTION:" + _ics_escape(icon + " " + teams), "END:VALARM",
+                  "DESCRIPTION:" + _ics_escape(icon + " " + title), "END:VALARM",
                   "END:VEVENT"]
     lines.append("END:VCALENDAR")
     body = "\r\n".join(_ics_fold(x) for x in lines) + "\r\n"
@@ -4592,7 +4762,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "7"  # fr: seconda fonte ufficiale + canali TV dichiarati
+_MATCHES_SCHEMA = "8"  # fs: volley/salto ufficiali ridondanti + riconciliazione fonti
 _MATCHES_STALE_AFTER = 3600
 _MATCHES_PACING = 2.5  # ey: ritmo piu gentile (crash dopo tempesta 429)
 _MATCHES_RETRY_PAUSE = 30
@@ -4754,9 +4924,9 @@ def _matches_enrich_league(entry, first, get_json, day_today=False):
 # gentile: poche richieste ogni refresh (6h), UA identificabile,
 # robots rispettati, tetto byte/timeout, 429 = stop host, niente
 # canali inventati (solo se la fonte ufficiale li dichiara).
-_OFFICIAL_MAX_CALLS = 14
+_OFFICIAL_MAX_CALLS = 18
 _OFFICIAL_PACING = 0.7
-_OFFICIAL_MAX_BYTES = 1536 * 1024
+_OFFICIAL_MAX_BYTES = 2560 * 1024  # fs: matchdaily puo superare 1,5MB
 _robots_cache = {}
 _CX_KNOWN_PAGES = [
     ("2026-12-29", "https://www.ucicyclocrossworldcup.com/en/calendar/2026-2027/besancon-2"),
@@ -4863,21 +5033,139 @@ _IT_MONTHS = {"gennaio": 1, "febbraio": 2, "marzo": 3, "aprile": 4, "maggio": 5,
 _EN_MONTHS = {"january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
               "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12}
 
+def _volley_comp(raw):
+    t = str(raw or "")
+    if "Coppa Italia" in t: return "Coppa Italia volley"
+    if "Supercoppa" in t: return "Supercoppa volley"
+    return ""
+
 def _parse_legavolley_matchdaily(raw):
-    out = []
-    for row in _HTMLGrab(raw).rows:
-        if len(row) < 5: continue
-        m = re.match(r"(\d{2})/(\d{2})/(\d{4})\s+(\d{1,2}:\d{2})", row[0])
-        if not m: continue
-        comp_raw = row[4]
-        if "Coppa Italia" in comp_raw: comp = "Coppa Italia volley"
-        elif "Supercoppa" in comp_raw: comp = "Supercoppa volley"
-        else: continue
-        from datetime import date
+    """fs: tabella matchdaily in piu forme + fallback testo piatto.
+    In fr il parser accettava solo righe da 5 celle con data in
+    cella 0 e competizione in cella 4: una variazione di markup,
+    celle annidate o pagina troppo grande bastava a perdere la
+    Coppa Italia pur essendo presente nella fonte ufficiale."""
+    from datetime import date
+    out = []; seen = set()
+    def add(day, hhmm, home, away, comp, venue=""):
+        home = _ev_clean(home, 60); away = _ev_clean(away, 60)
+        if not day or not home or not away or not comp: return
+        if re.search(r"^(home|away|casa|ospite|scheduled|data)$", home, re.I): return
+        ev = _ev_event(_ev_ts(day, hhmm), home + " - " + away, comp, "pallavolo", venue=venue)
+        if ev and (ev["ts"], _ev_norm(ev["teams"])) not in seen:
+            seen.add((ev["ts"], _ev_norm(ev["teams"]))); out.append(ev)
+    grab = _HTMLGrab(raw)
+    for row in grab.rows:
+        cells = [_ev_clean(c, 220) for c in row if _ev_clean(c, 220)]
+        if len(cells) < 3: continue
+        comp = _volley_comp(" ".join(cells))
+        if not comp: continue
+        dm = None; di = -1
+        for i, cell in enumerate(cells):
+            dm = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})\s+(\d{1,2}[:.]\d{2})", cell)
+            if dm: di = i; break
+        if not dm: continue
+        try: day = date(int(dm.group(3)), int(dm.group(2)), int(dm.group(1)))
+        except Exception: continue
+        rest = [c for i, c in enumerate(cells) if i != di and not _volley_comp(c)
+                and not re.search(r"Gara Unica|Quarti|Semifinal|Finale|Regular Season", c, re.I)]
+        # forma classica: data | casa | ospite | match | round
+        if len(cells) >= 5 and di == 0:
+            add(day, dm.group(4), cells[1], cells[2], comp)
+        elif len(rest) >= 2:
+            # scarta eventuale cella match duplicata "data casa - ospite"
+            rest = [c for c in rest if not re.search(r"\d{1,2}/\d{1,2}/\d{4}", c)]
+            if len(rest) >= 2: add(day, dm.group(4), rest[0], rest[1], comp)
+    if out: return out
+    # Fallback testo: "29/12/2026 20:45 Casa Ospite ... Coppa Italia"
+    flat = " ".join(_ev_clean(x, 300) for x in grab.text().splitlines() if _ev_clean(x, 300))
+    for m in re.finditer(r"(\d{1,2})/(\d{1,2})/(\d{4})\s+(\d{1,2}[:.]\d{2})\s+(.+?)\s+[-–—]\s+(.+?)\s+(?:Del Monte\s+)?(Coppa Italia|Supercoppa)\b", flat):
         try: day = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
         except Exception: continue
-        ev = _ev_event(_ev_ts(day, m.group(4)), row[1] + " - " + row[2], comp, "pallavolo")
-        if ev: out.append(ev)
+        add(day, m.group(4), m.group(5), m.group(6), _volley_comp(m.group(7)))
+    return out
+
+def _parse_legavolley_ww2(raw):
+    """Calendario ufficiale legacy ww2.legavolley.it (database Lega):
+    intestazione competizione/fase con data, righe Casa|Ris|Ospite|
+    Arbitri|Impianto|Note. L'ora in Note vince sulla fase."""
+    from datetime import date
+    out = []; seen = set(); comp = ""; phase_day = None; phase_hhmm = ""
+    grab = _HTMLGrab(raw)
+    lines = [_ev_clean(x, 240) for x in grab.text().splitlines() if _ev_clean(x, 240)]
+    # competizione dichiarata nella pagina (menu/intestazione)
+    for line in lines[:80]:
+        c = _volley_comp(line)
+        if c: comp = c; break
+    for row in grab.rows:
+        cells = [_ev_clean(c, 220) for c in row]
+        joined = " ".join(cells)
+        c = _volley_comp(joined)
+        if c and len([x for x in cells if x]) <= 2:
+            comp = c; continue
+        pm = re.search(r"(\d{1,2})\s+(" + "|".join(_IT_MONTHS) + r")\s+(\d{4})(?:\s+Ore\s+(\d{1,2}[:.]\d{2}))?", joined, re.I)
+        if pm and re.search(r"Gara|Quarti|Semifinal|Finale|Giornata|Andata|Ritorno", joined, re.I) and len([x for x in cells if x]) <= 2:
+            try: phase_day = date(int(pm.group(3)), _IT_MONTHS[pm.group(2).lower()], int(pm.group(1)))
+            except Exception: phase_day = None
+            phase_hhmm = (pm.group(4) or "").replace(".", ":")
+            continue
+        if not comp or len(cells) < 3: continue
+        # forma reale ww2: # | Casa | Ris. | Ospite | Arbitri | Impianto | Note
+        off = 1 if re.match(r"^\d+$", cells[0]) and len(cells) >= 7 else 0
+        home = cells[off]; away = cells[off + 2] if len(cells) > off + 2 else ""
+        if not home or not away or re.match(r"^(casa|home)$", home, re.I): continue
+        if not re.match(r"^\d+\s*[-–]\s*\d+$|^0-0$|^$", cells[off + 1] if len(cells) > off + 1 else ""): continue
+        note = cells[off + 5] if len(cells) > off + 5 else ""
+        venue = cells[off + 4] if len(cells) > off + 4 else ""
+        day, hhmm = phase_day, phase_hhmm
+        nm = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})\s+Ore\s+(\d{1,2}[:.]\d{2})", note, re.I)
+        if nm:
+            try: day = date(int(nm.group(3)), int(nm.group(2)), int(nm.group(1)))
+            except Exception: pass
+            hhmm = nm.group(4).replace(".", ":")
+        else:
+            tm = re.search(r"Ore\s+(\d{1,2}[:.]\d{2})", note, re.I)
+            if tm: hhmm = tm.group(1).replace(".", ":")
+        if not day or not hhmm: continue
+        ev = _ev_event(_ev_ts(day, hhmm), home + " - " + away, comp, "pallavolo", venue=venue)
+        if ev and (ev["ts"], _ev_norm(ev["teams"])) not in seen:
+            seen.add((ev["ts"], _ev_norm(ev["teams"]))); out.append(ev)
+    return out
+
+def _parse_schedule_events_text(text, comp_hint=""):
+    """Eventi da testo ufficiale Lega: data/ora + Squadra - Squadra
+    (Diretta canale). Usato per RSS e articolo programmazione."""
+    from datetime import date
+    out = []; day = None; hhmm = ""; comp = _volley_comp(comp_hint) or comp_hint
+    for line in [_ev_clean(x, 240) for x in str(text or "").splitlines()]:
+        if not line: continue
+        c = _volley_comp(line)
+        if c and re.search(r"Quarti|Semifinal|Finale|programmazione|calendario", line, re.I): comp = c
+        m = re.search(r"(\d{1,2})\s+(" + "|".join(_IT_MONTHS) + r")\s+(\d{4})(?:,?\s+ore\s+(\d{1,2}[.:]\d{2}))?", line, re.I)
+        if m:
+            try: day = date(int(m.group(3)), _IT_MONTHS[m.group(2).lower()], int(m.group(1)))
+            except Exception: day = None
+            hhmm = (m.group(4) or "").replace(".", ":")
+            continue
+        m = re.match(r"^(?:ore\s+)?(\d{1,2}[.:]\d{2})$", line, re.I)
+        if m: hhmm = m.group(1).replace(".", ":"); continue
+        m = re.match(r"^(.+?)\s+[–—-]\s+(.+?)(?:\s*\((?:Diretta\s+)?([^)]{2,60})\))?$", line)
+        if m and day and hhmm and comp:
+            home, away = _ev_clean(m.group(1), 60), _ev_clean(m.group(2), 60)
+            if len(home) < 3 or len(away) < 3: continue
+            if re.search(r"^(il|la|le|gli|con|per|che|del|della)\b", home, re.I): continue
+            chan = _ev_clean(m.group(3) or "", 80).replace(" e ", " · ").replace(" – ", " · ").replace(" - ", " · ")
+            if chan and not re.search(r"Rai|VBTV|DAZN|Eurosport|Discovery|FLIMA|Sportface", chan, re.I): chan = ""
+            ev = _ev_event(_ev_ts(day, hhmm), home + " - " + away, comp, "pallavolo", channel=chan)
+            if ev: out.append(ev)
+    return out
+
+def _parse_legavolley_rss_events(raw):
+    out = []
+    for item in _rss_items(raw):
+        blob = (item.get("title") or "") + " " + (item.get("text") or "")
+        if re.search(r"Coppa Italia|Supercoppa", blob, re.I):
+            out.extend(_parse_schedule_events_text(item.get("text", ""), item.get("title") or ""))
     return out
 
 def _channel_map_from_schedule_text(text, comp_hint=""):
@@ -5022,30 +5310,91 @@ def _parse_cx_page(raw):
         if ev: out.append(ev)
     return out
 
+_DE_MONTHS = {"januar": 1, "februar": 2, "märz": 3, "maerz": 3, "april": 4, "mai": 5,
+              "juni": 6, "juli": 7, "august": 8, "september": 9, "oktober": 10,
+              "november": 11, "dezember": 12}
+def _parse_four_hills(raw, now=None):
+    """Programma ufficiale organizzatori Vierschanzentournee.
+    Solo Wertungsdurchgang (gara), niente prova/qualificazione.
+    FIS non viene scrapata: termini vietano scraping/uso commerciale
+    senza permesso; qui fonte organizzatore, robots rispettati."""
+    from datetime import date, timedelta
+    from zoneinfo import ZoneInfo
+    from datetime import datetime
+    now = now or time.time()
+    today = datetime.fromtimestamp(now, ZoneInfo("Europe/Rome")).date()
+    grab = _HTMLGrab(raw)
+    lines = [_ev_clean(x, 240) for x in grab.text().splitlines() if _ev_clean(x, 240)]
+    flat = "\n".join(lines)
+    sm = re.search(r"Programm\s+(\d{4})/(\d{4})", flat)
+    season_y = int(sm.group(1)) if sm else (today.year if today.month >= 7 else today.year - 1)
+    venue = ""; city = ""; day = None; out = []; seen = set()
+    venues = ("Oberstdorf", "Garmisch-Partenkirchen", "Innsbruck", "Bischofshofen")
+    for line in lines:
+        for v in venues:
+            if v in line and ("Schanze" in line or "Stadion" in line or "Arena" in line):
+                city = v
+                venue = _ev_clean(line.split(",", 1)[1], 60) if "," in line else _ev_clean(line.replace(v, ""), 60)
+        dm = re.search(r"(\d{1,2})\.\s*(" + "|".join(_DE_MONTHS) + r")\b", line, re.I)
+        if dm and not re.search(r"Uhr", line):
+            mon = _DE_MONTHS[dm.group(2).lower()]
+            year = season_y if mon >= 7 else season_y + 1
+            try: day = date(year, mon, int(dm.group(1)))
+            except Exception: day = None
+            continue
+        em = re.match(r"^(\d{1,2}:\d{2})\s+Uhr:\s*1\.\s*Wertungsdurchgang\s*(Damen|Herren)?", line, re.I)
+        if em and day and city:
+            if not (today - timedelta(days=1) <= day <= today + timedelta(days=21)): continue
+            gender = "femminile" if (em.group(2) or "").lower() == "damen" else "maschile"
+            ev = _ev_event(_ev_ts(day, em.group(1)), city + " - Gara " + gender,
+                           "Salto sci", "sci", venue=venue, city=city)
+            if ev and (ev["ts"], _ev_norm(ev["teams"])) not in seen:
+                seen.add((ev["ts"], _ev_norm(ev["teams"]))); out.append(ev)
+    return out
+
 def _robots_allowed(url, fetch_raw):
+    """Robots per gruppo user-agent, Allow/Disallow con match piu
+    lungo, query inclusa. fs: fr resettava gli agenti a ogni riga e
+    ignorava Allow: poteva bloccare/consentire a torto."""
     from urllib.parse import urlparse
     p = urlparse(url); host = p.netloc
     now = time.time()
     hit = _robots_cache.get(host)
     if not hit or now - hit[0] > 86400:
-        rules = []
+        rules = []  # (allow_bool, pattern)
         try:
             raw = fetch_raw(p.scheme + "://" + host + "/robots.txt", count=False)
-            agents = []
+            agents = []; in_rules = False
             for line in str(raw or "").splitlines():
                 line = line.split("#", 1)[0].strip()
-                if not line: continue
-                if ":" not in line: continue
+                if not line or ":" not in line: continue
                 k, v = [x.strip() for x in line.split(":", 1)]
-                if k.lower() == "user-agent": agents = [v.lower()]
-                elif k.lower() == "disallow" and v and ("*" in agents or "rainbowserviceshop" in agents):
-                    rules.append(v)
+                kl = k.lower()
+                if kl == "user-agent":
+                    if in_rules: agents = []; in_rules = False
+                    agents.append(v.lower())
+                elif kl in ("allow", "disallow"):
+                    in_rules = True
+                    if v and ("*" in agents or "rainbowserviceshop" in agents):
+                        rules.append((kl == "allow", v))
         except Exception:
             rules = []
         _robots_cache[host] = (now, rules)
         hit = _robots_cache[host]
-    path = p.path or "/"
-    return not any(path.startswith(r) for r in hit[1] if r != "/")
+    path = (p.path or "/") + (("?" + p.query) if p.query else "")
+    best = None
+    for allow, pat in hit[1]:
+        # pattern robots: * wildcard, $ fine stringa
+        rx = "^" + re.escape(pat).replace(r"\*", ".*")
+        if pat.endswith("$"): rx = rx[:-2] + "$"
+        try:
+            if re.match(rx, path):
+                cand = (len(pat), allow)
+                if best is None or cand[0] > best[0] or (cand[0] == best[0] and allow):
+                    best = cand
+        except Exception:
+            continue
+    return True if best is None else bool(best[1])
 
 def _matches_official_events(fetch_text):
     """fetch_text(url)->str con budget/pacing/429 gestiti dal chiamante.
@@ -5059,18 +5408,74 @@ def _matches_official_events(fetch_text):
             return fetch_text(url)
         except Exception as e:
             failed[name] = _matches_fail_reason(e); return ""
-    # Volley Coppa/Supercoppa + canali da RSS ufficiale Lega
+    # Volley Coppa/Supercoppa: tre vie ufficiali indipendenti.
+    # fs: in fr RSS era cercata solo se matchdaily rendeva eventi,
+    # quindi un guasto matchdaily perdeva anche RSS/canali.
+    volley = []
     raw = grab("LegaVolley", "https://www.legavolley.it/matchdaily?campionato=-201&fase=&AllMatches=false&giornata=&lang=en&lang=en")
-    volley = _parse_legavolley_matchdaily(raw) if raw else []
+    if raw:
+        volley.extend(_parse_legavolley_matchdaily(raw))
+        if not volley: failed["LegaVolley"] = "empty"
+    rss = grab("LegaVolleyRSS", "https://www.legavolley.it/feed/")
+    rss_events = _parse_legavolley_rss_events(rss) if rss else []
+    chans = _parse_legavolley_rss(rss) if rss else {}
+    if rss and not rss_events and not chans:
+        failed.setdefault("LegaVolleyRSS", "empty")
+    volley.extend(rss_events)
+    # articolo programmazione collegato da RSS, se RSS non basta
+    if rss and not rss_events:
+        for item in _rss_items(rss):
+            link = str(item.get("link") or "")
+            if link.startswith("https://www.legavolley.it/") and re.search(r"Coppa Italia|Supercoppa", (item.get("title") or "") + " " + (item.get("text") or ""), re.I):
+                art = grab("LegaVolleyArticle", link)
+                if art:
+                    volley.extend(_parse_schedule_events_text(_HTMLGrab(art).text(), item.get("title") or ""))
+                break
+    # database ufficiale legacy: sempre come controllo incrociato
+    from datetime import datetime as _dtv
+    from zoneinfo import ZoneInfo as _ZV
+    _today_v = _dtv.now(_ZV("Europe/Rome")).date()
+    _season_v = _today_v.year if _today_v.month >= 7 else _today_v.year - 1
+    for _cid, _name in ((1015, "LegaVolleyWW2Coppa"),):  # ID verificato dalla fonte 2026-12-29
+        raw2 = grab(_name, "https://ww2.legavolley.it/Calendario.asp?Anno=%d&IdCampionato=%d" % (_season_v, _cid))
+        got2 = _parse_legavolley_ww2(raw2) if raw2 else []
+        if raw2 and not got2: failed[_name] = "empty"
+        volley.extend(got2)
+        if got2: break
+    for ev in volley:
+        parts = ev["teams"].split(" - ")
+        if len(parts) >= 2 and not ev.get("channel"):
+            chan = chans.get((ev["ts"], _ev_norm(parts[0]), _ev_norm(parts[1])))
+            if chan: ev["channel"] = chan
     if volley:
-        rss = grab("LegaVolleyRSS", "https://www.legavolley.it/feed/")
-        chans = _parse_legavolley_rss(rss) if rss else {}
-        for ev in volley:
-            parts = ev["teams"].split(" - ")
-            if len(parts) >= 2:
-                chan = chans.get((ev["ts"], _ev_norm(parts[0]), _ev_norm(parts[1])))
-                if chan: ev["channel"] = chan
-        events.extend(volley)
+        # una via riuscita basta: gli empty delle altre restano log
+        # diagnostico ma non bloccano schema/completezza
+        for _k in ("LegaVolley", "LegaVolleyRSS", "LegaVolleyWW2Coppa"):
+            if failed.get(_k) == "empty": failed.pop(_k, None)
+    events.extend(volley)
+    # Salto sci Tournee: programma ufficiale organizzatori.
+    # Solo finestra stagionale, discovery home + pagina programma nota.
+    from datetime import date as _date_fh
+    _today_fh = _date_fh.today()
+    if _today_fh.month == 12 and _today_fh.day >= 20 or _today_fh.month == 1 and _today_fh.day <= 10:
+        fh_urls = []
+        home = grab("FourHillsIndex", "https://www.vierschanzentournee.com/")
+        if home:
+            for href, label in _HTMLGrab(home).links:
+                if re.search(r"programm|timetable|schedule", href + " " + label, re.I) and "vierschanzentournee.com" in href:
+                    fh_urls.append(href if href.startswith("http") else "https://www.vierschanzentournee.com" + href)
+        known_fh = "https://www.vierschanzentournee.com/news/mammutprogramm-und-rekordpreisgeld/"
+        if known_fh not in fh_urls: fh_urls.append(known_fh)
+        fh = []
+        for url in fh_urls[:2]:
+            raw_fh = grab("FourHills", url)
+            if raw_fh: fh.extend(_parse_four_hills(raw_fh))
+            if fh: break
+        if fh:
+            failed.pop("FourHills", None); failed.pop("FourHillsIndex", None)
+        elif "FourHills" not in failed:
+            failed["FourHills"] = "empty"
+        events.extend(fh)
     # Basket femminile Supercoppa/Coppa dalla home ufficiale LBF
     raw = grab("LBF", "https://www.legabasketfemminile.it/it/")
     lbf = _parse_lbf_home(raw) if raw else []
@@ -5149,16 +5554,33 @@ def _matches_official_events(fetch_text):
             seen.add(k); out.append(ev)
     return out, failed
 
-def _matches_merge_events(groups, now=None):
-    """Unione mai-perdere + arricchimento: stesso evento da due fonti
-    non si duplica; canale/luogo/loghi mancanti si completano."""
+def _matches_merge_events(groups, now=None, stats=None):
+    """Riconciliazione multi-fonte fs.
+
+    Gruppi in ordine di priorita decrescente (ufficiale, TheSportsDB,
+    cache vecchia): la fonte piu autorevole vince data/ora/squadre/
+    competizione/canale in conflitto; le altre completano solo i
+    campi mancanti (luogo/loghi/canale). Stesso evento con ora
+    diversa entro 12h e squadre/competizione compatibili = una sola
+    riga, ora ufficiale. Discrepanze contate in stats e loggate dal
+    chiamante, mai mostrate sbagliate. Passati oltre 3h scartati."""
     now = now or int(time.time())
-    merged = []
+    merged = []  # (priority, event)
     generic = {"volley", "basket", "team", "club", "gas", "sales", "bluenergy",
-               "valsa", "group", "famila", "wuber", "umana", "reyer"}
+               "valsa", "group", "famila", "wuber", "umana", "reyer",
+               "individual", "large", "hill", "mens", "womens", "men", "women",
+               "gara", "maschile", "femminile", "elite", "donne", "uomini",
+               "event", "league", "round", "world", "cup", "tour", "premier",
+               "champions", "serie", "coppa", "italia", "superlega"}
     def tokens(m):
         return {t for t in _ev_norm(m.get("teams")).split() if len(t) >= 4 and t not in generic}
-    for group in groups:
+    def note(kind, old, ev):
+        if stats is not None:
+            stats[kind] = int(stats.get(kind) or 0) + 1
+            stats.setdefault("examples", [])
+            if len(stats["examples"]) < 8:
+                stats["examples"].append("%s:%s|%s" % (kind, old.get("teams", "")[:40], ev.get("teams", "")[:40]))
+    for prio, group in enumerate(groups):
         for m in group or []:
             if not isinstance(m, dict): continue
             try: ts = int(m.get("ts") or 0)
@@ -5171,28 +5593,46 @@ def _matches_merge_events(groups, now=None):
                 if str(m.get(bk) or "").startswith("https://"): ev[bk] = str(m[bk])[:220]
             for vk, cap in (("venue", 60), ("city", 40), ("country", 40), ("channel", 80)):
                 if str(m.get(vk) or "").strip(): ev[vk] = str(m[vk]).strip()[:cap]
-            found = None
-            for old in merged:
-                if old["ts"] != ts or old["sport"] != ev["sport"]: continue
-                if _ev_norm(old["teams"]) == _ev_norm(teams):
-                    found = old; break
+            found = None; found_prio = None
+            for old_prio, old in merged:
+                if old["sport"] != ev["sport"]: continue
+                if abs(old["ts"] - ts) > 12 * 3600: continue
+                same_teams = _ev_norm(old["teams"]) == _ev_norm(teams)
                 common = tokens(old) & tokens(ev)
                 comp_compat = (not old["comp"] or not ev["comp"] or
                                _ev_norm(old["comp"]) in _ev_norm(ev["comp"]) or
                                _ev_norm(ev["comp"]) in _ev_norm(old["comp"]) or
-                               bool({"coppa", "supercoppa", "cup"} & set(_ev_norm(old["comp"] + " " + ev["comp"]).split())))
-                if comp_compat and len(common) >= 2:
-                    found = old; break
+                               ({"coppa", "supercoppa", "cup"} <= set(_ev_norm(old["comp"] + " " + ev["comp"]).split())))
+                # gare individuali: un token distintivo (luogo) basta
+                need = 1 if ev["sport"] in ("sci", "ciclismo") else 2
+                if same_teams or (comp_compat and len(common) >= need):
+                    # squadre diverse stesso orario/sport senza token
+                    # comuni non sono lo stesso evento
+                    if same_teams or common:
+                        found, found_prio = old, old_prio; break
             if found is None:
-                merged.append(ev)
+                merged.append((prio, ev))
             else:
-                for k, v in ev.items():
-                    if k not in found or not found[k]:
-                        found[k] = v
-                if len(ev["teams"]) > len(found["teams"]):
-                    found["teams"] = ev["teams"]
-    merged.sort(key=lambda x: x["ts"])
-    return merged
+                if found["ts"] != ev["ts"]: note("time", found, ev)
+                if _ev_norm(found["teams"]) != _ev_norm(ev["teams"]): note("teams", found, ev)
+                if found.get("comp") and ev.get("comp") and _ev_norm(found["comp"]) != _ev_norm(ev["comp"]): note("comp", found, ev)
+                if found.get("channel") and ev.get("channel") and found["channel"] != ev["channel"]: note("channel", found, ev)
+                if prio < found_prio:
+                    # non dovrebbe accadere (gruppi in ordine), ma
+                    # priorita maggiore vince sempre i conflitti
+                    for k, v in ev.items():
+                        if v: found[k] = v
+                else:
+                    for k, v in ev.items():
+                        if k not in found or not found[k]:
+                            found[k] = v
+                    # nome squadre piu completo dalla fonte minore
+                    # solo se contiene gli stessi token distintivi
+                    if len(ev["teams"]) > len(found["teams"]) and tokens(found) <= tokens(ev):
+                        found["teams"] = ev["teams"]
+    out = [ev for _p, ev in merged]
+    out.sort(key=lambda x: x["ts"])
+    return out
 
 
 _MATCHES_INCOMPLETE = {}
@@ -5220,6 +5660,9 @@ def _matches_fail_reason(e):
     if isinstance(e, (TimeoutError,)): return "timeout"
     if isinstance(e, urllib.error.URLError):
         return "timeout" if "timed out" in str(getattr(e, "reason", "")).lower() else "network"
+    msg = str(e).lower()
+    if "troppo grande" in msg: return "toolarge"
+    if "budget" in msg: return "budget"
     return type(e).__name__.lower()[:20]
 
 def _matches_auto_refresh_inner(force=False):
@@ -5297,7 +5740,11 @@ def _matches_auto_refresh_inner(force=False):
     from datetime import datetime as _dtm, timedelta as _tdm
     from zoneinfo import ZoneInfo as _ZI
     _tom_end = int((_dtm.now(_ZI("Europe/Rome")).replace(hour=0, minute=0, second=0, microsecond=0) + _tdm(days=2)).timestamp())
-    _enrich.sort(key=lambda e: (0 if _nearest.get(e[1], 1 << 62) <= _tom_end else 1,
+    # fs: sci/salto giornata odierna per primi in fase 2: in fr
+    # Salto sci, senza prossimo evento noto, finiva in coda e il
+    # budget/429 lo tagliava fuori pur essendo oggi.
+    _enrich.sort(key=lambda e: (0 if e[1] in ("Sci alpino", "Salto sci") else 1,
+                                0 if _nearest.get(e[1], 1 << 62) <= _tom_end else 1,
                                 0 if e[1] in _MATCHES_PRIORITY else 1,
                                 _nearest.get(e[1], 1 << 62)))
     for entry in _enrich:
@@ -5332,7 +5779,7 @@ def _matches_auto_refresh_inner(force=False):
             _off_calls[0] += 1
         _req = urllib.request.Request(url, headers={
             "User-Agent": "RainbowServiceShop/1.0 (+https://rainbow-shop.abagiacomo35.workers.dev)",
-            "Accept": "text/html,application/rss+xml,application/xml,text/plain;q=0.9"})
+            "Accept": "text/html,application/rss+xml,application/xml,text/calendar,text/plain;q=0.9"})
         try:
             with urllib.request.urlopen(_req, timeout=6) as _r:
                 _raw = _r.read(_OFFICIAL_MAX_BYTES + 1)
@@ -5350,11 +5797,15 @@ def _matches_auto_refresh_inner(force=False):
         _official, _off_failed = _matches_official_events(_get_text)
     except BaseException as _e:
         _official, _off_failed = [], {"Ufficiali": _matches_fail_reason(_e)}
-    if _official: fresh.extend(_official)
+    # fs: ufficiale separato, priorita massima in riconciliazione
+    _fresh_tsdb = list(fresh)
     for _k, _v in _off_failed.items():
         failed.setdefault("ufficiale:" + _k, _v)
-    print("PARTITE UFFICIALI: eventi %d chiamate %d fallite: %s" % (
+    _off_counts = {}
+    for _m in _official: _off_counts[_m.get("comp", "")] = _off_counts.get(_m.get("comp", ""), 0) + 1
+    print("PARTITE UFFICIALI: eventi %d chiamate %d conteggi: %s fallite: %s" % (
         len(_official), _off_calls[0],
+        ",".join("%s=%d" % kv for kv in sorted(_off_counts.items())) or "nessuno",
         ",".join("%s(%s)" % kv for kv in sorted(_off_failed.items())) or "nessuna"), flush=True)
     _complete = _attempted >= len(_MATCH_LEAGUES) and not _throttled[0] and not _off_failed
     now = int(time.time())
@@ -5362,9 +5813,14 @@ def _matches_auto_refresh_inner(force=False):
     # per lega + seme verificato) restano finche non passano.
     kept_old = [m for m in old + _MATCHES_SEED if isinstance(m, dict)
                 and int(m.get("ts") or 0) >= now - 3 * 3600]
-    merged = _matches_merge_events([fresh, kept_old], now=now)
+    _recon = {}
+    merged = _matches_merge_events([_official, _fresh_tsdb, kept_old], now=now, stats=_recon)
+    if _recon:
+        print("PARTITE RICONCILIAZIONE: " + ",".join("%s=%d" % (k, v) for k, v in sorted(_recon.items()) if k != "examples")
+              + " esempi: " + ";".join(_recon.get("examples", [])), flush=True)
     ok_n = _attempted - len([k for k in failed if k in {e[1] for e in _ordered[:_attempted]}])
     fail_txt = (",".join("%s(%s)" % (k, v) for k, v in sorted(failed.items())) or "nessuna") + (" vuote:" + ",".join(sorted(empty)) if empty else "")
+    fresh = _official + _fresh_tsdb
     fresh_sports = {m.get("sport") for m in fresh}
     # dx: il perfetto non blocca il multi-sport (live 19:14: 18/21
     # fallite da Render e dw tenne la cache solo-calcio). Si salva il
@@ -5695,7 +6151,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fr", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214fs", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -6168,7 +6624,7 @@ def event_calendar_file(body: EventCalendarIn, x_telegram_init_data: Optional[st
     en = str(body.lang or "").lower().startswith("en")
     ics, slug = _ics_body(ts, teams, comp, body.lang, sport)
     icon = _SPORT_ICON[sport]
-    caption = (f"📅 {icon} {teams}" + (f" · {comp}" if comp else "") + "\n" +
+    caption = (f"📅 {icon} {_ev_display_title(teams, comp, sport, flags=True)}" + (f" · {comp}" if comp else "") + "\n" +
                ("Tap the file to add the match to your phone calendar. Reminder 15 minutes before."
                 if en else "Tocca il file per aggiungere la partita al calendario del telefono. Promemoria 15 minuti prima."))
     try:
@@ -6216,7 +6672,7 @@ def event_reminder_toggle(body: EventReminderIn, x_telegram_init_data: Optional[
     finally:
         c.close()
 
-_SPORT_IC = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️", "sci": "⛷️", "pallavolo": "🏐", "ciclismo": "🚴", "golf": "⛳", "mma": "🥊", "football": "🏈", "hockey": "🏒"}
+_SPORT_IC = dict(_SPORT_ICON)
 def _event_reminders_run(now=None):
     """Invia i promemoria evento 15 min prima dell'inizio. Claim atomico
     sent=0->1 prima dell'invio: nessun doppio invio tra riavvii."""
@@ -6239,9 +6695,13 @@ def _event_reminders_run(now=None):
             continue
         en = (r["clang"] or "it") == "en"
         ic = _SPORT_IC.get(r["sport"] or "calcio", "📅")
-        comp = (" (" + esc_html(r["comp"]) + ")") if r["comp"] else ""
-        msg = (f"🔔 <b>Starting in 15 minutes:</b> {ic} {esc_html(r['teams'])}{comp} — watch it on our live services 📺" if en else
-               f"🔔 <b>Tra 15 minuti:</b> {ic} {esc_html(r['teams'])}{comp} — guardala sui nostri servizi live 📺")
+        _nat = _ev_national_codes(r["teams"])
+        _title = esc_html(_ev_display_title(r["teams"], r["comp"], r["sport"], flags=True))
+        # nazionali: icona sport con la competizione, non davanti ai nomi
+        comp = (" (" + (ic + " " if _nat else "") + esc_html(r["comp"]) + ")") if r["comp"] else ""
+        _lead = "" if _nat else ic + " "
+        msg = (f"🔔 <b>Starting in 15 minutes:</b> {_lead}{_title}{comp} — watch it on our live services 📺" if en else
+               f"🔔 <b>Tra 15 minuti:</b> {_lead}{_title}{comp} — guardala sui nostri servizi live 📺")
         if notify_telegram(r["telegram_id"], msg):
             sent_n += 1
         elif int(r["ts"]) > now + 120:
@@ -27211,6 +27671,69 @@ def _daily_collage_render(st, style=None, target_date=None):
             elif code == "US":
                 for i in range(5): dr.rectangle([x + 2, y + 2 + i * (h - 4) // 5, x + w - 2, y + 2 + (i + 1) * (h - 4) // 5], fill=(179, 34, 52) if i % 2 == 0 else (255, 255, 255))
                 dr.rectangle([x + 2, y + 2, x + w // 2, y + h // 2], fill=(10, 49, 97))
+            elif code == "GE":
+                # Georgia: croce rossa grande + 4 crocette (semplificata)
+                dr.rectangle([x + 2, y + 2, x + w - 2, y + h - 2], fill=(255, 255, 255))
+                dr.rectangle([x + w // 2 - 5, y + 2, x + w // 2 + 5, y + h - 2], fill=(218, 41, 28))
+                dr.rectangle([x + 2, y + h // 2 - 5, x + w - 2, y + h // 2 + 5], fill=(218, 41, 28))
+                for _qx, _qy in ((x + w // 4, y + h // 4), (x + 3 * w // 4, y + h // 4),
+                                 (x + w // 4, y + 3 * h // 4), (x + 3 * w // 4, y + 3 * h // 4)):
+                    dr.rectangle([_qx - 3, _qy - 8, _qx + 3, _qy + 8], fill=(218, 41, 28))
+                    dr.rectangle([_qx - 8, _qy - 3, _qx + 8, _qy + 3], fill=(218, 41, 28))
+            elif code in _FLAG_STRIPES:
+                _vert, _cols = _FLAG_STRIPES[code]
+                for i, col in enumerate(_cols):
+                    if _vert:
+                        dr.rectangle([x + 2 + i * (w - 4) // len(_cols), y + 2,
+                                      x + 2 + (i + 1) * (w - 4) // len(_cols), y + h - 2], fill=col)
+                    else:
+                        dr.rectangle([x + 2, y + 2 + i * (h - 4) // len(_cols),
+                                      x + w - 2, y + 2 + (i + 1) * (h - 4) // len(_cols)], fill=col)
+                if code in ("PT", "MX", "AR", "HR", "RS", "SK", "SI", "EC", "VE", "CO"):
+                    dr.ellipse([x + w // 2 - 9, y + h // 2 - 9, x + w // 2 + 9, y + h // 2 + 9],
+                               fill=(255, 213, 0) if code in ("PT", "EC", "CO", "VE") else (255, 255, 255))
+            elif code in ("DK", "SE", "NO", "FI", "IS", "CH", "GR", "TR", "JP", "GB", "SCT", "WLS"):
+                _bg = {"DK": (198, 12, 48), "SE": (0, 106, 167), "NO": (186, 12, 47),
+                       "FI": (255, 255, 255), "IS": (2, 82, 156), "CH": (218, 41, 28),
+                       "GR": (13, 94, 175), "TR": (227, 10, 23), "JP": (255, 255, 255),
+                       "GB": (1, 33, 105), "SCT": (0, 94, 184), "WLS": (255, 255, 255)}[code]
+                dr.rectangle([x + 2, y + 2, x + w - 2, y + h - 2], fill=_bg)
+                if code == "WLS":
+                    dr.rectangle([x + 2, y + h // 2, x + w - 2, y + h - 2], fill=(0, 177, 64))
+                if code in ("DK", "SE", "NO", "FI", "IS", "SCT"):
+                    _cc = {"DK": (255, 255, 255), "SE": (254, 204, 0), "NO": (255, 255, 255),
+                           "FI": (0, 47, 108), "IS": (255, 255, 255), "SCT": (255, 255, 255)}[code]
+                    if code == "SCT":
+                        dr.line([x + 4, y + 4, x + w - 4, y + h - 4], fill=_cc, width=9)
+                        dr.line([x + w - 4, y + 4, x + 4, y + h - 4], fill=_cc, width=9)
+                    else:
+                        dr.rectangle([x + w // 3 - 6, y + 2, x + w // 3 + 6, y + h - 2], fill=_cc)
+                        dr.rectangle([x + 2, y + h // 2 - 6, x + w - 2, y + h // 2 + 6], fill=_cc)
+                    if code in ("NO", "IS"):
+                        _ic2 = (0, 32, 91) if code == "NO" else (220, 30, 53)
+                        dr.rectangle([x + w // 3 - 3, y + 2, x + w // 3 + 3, y + h - 2], fill=_ic2)
+                        dr.rectangle([x + 2, y + h // 2 - 3, x + w - 2, y + h // 2 + 3], fill=_ic2)
+                elif code == "CH":
+                    dr.rectangle([x + w // 2 - 6, y + h // 4, x + w // 2 + 6, y + 3 * h // 4], fill=(255, 255, 255))
+                    dr.rectangle([x + w // 3, y + h // 2 - 6, x + 2 * w // 3, y + h // 2 + 6], fill=(255, 255, 255))
+                elif code == "GR":
+                    for i in range(1, 5, 2):
+                        dr.rectangle([x + 2, y + 2 + i * (h - 4) // 5, x + w - 2, y + 2 + (i + 1) * (h - 4) // 5], fill=(255, 255, 255))
+                    dr.rectangle([x + 2, y + 2, x + w // 3, y + h // 2], fill=(13, 94, 175))
+                    dr.rectangle([x + w // 6 - 4, y + 2, x + w // 6 + 4, y + h // 2], fill=(255, 255, 255))
+                    dr.rectangle([x + 2, y + h // 4 - 4, x + w // 3, y + h // 4 + 4], fill=(255, 255, 255))
+                elif code in ("TR", "JP"):
+                    _dc = (255, 255, 255) if code == "TR" else (188, 0, 45)
+                    dr.ellipse([x + w // 2 - h // 4, y + h // 4, x + w // 2 + h // 4, y + 3 * h // 4], fill=_dc)
+                    if code == "TR":
+                        dr.ellipse([x + w // 2 - h // 6, y + h // 3, x + w // 2 + h // 3, y + 2 * h // 3], fill=(227, 10, 23))
+                elif code == "GB":
+                    dr.line([x + 4, y + 4, x + w - 4, y + h - 4], fill=(255, 255, 255), width=10)
+                    dr.line([x + w - 4, y + 4, x + 4, y + h - 4], fill=(255, 255, 255), width=10)
+                    dr.rectangle([x + w // 2 - 8, y + 2, x + w // 2 + 8, y + h - 2], fill=(255, 255, 255))
+                    dr.rectangle([x + 2, y + h // 2 - 8, x + w - 2, y + h // 2 + 8], fill=(255, 255, 255))
+                    dr.rectangle([x + w // 2 - 5, y + 2, x + w // 2 + 5, y + h - 2], fill=(200, 16, 46))
+                    dr.rectangle([x + 2, y + h // 2 - 5, x + w - 2, y + h // 2 + 5], fill=(200, 16, 46))
             else:
                 dr.rectangle([x + 2, y + 2, x + w - 2, y + h - 2], fill=(0, 51, 153))
                 for i in range(8):
@@ -27430,13 +27953,22 @@ def _daily_collage_render(st, style=None, target_date=None):
                 dr.text((_X((_tx0 + 56 + _tx1) / 2), _X(_cy)), _time_txt,
                         font=_F(36 if elegant else 43, True, not elegant), fill=(255, 255, 255), anchor="mm")
                 _teams = str(_m.get("teams") or "")
-                _parts = [x.strip() for x in _teams.split(" - ", 1)] if (" - " in _teams and str(_m.get("sport") or "calcio") != "motori") else [_teams]
+                # fs: singoli = titolo unico, mai VS; nazionali = bandiere
+                _single = _ev_is_single(_teams, _comp, _m.get("sport"))
+                _nat = None if _single else _ev_national_codes(_teams)
+                _parts = [_ev_display_title(_teams, _comp, _m.get("sport")).replace(" · ", " • ")] if _single else \
+                    ([x.strip() for x in _teams.split(" - ", 1)] if " - " in _teams else [_teams])
                 _ex0 = _tx1 + 16; _ex1 = _x1 - 12; _emid = (_ex0 + _ex1) / 2
                 if len(_parts) == 2:
                     _badge_sz = min(104, _rh * 0.76)
-                    for _cx, _nm, _url in ((_ex0 + (_emid - _ex0) / 2, _parts[0], _m.get("hb")),
-                                           (_emid + (_ex1 - _emid) / 2, _parts[1], _m.get("ab"))):
-                        badge(_url, _nm, _X(_cx), _X(_ry + _rh * 0.39), int(_X(_badge_sz)))
+                    for _bi, (_cx, _nm, _url) in enumerate(((_ex0 + (_emid - _ex0) / 2, _parts[0], _m.get("hb")),
+                                           (_emid + (_ex1 - _emid) / 2, _parts[1], _m.get("ab")))):
+                        if _nat:
+                            _fw = _badge_sz * 1.18; _fh = _fw * 0.64
+                            flag(_nat[_bi], int(_X(_cx - _fw / 2)), int(_X(_ry + _rh * 0.39 - _fh / 2)),
+                                 int(_X(_fw)), int(_X(_fh)))
+                        else:
+                            badge(_url, _nm, _X(_cx), _X(_ry + _rh * 0.39), int(_X(_badge_sz)))
                         _tt, _ff = _fit2(_short(_nm, _comp), 25 if elegant else 27, (_ex1 - _ex0) / 2 - 20)
                         dr.text((_X(_cx), _X(_ry + _rh * 0.74)), _tt, font=_ff,
                                 fill=(248, 249, 255), anchor="ma")
@@ -27535,10 +28067,13 @@ def _daily_collage_render(st, style=None, target_date=None):
             dr.line([(389,ry+79),(389,ry+68)],fill=(255,255,255),width=4)
             dr.line([(389,ry+79),(398,ry+84)],fill=(255,255,255),width=4)
             dr.text((474,ry+60),_t,font=font(36,True,not elegant),fill=(255,255,255),anchor="ma")
-            teams=str(m.get("teams") or ""); parts=[x.strip() for x in teams.split(" - ",1)] if (" - " in teams and str(m.get("sport") or "calcio")!="motori") else [teams]
+            teams=str(m.get("teams") or "")
+            _single=_ev_is_single(teams, comp, m.get("sport")); _nat=None if _single else _ev_national_codes(teams)
+            parts=[_ev_display_title(teams, comp, m.get("sport")).replace(" · ", " • ")] if _single else ([x.strip() for x in teams.split(" - ",1)] if " - " in teams else [teams])
             if len(parts)==2:
-                for cx,nm,url in ((638,parts[0],m.get("hb")),(928,parts[1],m.get("ab"))):
-                    badge(url,nm,cx,ry+52,92)
+                for _bi,(cx,nm,url) in enumerate(((638,parts[0],m.get("hb")),(928,parts[1],m.get("ab")))):
+                    if _nat: flag(_nat[_bi], cx-55, ry+52-35, 110, 70)
+                    else: badge(url,nm,cx,ry+52,92)
                     _t2,_f2=fit(nm,28,196,True)
                     dr.text((cx,ry+104),_t2,font=_f2,fill=(248,249,255),anchor="ma")
                 dr.text((791,ry+54),"VS",font=font(32,True),fill=(240,242,252),anchor="ma")
@@ -28170,7 +28705,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214fr): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214fs): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -29077,7 +29612,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fr", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fs", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -29089,7 +29624,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fr"
+    out["version"] = "20261214fs"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -29234,7 +29769,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fr", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214fs", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
