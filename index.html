@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214gd">
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214ge">
 <title>Rainbow Service Shop</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
@@ -474,21 +474,23 @@ body.light .evsvc{background:#fffdf7}
 body.bigtext .evlogo{font-size:17px}
 body.bigtext .evprimary,body.bigtext .evwide,body.bigtext .evgrid button{min-height:54px}
 @media (max-width:390px){.evlogo img{width:50px!important;height:50px!important;max-width:50px!important;max-height:50px!important}.evteams{gap:6px}}
-.mbadge-wrap{position:relative;display:inline-flex;width:22px;height:22px;margin:0 5px;vertical-align:-6px;flex:0 0 22px;align-items:center;justify-content:center}.mbadge-wrap .mbadge{position:absolute;inset:0;margin:0}.minitials{display:inline-flex;width:22px;height:22px;border-radius:50%;align-items:center;justify-content:center;font-size:9px;font-weight:800;line-height:1;background:var(--card2,rgba(128,128,128,.18));color:var(--text,inherit);border:1px solid var(--line,rgba(128,128,128,.25))}.lbadge-wrap{position:relative;display:inline-flex;width:16px;height:16px;vertical-align:-3px;flex:0 0 16px;align-items:center;justify-content:center}.lbadge-wrap .lbadge{position:absolute;inset:0}.linitials{font-size:12px;line-height:1}.evlogo-wrap{position:relative;display:inline-flex;width:50px;height:50px;align-items:center;justify-content:center}.evlogo-wrap img{position:absolute;inset:0;margin:auto}.evlogo-init{display:inline-flex;width:50px;height:50px;border-radius:50%;align-items:center;justify-content:center;font-size:18px;font-weight:800;background:var(--card2,rgba(128,128,128,.18));color:var(--text,inherit);border:1px solid var(--line,rgba(128,128,128,.25))}/* gc: righe evento telefono — logo/iniziali slot fisso allineato
-   prima riga di OGNI squadra, nomi lunghi a capo dentro card,
-   niente altezza fissa/clipping, header giorno sotto header app. */
-.evrow{height:auto!important;min-height:118px!important;max-height:none!important;overflow:visible!important;align-items:flex-start!important;box-sizing:border-box}
-.evrow .mtime{flex:0 0 44px;padding-top:2px}
-.evrow .mmid{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:flex-start;gap:5px}
-.evrow .mteams{display:flex;flex-direction:column;gap:3px;min-height:0;overflow:visible;white-space:normal;line-height:1.28}
-.evrow .mteamline{display:flex;align-items:flex-start;gap:7px;min-width:0}
-.evrow .mteamname{flex:1 1 auto;min-width:0;overflow-wrap:anywhere;word-break:break-word;line-height:1.28}
-.evrow .mbadge-wrap{flex:0 0 24px;width:24px;height:24px;margin:0;vertical-align:baseline}
+.mbadge-wrap{position:relative;display:inline-flex;width:22px;height:22px;margin:0 5px;vertical-align:-6px;flex:0 0 22px;align-items:center;justify-content:center}.mbadge-wrap .mbadge{position:absolute;inset:0;margin:0}.minitials{display:inline-flex;width:22px;height:22px;border-radius:50%;align-items:center;justify-content:center;font-size:9px;font-weight:800;line-height:1;background:var(--card2,rgba(128,128,128,.18));color:var(--text,inherit);border:1px solid var(--line,rgba(128,128,128,.25))}.lbadge-wrap{position:relative;display:inline-flex;width:16px;height:16px;vertical-align:-3px;flex:0 0 16px;align-items:center;justify-content:center}.lbadge-wrap .lbadge{position:absolute;inset:0}.linitials{font-size:12px;line-height:1}.evlogo-wrap{position:relative;display:inline-flex;width:50px;height:50px;align-items:center;justify-content:center}.evlogo-wrap img{position:absolute;inset:0;margin:auto}.evlogo-init{display:inline-flex;width:50px;height:50px;border-radius:50%;align-items:center;justify-content:center;font-size:18px;font-weight:800;background:var(--card2,rgba(128,128,128,.18));color:var(--text,inherit);border:1px solid var(--line,rgba(128,128,128,.25))}/* ge: layout evento consolidato — orario centrato verticalmente,
+   squadre in flusso inline (logo accanto al nome, trattino prima
+   del secondo logo), competizione/canale sotto, azioni a destra.
+   Nomi lunghi a capo completi: niente altezza fissa/clipping,
+   header giorno sotto header app. */
+.evrow{height:auto!important;min-height:118px!important;max-height:none!important;overflow:visible!important;align-items:center!important;box-sizing:border-box}
+.evrow .mtime{flex:0 0 44px;align-self:center;padding:0}
+.evrow .mmid{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:4px}
+.evrow .mteams{display:block;min-height:2.6em;overflow:visible;white-space:normal;line-height:1.3}
+.evrow .mteamline{display:inline}
+.evrow .mteamname{display:inline;overflow-wrap:anywhere;word-break:break-word;line-height:1.3}
+.evrow .mbadge-wrap{flex:0 0 24px;width:24px;height:24px;margin:0 5px 0 0;vertical-align:-7px}
 .evrow .mbadge-wrap .mbadge{width:24px!important;height:24px!important;max-width:24px!important;max-height:24px!important;margin:0}
 .evrow .minitials{width:24px;height:24px}
 .evrow .mflagwrap{align-items:center;justify-content:center}
 .evrow .mcomp{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;min-height:0;line-height:1.3;overflow:visible}
-.evrow .mcomptext{flex:1 1 100%;min-width:0;overflow-wrap:anywhere}
+.evrow .mcomptext{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
 .evrow .evacts{flex:0 0 38px;align-self:center}
 #evList .mday{position:sticky;top:var(--ev-sticky-top,76px);z-index:4;scroll-margin-top:calc(var(--ev-sticky-top,76px) + 8px)}
 body.bigtext .evrow{height:auto!important;min-height:132px!important;max-height:none!important}
@@ -580,7 +582,7 @@ body.bigtext .evrow{height:auto!important;min-height:132px!important;max-height:
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214gd';sc.src='/static/shop.js?v=20261214gd';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214ge';sc.src='/static/shop.js?v=20261214ge';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 <input type="file" id="proofFile" accept="image/*" style="display:none" onchange="if(this.files[0])uploadProof(this.files[0]); this.value='';">
 </body></html>
