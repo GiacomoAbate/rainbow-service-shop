@@ -4154,7 +4154,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gb"
+_REF_CARD_VERSION = "20261214gc"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4405,7 +4405,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gb): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gc): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4456,10 +4456,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gb): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gc): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gb): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gc): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -4763,7 +4763,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "17"  # gb: loghi multi-sito alias correnti/thumb/ufficiali
+_MATCHES_SCHEMA = "18"  # gc: layout righe evento + loghi volley/basket ridondanti
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -4984,7 +4984,7 @@ def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_day
 # gentile: poche richieste ogni refresh (6h), UA identificabile,
 # robots rispettati, tetto byte/timeout, 429 = stop host, niente
 # canali inventati (solo se la fonte ufficiale li dichiara).
-_OFFICIAL_MAX_CALLS = 55  # gb: + ridondanza loghi bounded/cache, pacing invariati
+_OFFICIAL_MAX_CALLS = 72  # gc: audit loghi near volley/basket bounded/cache, pacing invariati
 _OFFICIAL_PACING = 0.7
 _OFFICIAL_MAX_BYTES = 2560 * 1024  # fs: matchdaily puo superare 1,5MB
 _robots_cache = {}
@@ -6407,8 +6407,30 @@ _LOGO_WIKI_ALIASES = {
     "buducnost voli podgorica": [("en", "KK Budućnost")],
     "buducnost voli": [("en", "KK Budućnost")],
     "dolomiti energia trento": [("en", "Aquila Basket Trento"), ("it", "Aquila Basket Trento")],
+    # gc: volley vicino (screenshot Giacomo: iniziali Perugia/
+    # Monza/Trentino/Verona/Civitanova/Cisterna) + basket audit.
+    "sir susa scai perugia": [("it", "Sir Safety Perugia"), ("en", "Sir Safety Perugia")],
+    "sir safety perugia": [("it", "Sir Safety Perugia"), ("en", "Sir Safety Perugia")],
+    "vero volley monza": [("it", "Vero Volley Monza"), ("en", "Vero Volley Monza")],
+    "itas trentino": [("it", "Trentino Volley"), ("en", "Trentino Volley")],
+    "trentino volley": [("it", "Trentino Volley"), ("en", "Trentino Volley")],
+    "rana verona": [("it", "Verona Volley"), ("en", "Verona Volley")],
+    "verona volley": [("it", "Verona Volley"), ("en", "Verona Volley")],
+    "cucine lube civitanova": [("it", "Volley Lube"), ("en", "Volley Lube")],
+    "volley lube": [("it", "Volley Lube"), ("en", "Volley Lube")],
+    "cisterna volley": [("it", "Cisterna Volley"), ("en", "Cisterna Volley")],
+    "turk telekom ankara": [("en", "Turk Telekom B.K."), ("tr", "Türk Telekom BK")],
+    "london lions": [("en", "London Lions")],
+    "fenerbahce tarfin istanbul": [("en", "Fenerbahçe S.K. (basketball)"), ("tr", "Fenerbahçe (basketbol takımı)")],
+    "panathinaikos aktor athens": [("en", "Panathinaikos B.C."), ("el", "ΚΑΕ Παναθηναϊκός")],
+    "cosea jl bourg en bresse": [("fr", "Jeunesse laïque de Bourg-en-Bresse"), ("en", "JL Bourg Basket")],
+    "niners chemnitz": [("de", "Niners Chemnitz"), ("en", "Niners Chemnitz")],
+    "paok thessaloniki": [("en", "P.A.O.K. BC"), ("el", "ΚΑΕ ΠΑΟΚ")],
+    "bahcesehir college istanbul": [("en", "Bahçeşehir Koleji S.K."), ("tr", "Bahçeşehir Koleji (basketbol takımı)")],
+    "famila wuber schio": [("it", "Pallacanestro Femminile Schio"), ("en", "Famila Schio")],
+    "umana reyer venezia": [("it", "Reyer Venezia"), ("en", "Reyer Venezia")],
 }
-# gb: pagine ufficiali club/lega come ridondanza se Wikipedia
+# gb/gc: pagine ufficiali club/lega come ridondanza se Wikipedia
 # 404/robots/senza logo. Solo URL noti verificati, robots via grab.
 _LOGO_OFFICIAL_PAGES = {
     "gas sales bluenergy piacenza": ["https://www.gassalespiacenza.it/", "https://www.legavolley.it/team/6861"],
@@ -6420,6 +6442,26 @@ _LOGO_OFFICIAL_PAGES = {
     "modena": ["https://www.modenavolley.it/", "https://www.legavolley.it/team/6867"],
     "buducnost voli podgorica": ["https://kkbuducnost.me/"],
     "dolomiti energia trento": ["https://www.aquilabasket.it/"],
+    "sir susa scai perugia": ["https://www.sirsafetyperugia.it/"],
+    "sir safety perugia": ["https://www.sirsafetyperugia.it/"],
+    "vero volley monza": ["https://www.verovolley.com/"],
+    "itas trentino": ["https://www.trentinovolley.it/"],
+    "trentino volley": ["https://www.trentinovolley.it/"],
+    "rana verona": ["https://www.veronavolley.it/"],
+    "verona volley": ["https://www.veronavolley.it/"],
+    "cucine lube civitanova": ["https://www.lubevolley.it/"],
+    "volley lube": ["https://www.lubevolley.it/"],
+    "cisterna volley": ["https://www.cisternavolley.it/"],
+    "turk telekom ankara": ["https://www.turktelekombasketbol.com.tr/"],
+    "london lions": ["https://www.thelondonlions.com/"],
+    "fenerbahce tarfin istanbul": ["https://www.fenerbahce.org/basketbol"],
+    "panathinaikos aktor athens": ["https://www.paobc.gr/"],
+    "cosea jl bourg en bresse": ["https://www.jlbourg-basket.com/"],
+    "niners chemnitz": ["https://www.chemnitz99.de/"],
+    "paok thessaloniki": ["https://www.paokbc.gr/"],
+    "bahcesehir college istanbul": ["https://www.bahcesehirsporkulubu.org/"],
+    "famila wuber schio": ["https://www.familabasket.it/"],
+    "umana reyer venezia": ["https://www.reyer.it/"],
 }
 _logo_page_cache = {}
 def _logo_candidates(raw):
@@ -6476,7 +6518,7 @@ def _badge_from_page(raw, side, title, page_url, wiki=True):
 def _wiki_team_badge(side, sport, fetch_text):
     """gb: logo squadra multi-sito robots-compliant. Wikipedia
     canonica multilingua (alias correnti, thumb+upload), poi
-    pagine ufficiali club/lega note; max 4 tentativi/squadra,
+    pagine ufficiali club/lega note; max 6 tentativi/squadra,
     cache 7g successo/1h fallimento. Iniziali UI solo se tutte
     le fonti mancano davvero. Ritorna URL o \"\"."""
     from urllib.parse import quote
@@ -6493,24 +6535,25 @@ def _wiki_team_badge(side, sport, fetch_text):
     if not titles and re.match(r"^[A-Z][A-Za-z0-9.' -]{2,48}$", str(side or "").strip()):
         titles = [("en", str(side).strip()), ("it", str(side).strip())]
     badge = ""; attempts = 0
-    for _lang, _title in titles:
-        if attempts >= 4: break
+    # gc: prima Wikipedia canonica, poi ufficiale club/lega, poi
+    # altre lingue: un 404 wiki non consuma tutta la ridondanza.
+    _seq = []
+    if titles: _seq.append(("wiki", titles[0]))
+    _seq += [("official", u) for u in (_LOGO_OFFICIAL_PAGES.get(norm) or [])]
+    _seq += [("wiki", t) for t in titles[1:]]
+    for _kind, _item in _seq:
+        if attempts >= 6: break
         attempts += 1
-        url = "https://%s.wikipedia.org/wiki/%s" % (_lang, quote(_title.replace(" ", "_"), safe="._-()"))
+        if _kind == "wiki":
+            _lang, _title = _item
+            url = "https://%s.wikipedia.org/wiki/%s" % (_lang, quote(_title.replace(" ", "_"), safe="._-()"))
+        else:
+            _title = side; url = _item
         try: raw = fetch_text(url)
         except Exception: raw = ""
         if raw:
-            badge = _badge_from_page(raw, side, _title, url, wiki=True)
+            badge = _badge_from_page(raw, side, _title, url, wiki=(_kind == "wiki"))
             if badge: break
-    if not badge:
-        for url in _LOGO_OFFICIAL_PAGES.get(norm) or []:
-            if attempts >= 4: break
-            attempts += 1
-            try: raw = fetch_text(url)
-            except Exception: raw = ""
-            if raw:
-                badge = _badge_from_page(raw, side, side, url, wiki=False)
-                if badge: break
     _logo_page_cache[_ck] = (time.time(), badge)
     return badge
 
@@ -6864,7 +6907,7 @@ def _matches_official_events(fetch_text, diag=None):
             if not _ev.get(_bk) and _key not in _logo_seen2:
                 _logo_seen2.add(_key); _logo_need.append((_side, _ev.get("sport")))
     _logo_missing = []
-    for _side, _sport in _logo_need[:10]:
+    for _side, _sport in _logo_need[:18]:
         try:
             _badge = _wiki_team_badge(_side, _sport, lambda u: grab("LogoWiki" if "wikipedia.org" in u else "LogoOfficial", u))
         except Exception:
@@ -6880,7 +6923,7 @@ def _matches_official_events(fetch_text, diag=None):
         else:
             _logo_missing.append(_ev_norm(_side).replace(" ", "_")[:24])
     if _logo_missing:
-        failed.setdefault("LogoMissing", ",".join(_logo_missing[:10]))
+        failed.setdefault("LogoMissing", ",".join(_logo_missing[:18]))
     elif _logo_need:
         failed.pop("LogoWiki", None); failed.pop("LogoOfficial", None)
     _fill_event_logos(events)
@@ -7834,7 +7877,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gb", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gc", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -30391,7 +30434,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gb): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gc): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -31298,7 +31341,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gb", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gc", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -31310,7 +31353,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gb"
+    out["version"] = "20261214gc"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -31455,7 +31498,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gb", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gc", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
