@@ -4154,7 +4154,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214fs"
+_REF_CARD_VERSION = "20261214ft"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4405,7 +4405,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214fs): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214ft): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4456,10 +4456,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214fs): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214ft): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214fs): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214ft): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -4678,6 +4678,7 @@ def _public_settings(st):
     out = dict(st or {})
     out.pop("matches_auto_json", None)
     out.pop("matches_auto_schema", None)
+    for _k in ("matches_official_at","matches_official_day","matches_official_schema","matches_official_version","matches_official_failed"): out.pop(_k, None)
     out.pop("daily_post_channel", None); out.pop("daily_post_known_chats", None); out.pop("daily_post_last_date", None); out.pop("daily_post_template", None); out.pop("daily_post_style", None); out.pop("daily_post_lead_hours", None)
     return out
 
@@ -4762,7 +4763,9 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "8"  # fs: volley/salto ufficiali ridondanti + riconciliazione fonti
+_MATCHES_SCHEMA = "9"  # ft: refresh ufficiale prompt/indipendente da TheSportsDB 429
+_MATCHES_OFFICIAL_TTL = 2 * 3600
+_MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
 _MATCHES_PACING = 2.5  # ey: ritmo piu gentile (crash dopo tempesta 429)
 _MATCHES_RETRY_PAUSE = 30
@@ -4789,6 +4792,40 @@ def _matches_cache_stale(st):
     except Exception:
         return True
     return not (isinstance(auto, list) and auto)
+
+def _rome_today():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("Europe/Rome")).date().isoformat()
+
+def _matches_official_due(st, force=False):
+    """ft: ufficiali dovuti subito a schema/versione cambiati, nuovo
+    giorno Roma, mai eseguiti o vecchi >2h. Indipendente da
+    TheSportsDB/429: un 429 TSDB non deve nascondere volley/salto."""
+    st = st or {}
+    if str(st.get("matches_auto_enabled", "1")) != "1":
+        return False
+    if force:
+        return True
+    if str(st.get("matches_official_schema") or "") != _MATCHES_SCHEMA:
+        return True
+    if str(st.get("matches_official_version") or "") != _REF_CARD_VERSION:
+        return True
+    if str(st.get("matches_official_day") or "") != _rome_today():
+        return True
+    try:
+        last = int(float(st.get("matches_official_at") or 0))
+    except Exception:
+        last = 0
+    if not last:
+        return True
+    try:
+        failed = int(float(st.get("matches_official_failed") or 0))
+    except Exception:
+        failed = 0
+    if failed and time.time() - last > _MATCHES_OFFICIAL_RETRY:
+        return True
+    return time.time() - last > _MATCHES_OFFICIAL_TTL
 
 def _match_parse_event(ev, label, expected, sport="calcio", api_sport="Soccer"):
     """Evento TheSportsDB -> {ts,teams,comp} o None. strTimestamp e UTC
@@ -5642,7 +5679,106 @@ _MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","Euro
 # strozzata e domenica 27/12 spariva. Solo dati fonte, scade da solo.
 _MATCHES_SEED = [{'ts': 1798301700, 'teams': 'Avellino - Juve Stabia', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/swsu5p1579724964.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/aojsvb1677257282.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798371000, 'teams': 'Modena - Palermo', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/93n2wm1656015823.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/zi1tb01579708939.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Cremonese - Ascoli', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/6ng2vy1579708291.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/5rldqn1792952096.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Virtus Entella - Benevento', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/7a47mm1792952112.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/rvwtpt1426870819.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Arezzo - Vicenza', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/sb6qgh1579724928.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/fj8twm1569164066.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Südtirol - Carrarese', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/8fico41579725098.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/njh6tl1651779724.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Catanzaro - Empoli', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/byrc5e1691995858.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/c1ie6b1622561483.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798380000, 'teams': 'Mantova - Padova', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/6mz7tb1648579351.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/hklo0i1579724992.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798388100, 'teams': 'Cesena - Pisa', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/9l00zr1677256723.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/2eso9w1579708309.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}, {'ts': 1798396200, 'teams': 'Sampdoria - Hellas Verona', 'comp': 'Serie B', 'sport': 'calcio', 'hb': 'https://r2.thesportsdb.com/images/media/team/badge/pr6co21655592769.png', 'ab': 'https://r2.thesportsdb.com/images/media/team/badge/p6camf1593457737.png', 'lb': 'https://r2.thesportsdb.com/images/media/league/badge/uf5kph1598011132.png'}]
 
-def _matches_auto_refresh(force=False):
+
+def _official_fetch_factory():
+    """ft: getter ufficiale condiviso (budget/pacing/429 per host/
+    timeout/tetto byte invariati). Ritorna (fetch_text, calls)."""
+    import urllib.request, urllib.error
+    calls = [0]; blocked = set(); last = {}
+    def _get_text(url, count=True):
+        from urllib.parse import urlparse as _up
+        host = _up(url).netloc
+        if host in blocked or (count and calls[0] >= _OFFICIAL_MAX_CALLS):
+            raise ValueError("budget fonte ufficiale")
+        if count:
+            delay = 10.0 if "federnuoto.it" in host else _OFFICIAL_PACING
+            wait = delay - (time.time() - last.get(host, 0))
+            if calls[0] and wait > 0: time.sleep(wait)
+            last[host] = time.time(); calls[0] += 1
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "RainbowServiceShop/1.0 (+https://rainbow-shop.abagiacomo35.workers.dev)",
+            "Accept": "text/html,application/rss+xml,application/xml,text/calendar,text/plain;q=0.9"})
+        try:
+            with urllib.request.urlopen(req, timeout=6) as r:
+                raw = r.read(_OFFICIAL_MAX_BYTES + 1)
+                ct = str(getattr(r, "headers", {}).get("Content-Type") or "")
+        except urllib.error.HTTPError as e:
+            if e.code == 429: blocked.add(host)
+            raise
+        if len(raw) > _OFFICIAL_MAX_BYTES:
+            raise ValueError("risposta fonte ufficiale troppo grande")
+        enc = "utf-8"
+        if "charset=" in ct: enc = ct.split("charset=", 1)[1].split(";")[0].strip() or "utf-8"
+        try: return raw.decode(enc, "replace")
+        except Exception: return raw.decode("utf-8", "replace")
+    return _get_text, calls
+
+def _log_official(official, calls, failed):
+    counts = {}
+    for m in official: counts[m.get("comp", "")] = counts.get(m.get("comp", ""), 0) + 1
+    print("PARTITE UFFICIALI: eventi %d chiamate %d conteggi: %s fallite: %s" % (
+        len(official), calls,
+        ",".join("%s=%d" % kv for kv in sorted(counts.items())) or "nessuno",
+        ",".join("%s(%s)" % kv for kv in sorted(failed.items())) or "nessuna"), flush=True)
+
+def _matches_official_refresh(force=False, reason="schedule"):
+    """ft: refresh SOLO ufficiali, single-flight sullo stesso lock del
+    refresh completo (niente overwrite race sulla cache), merge
+    mai-perdere nella cache esistente. Non tocca matches_auto_at/
+    schema TSDB. Ritorna (eventi_ufficiali, fallite); (0,0)=non dovuto."""
+    if not _matches_refresh_lock.acquire(blocking=False):
+        return (0, 0)
+    try:
+        try:
+            c = db(); st = get_settings(c); c.close()
+        except Exception:
+            return (-1, 1)
+        if not _matches_official_due(st, force=force):
+            return (0, 0)
+        try:
+            old = json.loads(st.get("matches_auto_json") or "[]")
+            if not isinstance(old, list): old = []
+        except Exception: old = []
+        get_text, calls = _official_fetch_factory()
+        try:
+            official, failed = _matches_official_events(get_text)
+        except BaseException as e:
+            official, failed = [], {"Ufficiali": _matches_fail_reason(e)}
+        _log_official(official, calls[0], failed)
+        now = int(time.time())
+        kept = [m for m in old + _MATCHES_SEED if isinstance(m, dict)
+                and int(m.get("ts") or 0) >= now - 3 * 3600]
+        recon = {}
+        merged = _matches_merge_events([official, kept], now=now, stats=recon)
+        if recon:
+            print("PARTITE RICONCILIAZIONE: " + ",".join("%s=%d" % (k, v) for k, v in sorted(recon.items()) if k != "examples")
+                  + " esempi: " + ";".join(recon.get("examples", [])), flush=True)
+        if not merged and old:
+            return (-1, len(failed) or 1)
+        merged.sort(key=lambda x: x["ts"]); merged = merged[:400]
+        try:
+            c = db()
+            set_setting(c, "matches_auto_json", json.dumps(merged))
+            # stato ufficiale salvato anche con fallimenti parziali di
+            # host: il retry e' governato da official_at+TTL/retry del
+            # loop, non da schema congelato. Solo se zero eventi e
+            # fallimenti, non marcare giorno/schema: riprova presto.
+            if official or not failed:
+                set_setting(c, "matches_official_at", str(now))
+                set_setting(c, "matches_official_day", _rome_today())
+                set_setting(c, "matches_official_schema", _MATCHES_SCHEMA)
+                set_setting(c, "matches_official_version", _REF_CARD_VERSION)
+                set_setting(c, "matches_official_failed", str(len(failed)))
+            c.commit(); c.close()
+        except Exception:
+            print("PARTITE UFFICIALI: salvataggio fallito (%s)" % reason, flush=True)
+            return (-1, len(failed) or 1)
+        _cache_bust("settings")
+        return (len(official), len(failed))
+    finally:
+        _matches_refresh_lock.release()
+
+def _matches_auto_refresh(force=False, include_official=True):
     """Aggiorna la cache partite in settings (mai nel percorso delle
     richieste: gira in un thread ogni 6 ore). Se una competizione
     fallisce, restano le sue partite precedenti; se fallisce tutto,
@@ -5650,7 +5786,7 @@ def _matches_auto_refresh(force=False):
     if not _matches_refresh_lock.acquire(blocking=False):
         return (0, 0)
     try:
-        return _matches_auto_refresh_inner(force)
+        return _matches_auto_refresh_inner(force, include_official=include_official)
     finally:
         _matches_refresh_lock.release()
 
@@ -5665,7 +5801,7 @@ def _matches_fail_reason(e):
     if "budget" in msg: return "budget"
     return type(e).__name__.lower()[:20]
 
-def _matches_auto_refresh_inner(force=False):
+def _matches_auto_refresh_inner(force=False, include_official=True):
     """Ritorna (eventi_salvati, leghe_fallite); (0,0)=non serviva,
     (-1,n)=fallito/troppo poco, cache precedente tenuta."""
     try:
@@ -5762,52 +5898,21 @@ def _matches_auto_refresh_inner(force=False):
                 failed.setdefault(entry[1], "incomplete")
         elif reason not in (None, "empty", "noround"):
             failed.setdefault(entry[1], reason)
-    # fr: seconda fonte ufficiale (budget separato, pacing gentile,
-    # 429 = stop host, tetto byte). Anche se TheSportsDB e' in 429,
-    # le fonti ufficiali possono coprire gli eventi mancanti.
-    _off_calls = [0]; _off_blocked = set(); _off_last = {}
-    def _get_text(url, count=True):
-        from urllib.parse import urlparse as _up
-        _host = _up(url).netloc
-        if _host in _off_blocked or (count and _off_calls[0] >= _OFFICIAL_MAX_CALLS):
-            raise ValueError("budget fonte ufficiale")
-        if count:
-            _delay = 10.0 if "federnuoto.it" in _host else _OFFICIAL_PACING
-            _wait = _delay - (time.time() - _off_last.get(_host, 0))
-            if _off_calls[0] and _wait > 0: time.sleep(_wait)
-            _off_last[_host] = time.time()
-            _off_calls[0] += 1
-        _req = urllib.request.Request(url, headers={
-            "User-Agent": "RainbowServiceShop/1.0 (+https://rainbow-shop.abagiacomo35.workers.dev)",
-            "Accept": "text/html,application/rss+xml,application/xml,text/calendar,text/plain;q=0.9"})
+    # fr/ft: seconda fonte ufficiale (budget separato). Nel loop ft
+    # gira prima e da sola; qui resta per chiamate dirette/force.
+    if include_official:
+        _get_text, _off_calls = _official_fetch_factory()
         try:
-            with urllib.request.urlopen(_req, timeout=6) as _r:
-                _raw = _r.read(_OFFICIAL_MAX_BYTES + 1)
-                _ct = str(getattr(_r, "headers", {}).get("Content-Type") or "")
-        except urllib.error.HTTPError as _e:
-            if _e.code == 429: _off_blocked.add(_host)
-            raise
-        if len(_raw) > _OFFICIAL_MAX_BYTES:
-            raise ValueError("risposta fonte ufficiale troppo grande")
-        _enc = "utf-8"
-        if "charset=" in _ct: _enc = _ct.split("charset=", 1)[1].split(";")[0].strip() or "utf-8"
-        try: return _raw.decode(_enc, "replace")
-        except Exception: return _raw.decode("utf-8", "replace")
-    try:
-        _official, _off_failed = _matches_official_events(_get_text)
-    except BaseException as _e:
-        _official, _off_failed = [], {"Ufficiali": _matches_fail_reason(_e)}
-    # fs: ufficiale separato, priorita massima in riconciliazione
+            _official, _off_failed = _matches_official_events(_get_text)
+        except BaseException as _e:
+            _official, _off_failed = [], {"Ufficiali": _matches_fail_reason(_e)}
+        _log_official(_official, _off_calls[0], _off_failed)
+    else:
+        _official, _off_failed, _off_calls = [], {}, [0]
     _fresh_tsdb = list(fresh)
     for _k, _v in _off_failed.items():
         failed.setdefault("ufficiale:" + _k, _v)
-    _off_counts = {}
-    for _m in _official: _off_counts[_m.get("comp", "")] = _off_counts.get(_m.get("comp", ""), 0) + 1
-    print("PARTITE UFFICIALI: eventi %d chiamate %d conteggi: %s fallite: %s" % (
-        len(_official), _off_calls[0],
-        ",".join("%s=%d" % kv for kv in sorted(_off_counts.items())) or "nessuno",
-        ",".join("%s(%s)" % kv for kv in sorted(_off_failed.items())) or "nessuna"), flush=True)
-    _complete = _attempted >= len(_MATCH_LEAGUES) and not _throttled[0] and not _off_failed
+    _complete = _attempted >= len(_MATCH_LEAGUES) and not _throttled[0]  # ft: ufficiali hanno stato proprio
     now = int(time.time())
     # eb: unione mai-perdere: eventi futuri gia noti (cache precedente
     # per lega + seme verificato) restano finche non passano.
@@ -5840,6 +5945,12 @@ def _matches_auto_refresh_inner(force=False):
         # invece di congelare categorie vuote per 6 ore.
         if _complete:
             set_setting(c, "matches_auto_schema", _MATCHES_SCHEMA)
+        if include_official and (_official or not _off_failed):
+            set_setting(c, "matches_official_at", str(now))
+            set_setting(c, "matches_official_day", _rome_today())
+            set_setting(c, "matches_official_schema", _MATCHES_SCHEMA)
+            set_setting(c, "matches_official_version", _REF_CARD_VERSION)
+            set_setting(c, "matches_official_failed", str(len(_off_failed)))
         c.commit(); c.close()
     except Exception:
         print("PARTITE AUTO: ok %d/%d eventi %d fallite: %s -> salvataggio fallito" % (ok_n, len(_MATCH_LEAGUES), len(fresh), fail_txt), flush=True)
@@ -5853,26 +5964,39 @@ def _matches_auto_refresh_inner(force=False):
     return (len(merged), len(failed) + (100 if _MATCHES_PRIORITY & set(failed) else 0) + (1000 if _throttled[0] else 0))
 
 def _matches_auto_loop():
-    # dx: controllo subito all'avvio; se il refresh e parziale o
-    # fallito riprova tra 10 minuti (forzato) finche non riesce
-    # pieno, poi ritmo normale (controllo 30 min, refresh 6 ore).
-    # ey: niente refresh nei primi minuti dopo il deploy (avvio gia
-    # carico: warm cache, bot, DDL) e niente retry forzati ravvicinati.
-    time.sleep(120)
-    force = False; _backoff = 900
+    # ft: niente piu sleep 120 + ufficiali in coda a TheSportsDB.
+    # Dopo DB ready: ufficiali dovuti (schema/versione/giorno/stale)
+    # partono entro ~10s, bounded e single-flight, anche se TSDB e'
+    # in 429; poi refresh TSDB senza ri-chiamare le ufficiali. Retry
+    # ufficiali 15 min con backoff, TSDB 429 resta 1h senza bloccarle.
+    time.sleep(10)
+    force = False; _backoff = 900; _off_backoff = _MATCHES_OFFICIAL_RETRY
+    _tsdb_wait_until = 0
     while True:
         wait = 1800
         try:
-            saved, failed_n = _matches_auto_refresh(force=force)
-            if failed_n >= 1000:
-                wait, force = _MATCHES_429_WAIT, False; _backoff = 900
-            elif saved < 0 or failed_n:
-                wait, force = _backoff, True
-                _backoff = min(_backoff * 2, 3600)  # ey: 15->30->60 min
+            _off_saved, _off_failed = _matches_official_refresh(reason="loop")
+            if _off_saved < 0 or _off_failed:
+                wait = min(wait, _off_backoff)
+                _off_backoff = min(_off_backoff * 2, 3600)
             else:
-                force = False; _backoff = 900
+                _off_backoff = _MATCHES_OFFICIAL_RETRY
+            if time.time() >= _tsdb_wait_until:
+                saved, failed_n = _matches_auto_refresh(force=force, include_official=False)
+                if failed_n >= 1000:
+                    _tsdb_wait_until = time.time() + _MATCHES_429_WAIT
+                    wait = min(wait, _MATCHES_429_WAIT); force = False; _backoff = 900
+                elif saved < 0 or failed_n:
+                    _tsdb_wait_until = time.time() + _backoff
+                    wait = min(wait, _backoff); force = True
+                    _backoff = min(_backoff * 2, 3600)
+                else:
+                    force = False; _backoff = 900
+            else:
+                wait = min(wait, max(60, int(_tsdb_wait_until - time.time())))
         except BaseException:
-            wait, force = _backoff, True; _backoff = min(_backoff * 2, 3600)
+            wait = min(wait, _backoff); force = True
+            _backoff = min(_backoff * 2, 3600)
         time.sleep(wait)
 
 def _matches_manual_list(st):
@@ -6151,7 +6275,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214fs", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ft", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -28431,6 +28555,9 @@ def _daily_post_loop():
                         and _sc["target_date"] == now.date().isoformat()
                         and str(st.get("daily_post_last_date") or "") < _sc["target_date"]]
                 if _due:
+                    # ft: poster mai con cache pre-ufficiali se dovuto
+                    if _matches_official_due(st):
+                        _matches_official_refresh(reason="daily_post")
                     _send_daily_post(force=False, target_date=_due[0]["target_date"])
         except Exception:
             pass
@@ -28705,7 +28832,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214fs): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214ft): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -29612,7 +29739,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214fs", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ft", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -29624,7 +29751,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214fs"
+    out["version"] = "20261214ft"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -29769,7 +29896,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214fs", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ft", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
