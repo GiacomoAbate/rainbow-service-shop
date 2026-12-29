@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214fl") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214fm") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -113,7 +113,7 @@ def _store_group_identity(user, chat_id=""):
         c.execute("INSERT INTO group_identities(telegram_id,username,first_name,chat_id,updated_at) VALUES(?,?,?,?,?) "
                   "ON CONFLICT(telegram_id) DO UPDATE SET username=COALESCE(NULLIF(excluded.username,''),group_identities.username), "
                   "first_name=COALESCE(NULLIF(excluded.first_name,''),group_identities.first_name), "
-                  "chat_id=excluded.chat_id, updated_at=excluded.updated_at",
+                  "chat_id=COALESCE(NULLIF(excluded.chat_id,''),group_identities.chat_id), updated_at=excluded.updated_at",
                   (_tid, _username, _name, str(chat_id or ""), int(time.time())))
         _bu = c.execute("SELECT username, first_name FROM bot_users WHERE telegram_id=?", (_tid,)).fetchone()
         if _bu:
@@ -188,8 +188,204 @@ def _norm_chat_ref(v):
         return "@" + name
     return ""
 
+
+# fm: username recovery must never turn a stale marker into a permanent
+# skip.  The helpers below are deliberately tolerant of the shapes and
+# timestamps already present in production (seconds/ms/ISO/future dates,
+# result.user.username and result.username), while rejecting placeholders
+# and identities belonging to a different Telegram id.
+_USERNAME_BACKFILL_LOCK = threading.Lock()
+_USERNAME_BACKFILL_LAST = {"ok": False, "candidates": 0, "checked_calls": 0, "error": "never_run"}
+_USERNAME_PLACEHOLDERS = {"", "none", "null", "undefined", "username",
+                          "non_rilevato", "nonrilevato", "sconosciuto"}
+
+def _clean_username(v):
+    v = str(v or "").strip().lstrip("@").strip()
+    if v.lower() in _USERNAME_PLACEHOLDERS:
+        return ""
+    return v if re.fullmatch(r"[A-Za-z0-9_]{3,64}", v) else ""
+
+def _clean_tid(v):
+    v = str(v or "").strip()
+    if re.fullmatch(r"\d+\.0+", v):
+        v = v.split(".", 1)[0]
+    return v if re.fullmatch(r"[1-9]\d*", v) else ""
+
+def _parse_check_ts(v, now=None):
+    """Epoch seconds from int/float/numeric-string/ms/us/ISO values.
+
+    Invalid, zero and implausibly future timestamps return 0, meaning
+    'not fresh': they can never make a candidate look recently checked.
+    """
+    now = int(time.time()) if now is None else int(now)
+    try:
+        if isinstance(v, (int, float)):
+            ts = float(v)
+        else:
+            raw = str(v or "").strip()
+            if not raw:
+                return 0
+            try:
+                ts = float(raw)
+            except Exception:
+                import datetime as _dt
+                raw2 = raw.replace("Z", "+00:00")
+                dt = _dt.datetime.fromisoformat(raw2)
+                if dt.tzinfo is None:
+                    # Legacy naive values were written by the server; treat
+                    # them as UTC rather than letting timezone ambiguity
+                    # create a future/fresh marker.
+                    dt = dt.replace(tzinfo=_dt.timezone.utc)
+                ts = dt.timestamp()
+        # Milliseconds/microseconds accidentally stored as epoch seconds
+        # used to produce a huge negative age, which compared as fresh.
+        while ts > now + 300 and ts > 100000000000:
+            ts /= 1000.0
+        ts = int(ts)
+    except Exception:
+        return 0
+    if ts <= 0 or ts > now + 300:
+        return 0
+    return ts
+
+def _tg_error_reason(resp):
+    if not isinstance(resp, dict):
+        return "no_response"
+    desc = str(resp.get("description") or "").strip()
+    if desc:
+        desc = re.sub(r"\b\d{6,}\b", "#", desc)
+        desc = re.sub(r"[^A-Za-z0-9_ :./-]+", "", desc).strip()
+        return ("telegram_" + re.sub(r"\s+", "_", desc.lower()))[:120]
+    code = resp.get("error_code")
+    return f"telegram_error_{code}" if code else "telegram_error"
+
+def _tg_identity_from_response(resp, tid, method):
+    """Classify getChatMember/getChat without assuming one exact shape."""
+    tid = _clean_tid(tid)
+    if not isinstance(resp, dict):
+        return {"outcome": "error", "username": "", "user": {}, "status": "",
+                "reason": "no_response", "description": ""}
+    res = resp.get("result") if isinstance(resp.get("result"), dict) else {}
+    user = res.get("user") if isinstance(res.get("user"), dict) else {}
+    # Variants: getChat result.username; getChatMember result.user.username;
+    # defensive result.username on a member object too.
+    username = _clean_username(user.get("username") or res.get("username"))
+    if not user and (username or res.get("first_name") or method == "getChat"):
+        user = {"id": res.get("id") or tid, "username": username,
+                "first_name": res.get("first_name") or "",
+                "last_name": res.get("last_name") or "",
+                "is_bot": bool(res.get("is_bot"))}
+    status = str(res.get("status") or "").strip().lower()
+    returned_id = _clean_tid(user.get("id")) if user else ""
+    if method == "getChat" and not returned_id:
+        returned_id = _clean_tid(res.get("id"))
+    if username and returned_id and tid and returned_id != tid:
+        return {"outcome": "error", "username": "", "user": user, "status": status,
+                "reason": "id_mismatch", "description": _tg_error_reason(resp)}
+    if user.get("is_bot"):
+        return {"outcome": "error", "username": "", "user": user, "status": status,
+                "reason": "bot_identity", "description": _tg_error_reason(resp)}
+    if username:
+        if not user.get("id"):
+            user = dict(user); user["id"] = int(tid) if tid else 0
+        user = dict(user); user["username"] = username
+        return {"outcome": "found", "username": username, "user": user,
+                "status": status, "reason": "recovered_" + method,
+                "description": ""}
+    if status in ("left", "kicked"):
+        return {"outcome": "not_member", "username": "", "user": user,
+                "status": status, "reason": "status_" + status, "description": ""}
+    if resp.get("ok") is True:
+        if status in ("creator", "administrator", "member", "restricted"):
+            reason = "member_no_username_field"
+        elif method == "getChat":
+            reason = "getchat_no_username_field"
+        elif status:
+            reason = "status_no_username_field"
+        else:
+            reason = "ok_no_username_field"
+        return {"outcome": "no_username", "username": "", "user": user,
+                "status": status, "reason": reason, "description": ""}
+    desc = str(resp.get("description") or "").lower()
+    if any(x in desc for x in ("user not found", "chat not found",
+                               "member not found", "participant",
+                               "not a member", "user_not_participant")):
+        return {"outcome": "not_member", "username": "", "user": user,
+                "status": status, "reason": "description_not_member",
+                "description": _tg_error_reason(resp)}
+    return {"outcome": "error", "username": "", "user": user, "status": status,
+            "reason": _tg_error_reason(resp), "description": _tg_error_reason(resp)}
+
+def _username_check_skip_reason(prev, now=None):
+    """Fresh-marker reason, or '' when a real check must happen."""
+    if not prev:
+        return ""
+    now = int(time.time()) if now is None else int(now)
+    checked_at = _parse_check_ts(prev[0], now=now)
+    result = str(prev[1] or "").strip().lower()
+    if not checked_at:
+        return ""
+    age = now - checked_at
+    if result in ("no_username", "not_member") and 0 <= age < 3600:
+        return "skipped_stale_" + result
+    if result == "error" and 0 <= age < 300:
+        return "skipped_stale_error"
+    # A 'found' marker for someone who is again a no-username candidate is
+    # inconsistent (store failed / username cleared): never skip on it.
+    return ""
+
+def _record_username_check(tid, chat_id, result):
+    try:
+        c = db()
+        c.execute("CREATE TABLE IF NOT EXISTS username_backfill_checks(telegram_id TEXT NOT NULL, chat_id TEXT NOT NULL, checked_at INTEGER DEFAULT 0, result TEXT DEFAULT '', PRIMARY KEY(telegram_id, chat_id))")
+        c.execute("INSERT INTO username_backfill_checks(telegram_id,chat_id,checked_at,result) VALUES(?,?,?,?) "
+                  "ON CONFLICT(telegram_id,chat_id) DO UPDATE SET checked_at=excluded.checked_at, result=excluded.result",
+                  (str(tid), str(chat_id), int(time.time()), str(result)))
+        c.commit(); c.close(); return True
+    except Exception:
+        return False
+
+def _persist_recovered_username(tid, username, name="", chat_id=""):
+    """Persist and verify; a found marker is written only after this."""
+    tid = _clean_tid(tid); username = _clean_username(username)
+    if not tid or not username:
+        return False
+    user = {"id": int(tid), "username": username,
+            "first_name": str(name or "").strip() or "Cliente", "is_bot": False}
+    try:
+        _store_group_identity(user, chat_id)
+    except Exception:
+        pass
+    try:
+        c = db()
+        c.execute("CREATE TABLE IF NOT EXISTS group_identities(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, chat_id TEXT, updated_at INTEGER DEFAULT 0)")
+        c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
+        row = c.execute("SELECT username FROM group_identities WHERE telegram_id=?", (tid,)).fetchone()
+        if not row or _clean_username(row["username"]) != username:
+            c.execute("INSERT INTO group_identities(telegram_id,username,first_name,chat_id,updated_at) VALUES(?,?,?,?,?) "
+                      "ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, "
+                      "first_name=COALESCE(NULLIF(excluded.first_name,''),group_identities.first_name), "
+                      "chat_id=COALESCE(NULLIF(excluded.chat_id,''),group_identities.chat_id), updated_at=excluded.updated_at",
+                      (tid, username, user["first_name"], str(chat_id or ""), int(time.time())))
+        # Complete an existing shop identity, but do not create a shop user
+        # for someone only seen in a group (canonical counts stay intact).
+        c.execute("UPDATE bot_users SET username=? WHERE telegram_id=?", (username, tid))
+        c.commit()
+        row = c.execute("SELECT username FROM group_identities WHERE telegram_id=?", (tid,)).fetchone()
+        ok = bool(row and _clean_username(row["username"]) == username)
+        c.close()
+        if ok:
+            try:
+                import app as _app_id
+                _app_id._cache_bust("customers_list", "customers_list_helper", "dashboard")
+            except Exception:
+                pass
+        return ok
+    except Exception:
+        return False
+
 def _backfill_chats():
-    """fh/fj: gruppo configurato + tutti i gruppi/canali noti."""
+    """Configured JoyTV group + known chats + chats identities came from."""
     _st = settings()
     _chats = []
     def _add(v):
@@ -202,12 +398,16 @@ def _backfill_chats():
     except Exception:
         _known = []
     for _x in _known if isinstance(_known, list) else []:
-        if isinstance(_x, dict) and str(_x.get("type") or "") in ("group", "supergroup", "channel"):
-            _add(_x.get("id"))
-            _add(_x.get("username"))
-    # fk: chat dove le identita sono state viste davvero (group_identities):
-    # se known_chats/config mancano o sono stale, getChatMember deve
-    # comunque provare il gruppo JoyTV da cui la persona e arrivata.
+        if isinstance(_x, dict):
+            _type = str(_x.get("type") or "").strip().lower()
+            # Legacy known-chat rows may have no type.  A negative id or a
+            # username is still a usable group/channel reference; private
+            # chats are the only ones that must not be probed as groups.
+            if _type in ("group", "supergroup", "channel", ""):
+                _add(_x.get("id"))
+                _add(_x.get("username"))
+        elif isinstance(_x, (str, int)):
+            _add(_x)
     try:
         _c = db()
         for _r in _c.execute("SELECT DISTINCT chat_id FROM group_identities WHERE COALESCE(chat_id,'')<>''").fetchall():
@@ -217,41 +417,39 @@ def _backfill_chats():
         pass
     return _chats
 
-def backfill_group_usernames(limit=None, force=False):
-    """fh: recupera @username di TUTTE le persone gia' note senza
-    username (bot_users + customers + group_identities), provando il
-    gruppo configurato e ogni gruppo noto via getChatMember.
+def backfill_group_usernames(limit=None, force=False, reason="periodic"):
+    """Recover usernames for already-known people; never create users.
 
-    Prima: limite 20, una sola volta 45s dopo il boot, solo gruppo
-    configurato: con decine di arrivi dal gruppo JoyTV la maggior
-    parte restava senza username in Admin. Ora nessun tetto pratico
-    (1000/run, il resto al giro dopo), controlli registrati in
-    username_backfill_checks: chi e' membro senza @username non viene
-    richiamato per 7 giorni, gli errori riprovano dopo 1 ora. Solo
-    persone gia' note: nessun nuovo utente, conteggi invariati."""
+    fm: force (first run after deploy / Admin customers open) deletes all
+    stale check markers for the candidates first, then performs real
+    getChatMember/getChat calls.  Non-force runs respect only genuinely
+    fresh markers (valid epoch, not future/ms/ISO-corrupted); a 'found'
+    marker on a still-missing username is inconsistent and never skips.
+    Every run logs candidates/checked/recovered/skipped/remaining and
+    aggregate reasons, with no names, usernames or Telegram ids.
+    """
+    if not _USERNAME_BACKFILL_LOCK.acquire(blocking=False):
+        _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="already_running")
+        print(f"Username backfill fm (20261214fm): reason={reason} skipped_run=already_running", flush=True)
+        return 0
     try:
         if not TOKEN:
+            _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="no_token")
+            print(f"Username backfill fm (20261214fm): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
             return 0
         _chats = _backfill_chats()
-        # fj: niente uscita anticipata senza gruppi noti: restano fonti
-        # locali e getChat(id). Ricontrollo forzato una tantum: i
-        # controlli fi "no_username" freschi bloccavano per 7 giorni
-        # persone che l'username ce l'hanno (Giacomo).
-        # fk: nessun flag one-shot consumato prima del successo (fj lo
-        # bruciava al boot con DB non pronto) e nessuna esclusione lunga:
-        # no_username/not_member ricontrollati dopo 1h, errori dopo 5min;
-        # force (apertura Admin/boot) ignora del tutto i controlli stale.
         c = db()
         c.execute("CREATE TABLE IF NOT EXISTS group_identities(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, chat_id TEXT, updated_at INTEGER DEFAULT 0)")
         c.execute("CREATE TABLE IF NOT EXISTS username_backfill_checks(telegram_id TEXT NOT NULL, chat_id TEXT NOT NULL, checked_at INTEGER DEFAULT 0, result TEXT DEFAULT '', PRIMARY KEY(telegram_id, chat_id))")
         _people = {}
         def _note(tid, username, name):
-            tid = str(tid or "").strip()
-            if not tid.isdigit():
+            tid = _clean_tid(tid)
+            if not tid:
                 return
             _p = _people.setdefault(tid, {"username": "", "name": ""})
-            if username and not _p["username"]:
-                _p["username"] = str(username).strip().lstrip("@")
+            _u = _clean_username(username)
+            if _u and not _p["username"]:
+                _p["username"] = _u
             if name and not _p["name"]:
                 _p["name"] = str(name).strip()
         for _q in ("SELECT telegram_id, username, first_name FROM bot_users",
@@ -269,146 +467,168 @@ def backfill_group_usernames(limit=None, force=False):
         _checks = {}
         try:
             for _r in c.execute("SELECT telegram_id, chat_id, checked_at, result FROM username_backfill_checks").fetchall():
-                _checks[(str(_r["telegram_id"]), str(_r["chat_id"]))] = (int(_r["checked_at"] or 0), str(_r["result"] or ""))
+                _tid0 = _clean_tid(_r["telegram_id"])
+                if _tid0:
+                    _checks[(_tid0, str(_r["chat_id"]))] = (_r["checked_at"], str(_r["result"] or ""))
         except Exception:
             pass
+        _stored_uname = set()
+        for _q in ("SELECT telegram_id FROM bot_users WHERE COALESCE(username,'')<>''",
+                   "SELECT telegram_id FROM group_identities WHERE COALESCE(username,'')<>''"):
+            try:
+                for _r in c.execute(_q).fetchall():
+                    _stored_uname.add(str(_r["telegram_id"]))
+            except Exception:
+                pass
         c.commit(); c.close()
+
+        from collections import Counter as _Counter
+        _reasons = _Counter()
+        _found = 0
+        # Local sources first: persist a valid local username where the
+        # canonical list reads it, verified before counting it recovered.
+        for _tid, _p in list(_people.items()):
+            if _p["username"] and _tid not in _stored_uname:
+                if _real_tg_user({"id": _tid, "username": _p["username"], "first_name": _p["name"]}):
+                    if _persist_recovered_username(_tid, _p["username"], _p["name"], ""):
+                        _found += 1; _reasons["recovered_local"] += 1
+                    else:
+                        _reasons["local_store_failed"] += 1
+                        _p["username"] = ""  # fall through to Telegram checks
+
         _todo = []
-        _now0 = int(time.time())
         for _tid, _p in _people.items():
             if _p["username"]:
                 continue
-            # fi: niente esclusione anticipata sui "no_username" fh:
-            # resta da provare getChat(id), che puo' conoscere la
-            # persona anche fuori dai gruppi. I controlli per-chat
-            # sotto evitano comunque le richiamate inutili.
             if not _real_tg_user({"id": _tid, "username": "", "first_name": _p["name"]}):
+                _reasons["excluded_not_real_user"] += 1
                 continue
             _todo.append(_tid)
         _todo.sort()
-        if limit:
-            _todo = _todo[:int(limit)]
-        else:
-            _todo = _todo[:1000]
+        _candidates_all = len(_todo)
+        _todo = _todo[:int(limit)] if limit else _todo[:1000]
+
+        _cleared = 0
+        if force and _todo:
+            # Clear stale markers in DB and in memory before any call, so
+            # this run cannot report skipped for pre-fm checks.
+            try:
+                c = db()
+                for _tid in _todo:
+                    _cur = c.execute("DELETE FROM username_backfill_checks WHERE telegram_id=?", (_tid,))
+                    try: _cleared += int(_cur.rowcount or 0)
+                    except Exception: pass
+                c.commit(); c.close()
+            except Exception:
+                _reasons["marker_clear_failed"] += 1
+            _checks = {k: v for k, v in _checks.items() if k[0] not in set(_todo)}
+            if _cleared:
+                _reasons["stale_markers_cleared"] += _cleared
+
         _now = int(time.time())
-        _found = _checked = _no_uname = _not_member = _errors = 0
-        # fj: username gia' in fonti locali (storico/regali/scheda @)
-        # ma non in bot_users/group_identities: persistili, cosi' la
-        # scheda si completa senza chiamate Telegram.
-        _stored_uname = set()
-        try:
-            c = db()
-            for _q in ("SELECT telegram_id FROM bot_users WHERE COALESCE(username,'')<>''",
-                       "SELECT telegram_id FROM group_identities WHERE COALESCE(username,'')<>''"):
-                for _r in c.execute(_q).fetchall():
-                    _stored_uname.add(str(_r["telegram_id"]))
-            c.close()
-        except Exception:
-            pass
-        for _tid, _p in _people.items():
-            if _p["username"] and _tid not in _stored_uname and _real_tg_user({"id": _tid, "username": _p["username"], "first_name": _p["name"]}):
-                try:
-                    if True:
-                        if _store_group_identity({"id": int(_tid), "username": _p["username"],
-                                                  "first_name": _p["name"] or "Cliente"}, ""):
-                            _found += 1
-                except Exception:
-                    pass
+        _checked_calls = _attempted = _skipped_candidates = 0
+        _recovered_ids = set()
         for _tid in _todo:
-            _result = ""
+            _candidate_checked = False
+            _candidate_skipped = False
+            _done = False
             for _chat in _chats:
-                _prev = _checks.get((_tid, str(_chat)))
-                if _prev and not force:
-                    _age = _now - _prev[0]
-                    if _prev[1] in ("no_username", "not_member") and _age < 3600:
-                        continue
-                    if _prev[1] == "error" and _age < 300:
+                if not force:
+                    _skip = _username_check_skip_reason(_checks.get((_tid, str(_chat))), now=_now)
+                    if _skip:
+                        _reasons[_skip] += 1; _candidate_skipped = True
                         continue
                 _chat_id = int(_chat) if re.fullmatch(r"-?\d+", str(_chat)) else _chat
-                _result = "error"
+                _candidate_checked = True; _checked_calls += 1
                 try:
-                    _r = api_call("getChatMember", {"chat_id": _chat_id, "user_id": int(_tid)})
-                    _res = ((_r or {}).get("result") or {})
-                    _u = (_res.get("user") or {})
-                    _status = str(_res.get("status") or "")
-                    _checked += 1
-                    if _u and str(_u.get("username") or "").strip():
-                        if _store_group_identity(_u, _chat_id):
-                            _found += 1
-                        _result = "found"
-                    elif _status in ("creator", "administrator", "member", "restricted"):
-                        # Membro vero senza @username: Telegram non ne
-                        # ha uno da dare, inutile richiamare ogni giro.
-                        if _u:
-                            _store_group_identity(_u, _chat_id)
-                        _no_uname += 1
-                        _result = "no_username"
-                    elif _status in ("left", "kicked") or not (_r or {}).get("ok"):
-                        _desc = str((_r or {}).get("description") or "").lower()
-                        if _status in ("left", "kicked") or "user not found" in _desc or "participant" in _desc or "member not found" in _desc:
-                            _not_member += 1
-                            _result = "not_member"
-                        else:
-                            _errors += 1
+                    _resp = api_call("getChatMember", {"chat_id": _chat_id, "user_id": int(_tid)})
+                    _parsed = _tg_identity_from_response(_resp, _tid, "getChatMember")
+                except Exception as _e:
+                    _parsed = {"outcome": "error", "username": "", "user": {},
+                               "reason": "exception_" + type(_e).__name__.lower()}
+                _outcome = _parsed["outcome"]; _reasons[_parsed["reason"]] += 1
+                if _outcome == "found":
+                    _u = _parsed["user"]
+                    _name = " ".join(x for x in [str(_u.get("first_name") or "").strip(),
+                                                  str(_u.get("last_name") or "").strip()] if x)
+                    if _persist_recovered_username(_tid, _parsed["username"], _name or _people[_tid]["name"], _chat_id):
+                        _found += 1; _recovered_ids.add(_tid); _done = True
+                        _record_username_check(_tid, _chat, "found")
                     else:
-                        _errors += 1
-                except Exception:
-                    _errors += 1
-                try:
-                    c = db()
-                    c.execute("INSERT INTO username_backfill_checks(telegram_id,chat_id,checked_at,result) VALUES(?,?,?,?) "
-                              "ON CONFLICT(telegram_id,chat_id) DO UPDATE SET checked_at=excluded.checked_at, result=excluded.result",
-                              (_tid, str(_chat), int(time.time()), _result))
-                    c.commit(); c.close()
-                except Exception:
-                    pass
+                        _reasons["store_failed"] += 1
+                        _record_username_check(_tid, _chat, "error")
+                elif _outcome == "no_username":
+                    _u = _parsed.get("user") or {}
+                    if _u.get("first_name"):
+                        try: _store_group_identity({"id": int(_tid), "first_name": _u.get("first_name"),
+                                                     "last_name": _u.get("last_name") or ""}, _chat_id)
+                        except Exception: pass
+                    _record_username_check(_tid, _chat, "no_username")
+                elif _outcome == "not_member":
+                    _record_username_check(_tid, _chat, "not_member")
+                else:
+                    _record_username_check(_tid, _chat, "error")
                 time.sleep(0.3)
-                if _result == "found":
+                if _done:
                     break
-            # fi: ultima fonte getChat(id): username anche per chi non
-            # e' membro dei gruppi noti ma il bot conosce. Controllo
-            # registrato come chat "getchat", finestra 7 giorni.
-            _prev_gc = _checks.get((_tid, "getchat"))
-            _gc_fresh = bool(_prev_gc and not force and _now - _prev_gc[0] < 3600
-                             and _prev_gc[1] in ("no_username", "not_member"))
-            _already = any(_ctid == _tid and _res == "found" for (_ctid, _cchat), (_cat, _res) in _checks.items())
-            if not _gc_fresh and not _already and _result != "found":
-                _gc_result = "error"
+            if _done:
+                if _candidate_checked: _attempted += 1
+                continue
+            if not _chats:
+                _reasons["no_known_chats"] += 1
+            # getChat(id) is always the final source unless its own marker
+            # is genuinely fresh in a non-force run.  No _already/found
+            # marker can block it.
+            _skip_gc = "" if force else _username_check_skip_reason(_checks.get((_tid, "getchat")), now=_now)
+            if _skip_gc:
+                _reasons[_skip_gc] += 1; _candidate_skipped = True
+            else:
+                _candidate_checked = True; _checked_calls += 1
                 try:
-                    _r = api_call("getChat", {"chat_id": int(_tid)})
-                    _res = ((_r or {}).get("result") or {})
-                    _checked += 1
-                    if isinstance(_res, dict) and str(_res.get("username") or "").strip():
-                        if _store_group_identity(_res, ""):
-                            _found += 1
-                        _gc_result = "found"
-                    elif (_r or {}).get("ok"):
-                        _no_uname += 1
-                        _gc_result = "no_username"
+                    _resp = api_call("getChat", {"chat_id": int(_tid)})
+                    _parsed = _tg_identity_from_response(_resp, _tid, "getChat")
+                except Exception as _e:
+                    _parsed = {"outcome": "error", "username": "", "user": {},
+                               "reason": "exception_" + type(_e).__name__.lower()}
+                _outcome = _parsed["outcome"]; _reasons[_parsed["reason"]] += 1
+                if _outcome == "found":
+                    _u = _parsed["user"]
+                    _name = " ".join(x for x in [str(_u.get("first_name") or "").strip(),
+                                                  str(_u.get("last_name") or "").strip()] if x)
+                    if _persist_recovered_username(_tid, _parsed["username"], _name or _people[_tid]["name"], ""):
+                        _found += 1; _recovered_ids.add(_tid)
+                        _record_username_check(_tid, "getchat", "found")
                     else:
-                        _desc = str((_r or {}).get("description") or "").lower()
-                        if "chat not found" in _desc or "user not found" in _desc:
-                            _not_member += 1
-                            _gc_result = "not_member"
-                        else:
-                            _errors += 1
-                except Exception:
-                    _errors += 1
-                try:
-                    c = db()
-                    c.execute("INSERT INTO username_backfill_checks(telegram_id,chat_id,checked_at,result) VALUES(?,?,?,?) "
-                              "ON CONFLICT(telegram_id,chat_id) DO UPDATE SET checked_at=excluded.checked_at, result=excluded.result",
-                              (_tid, "getchat", int(time.time()), _gc_result))
-                    c.commit(); c.close()
-                except Exception:
-                    pass
+                        _reasons["store_failed"] += 1
+                        _record_username_check(_tid, "getchat", "error")
+                elif _outcome == "no_username":
+                    _record_username_check(_tid, "getchat", "no_username")
+                elif _outcome == "not_member":
+                    _record_username_check(_tid, "getchat", "not_member")
+                else:
+                    _record_username_check(_tid, "getchat", "error")
                 time.sleep(0.3)
-        if _checked or _found:
-            print(f"Username backfill fh: noti senza username={len(_todo)} controllati={_checked} recuperati={_found} senza username={_no_uname} non membri={_not_member} errori={_errors}", flush=True)
+            if _candidate_checked:
+                _attempted += 1
+            elif _candidate_skipped:
+                _skipped_candidates += 1
+        _remaining = max(0, len(_todo) - len(_recovered_ids))
+        _reason_txt = ",".join(f"{k}:{_reasons[k]}" for k in sorted(_reasons)) or "none"
+        _USERNAME_BACKFILL_LAST.update(ok=True, candidates=len(_todo),
+                                       checked_calls=_checked_calls, error="")
+        print(f"Username backfill fm (20261214fm): reason={reason} force={1 if force else 0} "
+              f"candidates={len(_todo)} candidates_all={_candidates_all} chats={len(_chats)} "
+              f"attempted={_attempted} checked_calls={_checked_calls} recovered={_found} "
+              f"skipped={_skipped_candidates} remaining={_remaining} cleared_markers={_cleared} "
+              f"reasons={_reason_txt}", flush=True)
         return _found
     except Exception as _e:
-        print("Username backfill errore:", _e, flush=True)
+        _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0,
+                                       error=type(_e).__name__)
+        print(f"Username backfill fm (20261214fm): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
         return 0
+    finally:
+        _USERNAME_BACKFILL_LOCK.release()
 
 def record_user(user, start_payload="", chat_type="private"):
     # fe: bot (GroupAnonymousBot, altri bot nel gruppo) e interazioni
@@ -1543,9 +1763,18 @@ def run_bot():
         # pronto gli username restavano "non rilevato" per un'ora).
         time.sleep(10)
         _wait = 60
+        _first = True
         while True:
             try:
-                backfill_group_usernames(force=True)
+                # fm: first run after deploy/restart is a real forced
+                # recheck (stale markers cleared); later runs are periodic
+                # and respect fresh markers, so Telegram is not hammered.
+                backfill_group_usernames(force=_first,
+                                         reason="boot_first" if _first else "periodic")
+                # Consume the forced first run only after it really ran:
+                # DB-not-ready/already-running at boot must not burn it.
+                if _first and _USERNAME_BACKFILL_LAST.get("ok"):
+                    _first = False
             except Exception:
                 pass
             time.sleep(_wait)
