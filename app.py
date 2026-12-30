@@ -1190,6 +1190,7 @@ def init_db():
     if not wmig:
         c.execute("INSERT INTO coupons(code,kind,value,expires_at,max_uses,max_per_customer,min_order_cents,active,created_at,first_order) VALUES('BENVENUTO10','percent',10,NULL,0,1,0,1,?,1) ON CONFLICT(code) DO NOTHING", (int(time.time()),))
         c.execute("INSERT INTO settings(key,value) VALUES('welcome_coupon_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+    _sync_welcome_coupon_mirror(c)  # gm: specchio coupon per testi dinamici
     # ba: snapshot degli effetti abbonamento per ripristino completo all'annullo (D2)
     c.execute("CREATE TABLE IF NOT EXISTS order_sub_effects(id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, sub_id INTEGER NOT NULL, product_id INTEGER, days_added INTEGER NOT NULL DEFAULT 0, created_sub INTEGER NOT NULL DEFAULT 0, prev_product_name TEXT, prev_plan_label TEXT, prev_plan_days INTEGER, prev_order_id INTEGER, undone INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, secs_added INTEGER NOT NULL DEFAULT 0)")
     c.execute("CREATE INDEX IF NOT EXISTS ix_sub_effects_order ON order_sub_effects(order_id, undone)")
@@ -2278,6 +2279,133 @@ def _vip_pct_for_level(level, st):
     cfg = _vip_config(st)
     return {"Bronze": 0, "Silver": cfg["silver_pct"], "Gold": cfg["gold_pct"],
             "Platinum": cfg["platinum_pct"]}.get(level, 0)
+
+# gm: testi business dinamici. Soglie/sconti VIP, referral e coupon
+# benvenuto hanno UNA fonte canonica (settings VIP/referral + riga
+# coupon BENVENUTO10 specchiata in settings welcome_coupon_*).
+# FAQ/help/annunci/post salvati con valori vecchi vengono resi con
+# i valori correnti a ogni lettura: cambiare una soglia in Admin
+# aggiorna shop, bot, poster e annunci senza riscrivere i testi.
+# Il testo personalizzato fuori dalle frasi standard resta intatto.
+# Segnaposti supportati nei testi Admin: {vip_silver} {vip_gold}
+# {vip_platinum} {vip_silver_pct} {vip_gold_pct} {vip_platinum_pct}
+# {referral_amount} {welcome_coupon} {welcome_coupon_value}
+def _eur_text(cents, lang="it"):
+    try: cents = int(float(cents or 0))
+    except Exception: cents = 0
+    if cents % 100 == 0:
+        return ("€%d" % (cents // 100)) if lang == "en" else ("%d€" % (cents // 100))
+    v = "%.2f" % (cents / 100.0)
+    return ("€" + v) if lang == "en" else (v.replace(".", ",") + "€")
+
+def _welcome_coupon_config(st):
+    st = st or {}
+    try: value = int(float(st.get("welcome_coupon_value") or 10))
+    except Exception: value = 10
+    return {"code": str(st.get("welcome_coupon_code") or "BENVENUTO10"),
+            "kind": str(st.get("welcome_coupon_kind") or "percent"),
+            "value": value,
+            "active": str(st.get("welcome_coupon_active", "1")) == "1"}
+
+def _welcome_value_text(st, lang="it"):
+    w = _welcome_coupon_config(st)
+    if w["kind"] == "fixed":
+        return _eur_text(w["value"], lang)
+    return ("%d%%" % w["value"]) if lang == "en" else ("%d%%" % w["value"])
+
+def _render_business_text(text, st, lang="it"):
+    if not text or not isinstance(text, str):
+        return text or ""
+    st = st or {}; cfg = _vip_config(st); w = _welcome_coupon_config(st)
+    try: ref_cents = int(float(st.get("referral_amount_cents") or 100))
+    except Exception: ref_cents = 100
+    out = text
+    subs = {
+        "{vip_silver}": _eur_text(cfg["silver_cents"], lang),
+        "{vip_gold}": _eur_text(cfg["gold_cents"], lang),
+        "{vip_platinum}": _eur_text(cfg["platinum_cents"], lang),
+        "{vip_silver_pct}": str(cfg["silver_pct"]),
+        "{vip_gold_pct}": str(cfg["gold_pct"]),
+        "{vip_platinum_pct}": str(cfg["platinum_pct"]),
+        "{referral_amount}": _eur_text(ref_cents, lang),
+        "{welcome_coupon}": w["code"],
+        "{welcome_coupon_value}": _welcome_value_text(st, lang),
+    }
+    for k, v in subs.items():
+        out = out.replace(k, v)
+    amt = r"(?:€\s*)?\d+(?:[.,]\d{1,2})?\s*€?"
+    # frase VIP standard IT/EN, qualsiasi valore vecchio
+    vip_it = ("Silver da %s di spesa (%d%% di sconto), Gold da %s (%d%%), "
+              "Platinum da %s (%d%%)") % (
+        _eur_text(cfg["silver_cents"]), cfg["silver_pct"],
+        _eur_text(cfg["gold_cents"]), cfg["gold_pct"],
+        _eur_text(cfg["platinum_cents"]), cfg["platinum_pct"])
+    vip_en = ("Silver from %s spent (%d%% off), Gold from %s (%d%%), "
+              "Platinum from %s (%d%%)") % (
+        _eur_text(cfg["silver_cents"], "en"), cfg["silver_pct"],
+        _eur_text(cfg["gold_cents"], "en"), cfg["gold_pct"],
+        _eur_text(cfg["platinum_cents"], "en"), cfg["platinum_pct"])
+    out = re.sub(r"Silver\s+da\s+" + amt + r"\s+di\s+spesa\s*\(\d+%\s+di\s+sconto\)\s*,\s*Gold\s+da\s+" + amt + r"\s*\(\d+%\)\s*,\s*Platinum\s+da\s+" + amt + r"\s*\(\d+%\)",
+                 vip_it, out, flags=re.I)
+    out = re.sub(r"Silver\s+from\s+" + amt + r"\s+spent\s*\(\d+%\s+off\)\s*,\s*Gold\s+from\s+" + amt + r"\s*\(\d+%\)\s*,\s*Platinum\s+from\s+" + amt + r"\s*\(\d+%\)",
+                 vip_en, out, flags=re.I)
+    # referral standard IT/EN
+    r_it = _eur_text(ref_cents); r_en = _eur_text(ref_cents, "en")
+    out = re.sub(amt + r"\s+per\s+te\s+e\s+" + amt + r"\s+per\s+(?:lui|lei|il\s+tuo\s+amico)",
+                 r_it + " per te e " + r_it + " per lui", out, flags=re.I)
+    out = re.sub(amt + r"\s+for\s+you\s+and\s+" + amt + r"\s+for\s+(?:them|him|her|your\s+friend)",
+                 r_en + " for you and " + r_en + " for them", out, flags=re.I)
+    out = re.sub(r"ricevi\s+" + amt + r"\s+gratis", "ricevi " + r_it + " gratis", out, flags=re.I)
+    out = re.sub(r"get\s+" + amt + r"\s+free", "get " + r_en + " free", out, flags=re.I)
+    # coupon benvenuto: percentuale/importo dalla riga coupon reale.
+    # Se disattivato, le frasi standard che lo promettono spariscono
+    # (mai promettere uno sconto non attivo).
+    code = re.escape(w["code"])
+    if w["active"]:
+        val = _welcome_value_text(st, lang)
+        out = re.sub(code + r"(\s*(?::|dà|da|gives)?\s*)-?\d+(?:[.,]\d+)?\s*%",
+                     lambda m: w["code"] + m.group(1) + val, out, flags=re.I)
+        out = re.sub(r"-?\d+(?:[.,]\d+)?\s*%\s+(?:di\s+sconto\s+)?(?:sul|sullo|on\s+your)\s+primo\s+(?:ordine|acquisto)([^.\n]*?con\s+)" + code,
+                     lambda m: val + " sul primo ordine" + m.group(1) + w["code"], out, flags=re.I)
+        out = re.sub(r"-?\d+(?:[.,]\d+)?\s*%\s+off\s+your\s+first\s+(?:order|purchase)([^.\n]*?with\s+(?:code\s+)?)" + code,
+                     lambda m: val + " off your first order" + m.group(1) + w["code"], out, flags=re.I)
+        out = re.sub(r"(?:con|with)\s+(?:il\s+codice\s+|code\s+)?" + code + r"(\s+(?:hai|you\s+get)\s+(?:il\s+)?)-?\d+(?:[.,]\d+)?\s*%",
+                     lambda m: m.group(0).split(m.group(1))[0] + m.group(1) + val, out, flags=re.I)
+        # gm: percentuale subito dopo il codice, anche con <b>...</b>
+        out = re.sub(r"(" + code + r"(?:</b>)?[^.\n]{0,48}?)-?\d+(?:[.,]\d+)?\s*%",
+                     lambda m: m.group(1) + val, out, flags=re.I)
+    else:
+        out = re.sub(r"[^.\n!]*" + code + r"[^.\n!]*[.!]\s*", "", out, flags=re.I)
+    return out
+
+def _business_settings_cached():
+    try:
+        hit = _resp_cache.get("settings")
+        if hit and isinstance(hit[1], dict) and hit[1]:
+            return hit[1]
+    except Exception:
+        pass
+    try:
+        c = db(); st = get_settings(c); c.close(); return st
+    except Exception:
+        return {}
+
+def _sync_welcome_coupon_mirror(c):
+    """Specchia la riga coupon benvenuto in settings (lettura senza
+    query extra in boot/bot). Chiamata a init e a ogni modifica
+    coupon: la riga coupon resta la fonte canonica."""
+    try:
+        r = c.execute("SELECT code,kind,value,active FROM coupons WHERE code='BENVENUTO10'").fetchone()
+        if r:
+            set_setting(c, "welcome_coupon_code", r["code"])
+            set_setting(c, "welcome_coupon_kind", r["kind"])
+            set_setting(c, "welcome_coupon_value", str(int(r["value"])))
+            set_setting(c, "welcome_coupon_active", str(int(r["active"] or 0)))
+        else:
+            set_setting(c, "welcome_coupon_active", "0")
+    except Exception:
+        pass
+
 def _canonical_vip_level(person, st):
     return _vip_level_for_spent(person.get("spent_cents"), st, person.get("vip_override"))
 
@@ -3328,6 +3456,7 @@ def _trial_followup(c, sub, now=None, notify=None):
     _txt = (f"🎁 <b>Your free trial has ended</b>\n\nYour <b>{esc_html(sub['product_name'])}</b> trial is over. Did you like it? Subscribe now: with <b>BENVENUTO10</b> you get -10% on your first purchase (streaming services).\n\n⭐ And if you like, leave a review from your Profile in the shop!"
             if _en else
             f"🎁 <b>La tua prova gratuita è terminata</b>\n\nLa prova di <b>{esc_html(sub['product_name'])}</b> è finita. Ti è piaciuta? Abbonati ora: con <b>BENVENUTO10</b> hai il -10% sul primo acquisto (servizi streaming).\n\n⭐ E se ti va, lascia una recensione dal Profilo nel negozio!")
+    _txt = _render_business_text(_txt, _business_settings_cached(), "en" if _txt.startswith("🎁 <b>Your") else "it")
     try:
         _ok = notify(tid, _txt, _kb)
     except Exception:
@@ -3486,9 +3615,9 @@ def expiry_job():
                     _paid = c.execute("SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status IN ('In attesa','Da verificare','In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (_cs["customer_id"],)).fetchone()["n"]
                     _benv = not _paid
                     if (_cs["lang"] or "it") == "en":
-                        _sent = notify_telegram(_cs["telegram_id"], f"🛒 <b>Your cart is waiting!</b>\n{_txt}\nOpen the shop to complete your order whenever you like." + ("\n🎟️ First order? Use <b>BENVENUTO10</b> for -10% on streaming services." if _benv else ""), {"inline_keyboard": [[{"text": "🛍️ Open the shop", "web_app": {"url": PUBLIC_URL + "/?view=cart"}}]]} if PUBLIC_URL else None)
+                        _sent = notify_telegram(_cs["telegram_id"], _render_business_text(f"🛒 <b>Your cart is waiting!</b>\n{_txt}\nOpen the shop to complete your order whenever you like." + ("\n🎟️ First order? Use <b>BENVENUTO10</b> for -10% on streaming services." if _benv else ""), _business_settings_cached(), "en"), {"inline_keyboard": [[{"text": "🛍️ Open the shop", "web_app": {"url": PUBLIC_URL + "/?view=cart"}}]]} if PUBLIC_URL else None)
                     else:
-                        _sent = notify_telegram(_cs["telegram_id"], f"🛒 <b>Il tuo carrello ti aspetta!</b>\n{_txt}\nApri il negozio per completare l'ordine quando vuoi." + ("\n🎟️ Primo ordine? Usa <b>BENVENUTO10</b> per il -10% sui servizi streaming." if _benv else ""), {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?view=cart"}}]]} if PUBLIC_URL else None)
+                        _sent = notify_telegram(_cs["telegram_id"], _render_business_text(f"🛒 <b>Il tuo carrello ti aspetta!</b>\n{_txt}\nApri il negozio per completare l'ordine quando vuoi." + ("\n🎟️ Primo ordine? Usa <b>BENVENUTO10</b> per il -10% sui servizi streaming." if _benv else ""), _business_settings_cached(), "it"), {"inline_keyboard": [[{"text": "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?view=cart"}}]]} if PUBLIC_URL else None)
                     if _sent:
                         c.execute("UPDATE cart_state SET reminded=1 WHERE customer_id=?", (_cs["customer_id"],)); c.commit()
                 _mk = now_it.strftime("%Y-%m")
@@ -4514,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gl"
+_REF_CARD_VERSION = "20261214gm"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4765,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gl): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gm): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4816,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gl): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gm): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gl): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gm): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5040,6 +5169,16 @@ def _public_settings(st):
     out.pop("matches_auto_schema", None)
     for _k in ("matches_official_at","matches_official_day","matches_official_schema","matches_official_version","matches_official_failed","matches_audit_at","matches_audit_day","matches_audit_summary","matches_audit_json","matches_horizon_cursor"): out.pop(_k, None)
     out.pop("daily_post_channel", None); out.pop("daily_post_known_chats", None); out.pop("daily_post_last_date", None); out.pop("daily_post_template", None); out.pop("daily_post_style", None); out.pop("daily_post_lead_hours", None)
+    for _k in ("matches_league_meta_json", "matches_coverage_ledger_json",
+               "matches_coverage_gaps", "matches_coverage_at"):
+        out.pop(_k, None)
+    # gm: FAQ/help resi con valori canonici correnti (VIP/referral/coupon)
+    for _k in ("faq_text", "support_text", "payment_text", "delivery_note",
+               "contest_title", "contest_prize"):
+        if out.get(_k): out[_k] = _render_business_text(str(out[_k]), st, "it")
+    for _k in ("faq_text_en", "support_text_en", "payment_text_en",
+               "delivery_note_en", "contest_title_en", "contest_prize_en"):
+        if out.get(_k): out[_k] = _render_business_text(str(out[_k]), st, "en")
     return out
 
 @app.get("/api/settings")
@@ -5057,7 +5196,12 @@ def settings(authorization: Optional[str] = Header(None), x_telegram_init_data: 
         try:
             _full = _load()
             _resp_cache["settings"] = (time.time(), _full)
-            return _full
+            _shown = dict(_full)
+            for _k in ("faq_text", "support_text", "payment_text"):
+                if _shown.get(_k): _shown[_k] = _render_business_text(str(_shown[_k]), _full, "it")
+            for _k in ("faq_text_en", "support_text_en", "payment_text_en"):
+                if _shown.get(_k): _shown[_k] = _render_business_text(str(_shown[_k]), _full, "en")
+            return _shown
         except Exception:
             pass
     _full = _cached_swr("settings", 60, _load)
@@ -5123,13 +5267,16 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "20"  # gl: copertura 7 giorni + audit giornaliero + loghi EuroCup
+_MATCHES_SCHEMA = "21"  # gm: copertura 7 giorni a ledger + continuazione orizzonte + testi dinamici
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
 _MATCHES_PACING = 2.5  # ey: ritmo piu gentile (crash dopo tempesta 429)
 _MATCHES_RETRY_PAUSE = 30
-_MATCHES_MAX_CALLS = 88  # gl: 38 next + giornata corrente + round successivo entro 7 giorni, pacing 2.5s invariato (24/min < limite free 30/min), sequenziale, breaker 429
+_MATCHES_MAX_CALLS = 88  # gm: budget con riserva orizzonte (fase2 cappata), pacing 2.5s, sequenziale, breaker 429
+_MATCHES_PHASE2_MAX_CALLS = 62  # gm: fase2 non puo mangiare la riserva 7 giorni
+_MATCHES_HORIZON_CALLS = 44  # gm: continuazione orizzonte ogni ~15 min
+_MATCHES_HORIZON_RETRY = 900
 _MATCHES_429_WAIT = 3600  # ey: circuit breaker dopo un 429
 _matches_refresh_lock = threading.Lock()
 
@@ -7039,6 +7186,8 @@ def _matches_official_events(fetch_text, diag=None):
             ("OpenFootballLaLiga","es.1","La Liga","Europe/Madrid"),
             ("OpenFootballBundesliga","de.1","Bundesliga","Europe/Berlin"),
             ("OpenFootballLigue1","fr.1","Ligue 1","Europe/Paris")):
+            # gm: OpenFootball it.2 Serie B provato 2026-12-30: 404
+            # per la stagione corrente, non aggiunto (fonte assente)
         _ofr=grab(_of_name,"https://raw.githubusercontent.com/openfootball/football.json/master/%s/%s.json"%(_season_of,_of_file))
         _ofe=_parse_openfootball(_ofr,_of_comp,_of_tz) if _ofr else []
         if _ofr and not _ofe and diag is not None: diag[_of_name]="empty_window"
@@ -7472,7 +7621,7 @@ def _tsdb_team_badge(token, sport, get_json, query=None):
     uniq = sorted(set(cands))
     return uniq[0] if len(uniq) == 1 else ""
 
-def _matches_audit(events, now=None, failed=None, recon=None):
+def _matches_audit(events, now=None, failed=None, recon=None, coverage=None):
     """gl audit giornaliero riconciliazione: copertura 7 giorni,
     duplicati/stale/invalidi, loghi squadra mancanti (escluse
     nazionali con bandiera e gare singole), canali garantiti dai
@@ -7531,12 +7680,16 @@ def _matches_audit(events, now=None, failed=None, recon=None):
             incomplete.append(comp)
     failed = failed or {}
     recon = recon or {}
+    coverage = coverage or {}
+    cov_remaining = int(coverage.get("remaining") or 0)
+    cov_gaps = [str(g) for g in (coverage.get("gaps") or [])][:14]
     recon_total = sum(int(v or 0) for k, v in recon.items() if k != "examples")
     summary = (
         "Audit eventi %s: %d eventi nei prossimi 7 giorni (%s). "
         "Duplicati %d, scaduti %d, invalidi %d, loghi mancanti %d%s, "
         "canali garantiti mancanti %d, giornate da verificare: %s, "
-        "fonti fallite: %s, discrepanze fonti riconciliate %d."
+        "fonti fallite: %s, discrepanze fonti riconciliate %d. "
+        "Copertura 7 giorni: %s."
     ) % (
         today.strftime("%d/%m/%Y"),
         sum(by_day.values()),
@@ -7547,6 +7700,8 @@ def _matches_audit(events, now=None, failed=None, recon=None):
         ", ".join(incomplete) or "nessuna",
         ", ".join(sorted(failed)[:10]) or "nessuna",
         recon_total,
+        ("completa (tutte le verifiche giornata/round fatte)" if not cov_remaining
+         else "%d verifiche restanti (%s): completamento automatico a tappe ogni ~15 minuti, senza tempeste (pacing/anti-429)" % (cov_remaining, ", ".join(cov_gaps) or "in coda")),
     )
     return {"at": now, "day": today.isoformat(), "by_day": by_day,
             "events_7d": sum(by_day.values()), "duplicates": dup,
@@ -7556,6 +7711,7 @@ def _matches_audit(events, now=None, failed=None, recon=None):
             "missing_channels": missing_channels,
             "incomplete": incomplete,
             "failed": sorted(failed)[:20],
+            "coverage_remaining": cov_remaining, "coverage_gaps": cov_gaps,
             "recon": recon_total, "summary": summary[:1200]}
 
 def _matches_audit_save(c, audit):
@@ -7563,6 +7719,7 @@ def _matches_audit_save(c, audit):
         set_setting(c, "matches_audit_at", str(int(audit.get("at") or time.time())))
         set_setting(c, "matches_audit_day", str(audit.get("day") or _rome_today()))
         set_setting(c, "matches_audit_summary", str(audit.get("summary") or "")[:1200])
+        set_setting(c, "matches_coverage_gaps", str(int(audit.get("coverage_remaining") or 0)))
         set_setting(c, "matches_audit_json", json.dumps(audit, ensure_ascii=False)[:4000])
     except Exception:
         pass
@@ -7820,6 +7977,222 @@ def _log_official(official, calls, failed, diag=None):
     if diag:
         print("PARTITE FONTI: " + ",".join("%s=%s" % kv for kv in sorted(diag.items())), flush=True)
 
+
+# gm: copertura 7 giorni a ledger. Causa radice gl: fase2 (giornata
+# corrente di quasi tutte le leghe, fallback inclusi) consumava il
+# budget e alla fase orizzonte restavano ~6 chiamate, spese lega per
+# lega (tutti i giorni di una lega prima di domani delle altre);
+# poi TTL 6h congelava il parziale (domani 4 eventi, NHL assente).
+# Ora: fase2 cappata e solo vicino/oggi, job orizzonte DATE-FIRST
+# (domani di tutte le leghe prima), ledger persistito delle
+# verifiche fatte, continuazione orizzonte ogni ~15 min finche le
+# verifiche 7 giorni non sono complete. Pacing/429 invariati.
+_MATCHES_DAILY = {"NBA", "NHL", "ATP", "WTA", "Sci alpino", "Salto sci", "Biathlon"}
+
+def _matches_ledger_load(st):
+    try:
+        d = json.loads((st or {}).get("matches_coverage_ledger_json") or "{}")
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+def _matches_ledger_prune(ledger, now=None):
+    now = int(now or time.time())
+    return {k: v for k, v in (ledger or {}).items()
+            if isinstance(v, dict) and now - int(v.get("at") or 0) < 8 * 86400}
+
+def _matches_meta_load(st):
+    try:
+        d = json.loads((st or {}).get("matches_league_meta_json") or "{}")
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+def _matches_horizon_jobs(ordered, meta, nearest, ledger, now=None, fresh_max=None):
+    """Job verifiche 7 giorni non ancora fatte, date-first.
+    Daily: eventsday per offset 0..6. Settimanali: round+1 (passo
+    domani) poi round+2 (passo +4). Salta verifiche ledger <20h,
+    leghe con prossimo evento oltre l'orizzonte e round+2 gia
+    coperto da eventi oltre l'orizzonte."""
+    import datetime as _dt
+    from zoneinfo import ZoneInfo as _ZI
+    now = int(now or time.time()); fresh_max = fresh_max or {}
+    today = _dt.datetime.fromtimestamp(now, _ZI("Europe/Rome")).date()
+    horizon_end = now + 7 * 86400
+    jobs = []
+    for entry in ordered:
+        label = entry[1]; m = (meta or {}).get(label) or {}
+        near = int(nearest.get(label) or m.get("nearest") or 0)
+        if label in _MATCHES_DAILY:
+            for off in range(7):
+                day = (today + _dt.timedelta(days=off)).isoformat()
+                key = "%s|d%s" % (label, day)
+                done = (ledger or {}).get(key) or {}
+                if now - int(done.get("at") or 0) < 20 * 3600:
+                    continue
+                jobs.append({"entry": entry, "label": label, "key": key,
+                             "day_offset": off, "pass": off,
+                             "gap": "%s %s" % (day[5:], label)})
+        else:
+            if near and near > horizon_end:
+                continue
+            try: rnd = int(m.get("round") or 0)
+            except Exception: rnd = 0
+            if not rnd or not m.get("season"):
+                continue
+            for off, passo in ((1, 1), (2, 4)):
+                if off == 2 and int(fresh_max.get(label) or 0) >= horizon_end:
+                    continue
+                key = "%s|r%d" % (label, rnd + off)
+                done = (ledger or {}).get(key) or {}
+                if now - int(done.get("at") or 0) < 20 * 3600:
+                    continue
+                jobs.append({"entry": entry, "label": label, "key": key,
+                             "round_offset": off, "pass": passo,
+                             "gap": "%s round+%d" % (label, off)})
+    rank = {e[1]: i for i, e in enumerate(ordered)}
+    jobs.sort(key=lambda j: (j["pass"], 0 if j["label"] in _MATCHES_PRIORITY else 1,
+                             rank.get(j["label"], 99)))
+    return jobs
+
+def _matches_run_horizon_jobs(jobs, first_by_label, get_json, calls, max_calls,
+                              fresh, failed, ledger):
+    """Esegue job entro budget; ritorna (tentati, restanti, throttled).
+    Verifica riuscita (anche vuota) -> ledger: non si ripete per 20h.
+    429/budget: stop immediato, restanti dichiarati in audit."""
+    attempted = 0; throttled = False; failed_gaps = []
+    for idx, job in enumerate(jobs):
+        if calls[0] >= max_calls:
+            return attempted, len(jobs) - idx + len(failed_gaps), throttled, [j["gap"] for j in jobs[idx:]] + failed_gaps
+        label = job["label"]
+        kwargs = {}
+        if "day_offset" in job: kwargs["day_offset"] = job["day_offset"]
+        if "round_offset" in job: kwargs["round_offset"] = job["round_offset"]
+        time.sleep(_MATCHES_PACING)
+        attempted += 1
+        try:
+            got, reason = _matches_enrich_league(
+                job["entry"], (first_by_label or {}).get(label) or {}, get_json, **kwargs)
+        except Exception as e:
+            reason = _matches_fail_reason(e); got = []
+            if reason == "http429":
+                throttled = True
+                failed.setdefault(label + ":7d", reason)
+                return attempted, len(jobs) - idx + len(failed_gaps), throttled, [j["gap"] for j in jobs[idx:]] + failed_gaps
+            if reason == "budget":
+                return attempted, len(jobs) - idx + len(failed_gaps), throttled, [j["gap"] for j in jobs[idx:]] + failed_gaps
+            failed.setdefault(label + ":7d", reason); failed_gaps.append(job["gap"])
+            continue
+        if got:
+            seen = {(m["ts"], m["teams"]) for m in fresh if m["comp"] == label}
+            fresh.extend([m for m in got if (m["ts"], m["teams"]) not in seen])
+        if reason in (None, "empty", "noround"):
+            ledger[job["key"]] = {"at": int(time.time()), "n": len(got)}
+        else:
+            failed.setdefault(label + ":7d", reason); failed_gaps.append(job["gap"])
+    return attempted, len(failed_gaps), throttled, failed_gaps
+
+def _tsdb_get_factory(max_calls):
+    import urllib.request, urllib.error
+    calls = [0]; throttled = [False]
+    class _MatchesBudget(Exception): pass
+    def _get(url):
+        if throttled[0] or calls[0] >= max_calls:
+            raise _MatchesBudget()
+        calls[0] += 1
+        req = urllib.request.Request(url, headers={"User-Agent": "RainbowServiceShop/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=6) as r:
+                raw = r.read(512 * 1024 + 1)
+        except urllib.error.HTTPError as e:
+            if e.code == 429: throttled[0] = True
+            raise
+        if len(raw) > 512 * 1024:
+            raise ValueError("risposta partite troppo grande")
+        return json.loads(raw.decode("utf-8", "replace"))
+    return _get, calls, throttled
+
+def _matches_horizon_refresh(force=False):
+    """gm continuazione orizzonte: solo verifiche 7 giorni restanti
+    dal ledger/meta persistiti, senza ripetere fase1/2. Ritorna
+    (eventi, restanti); 429 -> restanti+1000 per backoff loop."""
+    if not _matches_refresh_lock.acquire(blocking=False):
+        return (0, 0)
+    try:
+        try:
+            c = db(); st = get_settings(c); c.close()
+        except Exception:
+            return (-1, 1)
+        if str(st.get("matches_auto_enabled", "1")) != "1":
+            return (0, 0)
+        try: gaps = int(float(st.get("matches_coverage_gaps") or 0))
+        except Exception: gaps = 0
+        try: last = int(float(st.get("matches_coverage_at") or 0))
+        except Exception: last = 0
+        if not force and (gaps <= 0 or time.time() - last < _MATCHES_HORIZON_RETRY):
+            return (0, gaps)
+        meta = _matches_meta_load(st)
+        if not meta:
+            return (0, gaps)
+        try:
+            old = json.loads(st.get("matches_auto_json") or "[]")
+            if not isinstance(old, list): old = []
+        except Exception: old = []
+        now = int(time.time())
+        nearest = {}; fresh_max = {}
+        for m in old:
+            if isinstance(m, dict) and m.get("comp"):
+                ts = int(m.get("ts") or 0)
+                if ts >= now - 3 * 3600:
+                    nearest[m["comp"]] = min(nearest.get(m["comp"], 1 << 62), ts)
+                    fresh_max[m["comp"]] = max(fresh_max.get(m["comp"], 0), ts)
+        for label, m in meta.items():
+            if int((m or {}).get("nearest") or 0):
+                nearest[label] = min(nearest.get(label, 1 << 62), int(m["nearest"]))
+        ledger = _matches_ledger_prune(_matches_ledger_load(st), now)
+        first_by_label = {label: {"intRound": (m or {}).get("round") or 0,
+                                  "strSeason": (m or {}).get("season") or ""}
+                          for label, m in meta.items()}
+        jobs = _matches_horizon_jobs(list(_MATCH_LEAGUES), meta, nearest,
+                                     ledger, now=now, fresh_max=fresh_max)
+        if not jobs:
+            try:
+                c = db(); set_setting(c, "matches_coverage_gaps", "0")
+                set_setting(c, "matches_coverage_at", str(now)); c.commit(); c.close()
+            except Exception: pass
+            return (len(old), 0)
+        get_json, calls, throttled = _tsdb_get_factory(_MATCHES_HORIZON_CALLS)
+        fresh, failed = [], {}
+        attempted, remaining, thr, gap_labels = _matches_run_horizon_jobs(
+            jobs, first_by_label, get_json, calls, _MATCHES_HORIZON_CALLS,
+            fresh, failed, ledger)
+        kept = [m for m in old + _MATCHES_SEED if isinstance(m, dict)
+                and int(m.get("ts") or 0) >= now - 3 * 3600]
+        recon = {}
+        merged = _matches_merge_events([fresh, kept], now=now, stats=recon)
+        if not merged and old:
+            return (-1, remaining or 1)
+        merged = _matches_cap_cache(merged, now=now)
+        coverage = {"remaining": remaining,
+                    "gaps": gap_labels}
+        audit = _matches_audit(merged, now=now, failed=failed, recon=recon, coverage=coverage)
+        print("PARTITE ORIZZONTE: verifiche %d restanti %d chiamate %d eventi %d" % (
+            attempted, remaining, calls[0], len(merged)), flush=True)
+        print("PARTITE AUDIT: " + audit["summary"], flush=True)
+        try:
+            c = db()
+            set_setting(c, "matches_auto_json", json.dumps(merged))
+            set_setting(c, "matches_coverage_ledger_json", json.dumps(ledger))
+            set_setting(c, "matches_coverage_at", str(now))
+            _matches_audit_save(c, audit)
+            c.commit(); c.close()
+        except Exception:
+            return (-1, remaining or 1)
+        _cache_bust("settings")
+        return (len(merged), remaining + (1000 if thr else 0))
+    finally:
+        _matches_refresh_lock.release()
+
 def _matches_official_refresh(force=False, reason="schedule"):
     """ft: refresh SOLO ufficiali, single-flight sullo stesso lock del
     refresh completo (niente overwrite race sulla cache), merge
@@ -7864,7 +8237,10 @@ def _matches_official_refresh(force=False, reason="schedule"):
         except Exception:
             pass
         merged = _matches_cap_cache(merged, now=now)
-        _audit = _matches_audit(merged, now=now, failed=failed, recon=recon)
+        try: _known_gaps = int(float(st.get("matches_coverage_gaps") or 0))
+        except Exception: _known_gaps = 0
+        _audit = _matches_audit(merged, now=now, failed=failed, recon=recon,
+                                coverage={"remaining": _known_gaps, "gaps": []} if _known_gaps else None)
         print("PARTITE AUDIT: " + _audit["summary"], flush=True)
         try:
             c = db()
@@ -8009,9 +8385,14 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
     _enrich.sort(key=_enrich_key)
     def _fresh_count(label):
         return len({(m["ts"], m["teams"]) for m in fresh if m["comp"] == label})
+    _ledger = _matches_ledger_prune(_matches_ledger_load(st))
     for entry in _enrich:
         _near = _nearest.get(entry[1], 1 << 62) <= _tom_end
-        if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS:
+        # gm: fase2 solo vicino/oggi e cappata: la riserva orizzonte
+        # 7 giorni non viene piu mangiata dalle secondarie lontane.
+        if not _near and entry[1] not in ("Sci alpino", "Salto sci", "ATP", "WTA", "NBA", "NHL"):
+            continue
+        if _throttled[0] or _calls[0] >= _MATCHES_PHASE2_MAX_CALLS:
             if entry[1] in _MATCHES_ROUND_MIN and _near and _fresh_count(entry[1]) < _MATCHES_ROUND_MIN[entry[1]]:
                 failed.setdefault(entry[1], "http429" if _throttled[0] else "budget")
             continue
@@ -8023,6 +8404,12 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
             if reason == "http429": _throttled[0] = True
         if got:
             fresh.extend(got)
+        if reason in (None, "empty", "noround"):
+            _first_e = _first_by_label.get(entry[1]) or {}
+            if entry[1] in _MATCHES_DAILY:
+                _ledger["%s|d%s" % (entry[1], _rome_today())] = {"at": int(time.time()), "n": len(got)}
+            elif _first_e.get("intRound"):
+                _ledger["%s|r%s" % (entry[1], _first_e.get("intRound"))] = {"at": int(time.time()), "n": len(got)}
         if entry[1] in _MATCHES_ROUND_MIN and _near and _fresh_count(entry[1]) < _MATCHES_ROUND_MIN[entry[1]]:
             failed.setdefault(entry[1], reason if reason not in (None, "empty", "noround") else "incomplete")
         elif got:
@@ -8030,71 +8417,26 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
                 failed.setdefault(entry[1], "incomplete")
         elif reason not in (None, "empty", "noround"):
             failed.setdefault(entry[1], reason)
-    # gl fase 3 orizzonte 7 giorni: oggi/domani gia' completati in
-    # fase 2; ora round successivo (leghe settimanali) e giorni
-    # successivi (NBA/NHL/tennis/sci) entro la settimana, priorita'
-    # alle competizioni principali/vicine e rotazione per le altre
-    # cosi' nessuna resta affamata tra un refresh e l'altro. Budget
-    # con riserva loghi, pacing e breaker 429 invariati; cache
-    # mai-perdere accumula la copertura completa.
-    _horizon_end = int(time.time()) + 7 * 86400
-    def _fresh_max(label):
-        vals = [int(m["ts"]) for m in fresh if m["comp"] == label]
-        return max(vals) if vals else 0
-    try:
-        _cursor = int(float(st.get("matches_horizon_cursor") or 0))
-    except Exception:
-        _cursor = 0
-    _horizon = []
-    for _idx, entry in enumerate(_ordered):
-        label = entry[1]
-        if label not in _first_by_label and label not in ("Sci alpino", "Salto sci", "ATP", "WTA"):
-            continue
-        if _nearest.get(label, 1 << 62) > _horizon_end:
-            continue
-        if _fresh_max(label) >= _horizon_end and label not in ("NBA", "NHL", "ATP", "WTA"):
-            continue
-        _tier = 0 if label in _MATCHES_PRIORITY else 1
-        _rot = ((_idx - _cursor) % max(1, len(_ordered))) if _tier else _rank.get(label, 99)
-        _horizon.append((_tier, _rot, _nearest.get(label, 1 << 62), entry))
-    _horizon.sort(key=lambda x: (x[0], x[1], x[2]))
-    _horizon_attempted = 0
-    for _tier, _rot, _near_ts, entry in _horizon:
-        label = entry[1]
-        if label in ("ATP", "WTA", "Sci alpino", "Salto sci"):
-            _jobs = [dict(day_offset=_off) for _off in (1, 2, 3, 4, 5, 6)]
-        elif label == "NBA":
-            # probe gl: NBA intRound=0, eventsround vuoto; giornata
-            # per giornata e' l'unica copertura completa 7 giorni.
-            _jobs = [dict(day_offset=_off) for _off in (0, 1, 2, 3, 4, 5, 6)]
-        elif label == "NHL":
-            _jobs = [dict(round_offset=1)]
-        else:
-            _jobs = [dict(round_offset=1), dict(round_offset=2)]
-        for _job in _jobs:
-            if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS - 6:
-                break
-            if _fresh_max(label) >= _horizon_end and label not in ("NBA", "NHL", "ATP", "WTA"):
-                break
-            time.sleep(_MATCHES_PACING)
-            _horizon_attempted += 1
-            try:
-                got, reason = _matches_enrich_league(entry, _first_by_label.get(label) or {}, _get, **_job)
-            except Exception as e:
-                reason = _matches_fail_reason(e); got = []
-                if reason == "http429":
-                    _throttled[0] = True
-            if got:
-                _seen_h = {(m["ts"], m["teams"]) for m in fresh if m["comp"] == label}
-                fresh.extend([m for m in got if (m["ts"], m["teams"]) not in _seen_h])
-            elif reason not in (None, "empty", "noround"):
-                failed.setdefault(label + ":7d", reason)
-            # round/giorno vuoto oltre la settimana: stop per questa lega
-            if not got and _job.get("round_offset", 0) >= 1:
-                break
-        if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS - 6:
-            break
-    _next_cursor = (_cursor + max(1, _horizon_attempted)) % max(1, len(_ordered))
+    # gm fase 3 orizzonte 7 giorni date-first con ledger: domani di
+    # tutte le leghe prima dei giorni successivi; restanti dichiarati
+    # e completati dalla continuazione ogni ~15 minuti.
+    _meta = {}
+    for _entry in _ordered:
+        _f = _first_by_label.get(_entry[1]) or {}
+        _meta[_entry[1]] = {"round": _f.get("intRound") or 0,
+                            "season": str(_f.get("strSeason") or ""),
+                            "nearest": int(_nearest.get(_entry[1]) or 0)}
+    _fresh_max_map = {}
+    for _m in fresh:
+        _fresh_max_map[_m["comp"]] = max(_fresh_max_map.get(_m["comp"], 0), int(_m["ts"]))
+    _jobs = _matches_horizon_jobs(_ordered, _meta, _nearest, _ledger,
+                                  fresh_max=_fresh_max_map)
+    _horizon_attempted, _cov_remaining, _cov_thr, _cov_gaps = _matches_run_horizon_jobs(
+        _jobs, _first_by_label, _get, _calls, _MATCHES_MAX_CALLS - 6,
+        fresh, failed, _ledger)
+    if _cov_thr: _throttled[0] = True
+    _coverage = {"remaining": _cov_remaining, "gaps": _cov_gaps}
+    _next_cursor = 0
     # fr/ft: seconda fonte ufficiale (budget separato). Nel loop ft
     # gira prima e da sola; qui resta per chiamate dirette/force.
     if include_official:
@@ -8180,13 +8522,16 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
                             if _ev_norm(_ss) == _ev_norm(_side) and not _mm.get(_bb):
                                 _mm[_bb] = _badge
     merged = _matches_cap_cache(merged, now=now)
-    _audit = _matches_audit(merged, now=now, failed=failed, recon=_recon)
+    _audit = _matches_audit(merged, now=now, failed=failed, recon=_recon, coverage=_coverage)
     print("PARTITE AUDIT: " + _audit["summary"], flush=True)
     try:
         c = db()
         set_setting(c, "matches_auto_json", json.dumps(merged))
         _matches_audit_save(c, _audit)
         set_setting(c, "matches_horizon_cursor", str(_next_cursor))
+        set_setting(c, "matches_league_meta_json", json.dumps(_meta))
+        set_setting(c, "matches_coverage_ledger_json", json.dumps(_ledger))
+        set_setting(c, "matches_coverage_at", str(now))
         set_setting(c, "matches_auto_at", str(now))
         # fp: schema nuovo solo se fase 1 completa senza 429: un
         # parziale resta "stale" e viene riprovato con backoff,
@@ -8229,6 +8574,17 @@ def _matches_auto_loop():
                 _off_backoff = min(_off_backoff * 2, 3600)
             else:
                 _off_backoff = _MATCHES_OFFICIAL_RETRY
+            # gm: continuazione orizzonte (ledger) tra un refresh e
+            # l'altro finche le verifiche 7 giorni non sono complete
+            try:
+                _hz_saved, _hz_left = _matches_horizon_refresh()
+                if _hz_left >= 1000:
+                    _tsdb_wait_until = max(_tsdb_wait_until, time.time() + _MATCHES_429_WAIT)
+                    wait = min(wait, _MATCHES_429_WAIT)
+                elif _hz_left:
+                    wait = min(wait, _MATCHES_HORIZON_RETRY)
+            except BaseException:
+                pass
             if time.time() >= _tsdb_wait_until:
                 saved, failed_n = _matches_auto_refresh(force=force, include_official=False)
                 if failed_n >= 1000:
@@ -8240,6 +8596,11 @@ def _matches_auto_loop():
                     _backoff = min(_backoff * 2, 3600)
                 else:
                     force = False; _backoff = 900
+                    try:
+                        _c9 = db(); _g9 = int(float(get_settings(_c9).get("matches_coverage_gaps") or 0)); _c9.close()
+                        if _g9: wait = min(wait, _MATCHES_HORIZON_RETRY)
+                    except Exception:
+                        pass
             else:
                 wait = min(wait, max(60, int(_tsdb_wait_until - time.time())))
         except BaseException:
@@ -8540,7 +8901,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gl", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gm", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -10233,8 +10594,8 @@ SEGMENT_LABELS = {"all": "Tutti gli utenti", "customers": "Clienti (hanno compra
 _ann_last = {"v": None}
 
 def _announcements_load():
-    c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? AND (COALESCE(ends_at,0)=0 OR ends_at>?) ORDER BY pinned DESC, id DESC LIMIT 20", (int(time.time()), int(time.time()))).fetchall(); c.close()
-    out = {"announcements": [{"id": r["id"], "title": r["title"], "text": r["text"], "title_en": r["title_en"] or "", "text_en": r["text_en"] or "", "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
+    c = db(); rows = c.execute("SELECT id,title,text,title_en,text_en,pinned,created_at FROM announcements WHERE active=1 AND COALESCE(publish_at,0)<=? AND (COALESCE(ends_at,0)=0 OR ends_at>?) ORDER BY pinned DESC, id DESC LIMIT 20", (int(time.time()), int(time.time()))).fetchall(); _st = get_settings(c); c.close()
+    out = {"announcements": [{"id": r["id"], "title": _render_business_text(r["title"] or "", _st, "it"), "text": _render_business_text(r["text"] or "", _st, "it"), "title_en": _render_business_text(r["title_en"] or "", _st, "en"), "text_en": _render_business_text(r["text_en"] or "", _st, "en"), "pinned": r["pinned"], "created_at": r["created_at"]} for r in rows]}
     # La query e riuscita: zero annunci e la verita (ultimo eliminato o
     # disattivato). Uno stallo solleva un'eccezione e la cache SWR serve
     # la copia precedente: niente fallback che resusciti annunci morti.
@@ -10601,6 +10962,7 @@ def _daily_post_text(st, template_override=None, target_date=None, now=None):
     # fg: invio sempre lo stesso giorno -> dicitura sempre "oggi",
     # anche se il modello salvato diceva "domani" (vecchia sera prima)
     tpl = tpl.replace("Eventi di domani", "Eventi di oggi").replace("eventi di domani", "eventi di oggi")
+    tpl = _render_business_text(tpl, st or {}, "it")  # gm valori canonici
     text = tpl.replace("{data}", now.strftime("%d/%m/%Y")).replace("{ora}", _daily_now(now)[0].strftime("%H:%M"))
     if not ms:
         # nessun evento: riga compatta subito sotto il titolo, senza
@@ -31413,7 +31775,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gl): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gm): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -31790,7 +32152,7 @@ def _profile_load(cust):
                 if spent > 0:
                     _sg("renew", f"🎁 La prova gratuita di {r['product_name']} è terminata: abbonati dal negozio per continuare a guardare.", f"🎁 Your free {r['product_name']} trial has ended: subscribe from the shop to keep watching.", product_id=r["product_id"], plan_days=0, plan_label="")
                 else:
-                    _sg("renew", f"🎁 La prova gratuita di {r['product_name']} è terminata: abbonati con BENVENUTO10 (-10% sul primo acquisto).", f"🎁 Your free {r['product_name']} trial has ended: subscribe with BENVENUTO10 (-10% on your first purchase).", product_id=r["product_id"], plan_days=0, plan_label="")
+                    _sg("renew", _render_business_text(f"🎁 La prova gratuita di {r['product_name']} è terminata: abbonati con BENVENUTO10 (-10% sul primo acquisto).", _business_settings_cached(), "it"), _render_business_text(f"🎁 Your free {r['product_name']} trial has ended: subscribe with BENVENUTO10 (-10% on your first purchase).", _business_settings_cached(), "en"), product_id=r["product_id"], plan_days=0, plan_label="")
         elif r["status"] == "active" and 0 <= exp - now <= 5 * 86400:
             _dl = max(0, (exp - now) // 86400)
             _sg("renew", f"⏳ {r['product_name']} scade tra {_dl} {'giorno' if _dl == 1 else 'giorni'}: rinnova ora e conserva i giorni residui.", f"⏳ {r['product_name']} expires in {_dl} {'day' if _dl == 1 else 'days'}: renew now and keep your remaining days.", product_id=r["product_id"], plan_days=_sub_plan_days(r), plan_label=(r["plan_label"] if "plan_label" in r.keys() else ""))
@@ -31916,7 +32278,7 @@ def coupon_create(body: CouponIn, authorization: Optional[str] = Header(None), x
     except sqlite3.IntegrityError:
         c.close(); raise HTTPException(409, "Codice coupon già esistente")
     log_admin(c, admin["username"], "coupon_create", _code)
-    c.commit(); r = c.execute("SELECT * FROM coupons WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
+    _sync_welcome_coupon_mirror(c); c.commit(); r = c.execute("SELECT * FROM coupons WHERE id=?", (cur.lastrowid,)).fetchone(); c.close()
     _bust_lists()
     return dict(r)
 
@@ -31929,7 +32291,7 @@ def coupon_patch(cid: int, body: CouponIn, authorization: Optional[str] = Header
     c.execute("UPDATE coupons SET code=?,kind=?,value=?,expires_at=?,max_uses=?,max_per_customer=?,min_order_cents=?,active=?,first_order=?,public=? WHERE id=?",
               (_code, body.kind, body.value, _coupon_expiry_eod(body.expires_at), body.max_uses, body.max_per_customer, body.min_order_cents, int(body.active), int(body.first_order), int(body.public), cid))
     log_admin(c, admin["username"], "coupon_update", _code)
-    c.commit(); r = c.execute("SELECT * FROM coupons WHERE id=?", (cid,)).fetchone(); c.close()
+    _sync_welcome_coupon_mirror(c); c.commit(); r = c.execute("SELECT * FROM coupons WHERE id=?", (cid,)).fetchone(); c.close()
     _bust_lists()
     if not r: raise HTTPException(404, "Coupon non trovato")
     return dict(r)
@@ -31937,7 +32299,7 @@ def coupon_patch(cid: int, body: CouponIn, authorization: Optional[str] = Header
 @app.delete("/api/coupons/{cid}")
 def coupon_delete(cid: int, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "coupons")
-    c = db(); c.execute("DELETE FROM coupons WHERE id=?", (cid,))
+    c = db(); c.execute("DELETE FROM coupons WHERE id=?", (cid,)); _sync_welcome_coupon_mirror(c)
     log_admin(c, admin["username"], "coupon_delete", str(cid))
     c.commit(); c.close(); _bust_lists(); return {"ok": True}
 
@@ -32320,7 +32682,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gl", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gm", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -32332,7 +32694,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gl"
+    out["version"] = "20261214gm"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -32477,7 +32839,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gl", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gm", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
@@ -33036,8 +33398,10 @@ def admin_expiring_remind(sid: int, authorization: Optional[str] = Header(None),
             _cb = db(); _buyer = _is_buyer(_cb, r["customer_id"]); _cb.close()
             if _exp2 <= _now2:
                 _txt = (f"🎁 <b>Your free {_pname} trial has ended</b> ({fmt_date(_exp2)}).\nSubscribe from the shop to keep watching" + (": with BENVENUTO10 you get -10% on your first purchase!" if not _buyer else "!")) if _en else (f"🎁 <b>La tua prova gratuita di {_pname} è terminata</b> ({fmt_date(_exp2)}).\nAbbonati dal negozio per continuare a guardare" + (": con BENVENUTO10 hai il -10% sul primo acquisto!" if not _buyer else "!"))
+                _txt = _render_business_text(_txt, _business_settings_cached(), "en" if _en else "it")
             else:
                 _txt = (f"🎁 <b>Your free {_pname} trial is ending soon</b> ({fmt_date(_exp2)}).\nLike it? Subscribe from the shop" + (": with BENVENUTO10 you get -10% on your first purchase!" if not _buyer else " to keep watching!")) if _en else (f"🎁 <b>La tua prova gratuita di {_pname} sta per finire</b> ({fmt_date(_exp2)}).\nTi piace? Abbonati dal negozio" + (": con BENVENUTO10 hai il -10% sul primo acquisto!" if not _buyer else " per continuare a guardare!"))
+                _txt = _render_business_text(_txt, _business_settings_cached(), "en" if _en else "it")
             _sent = notify_telegram(r["telegram_id"], _txt, _kb)
         elif _exp2 <= _now2:
             _sent = notify_telegram(r["telegram_id"], f"⏰ <b>Your {_pname} expired on {fmt_date(_exp2)}</b>.\nRenew now to start watching again!" if _en else f"⏰ <b>Il tuo {_pname} è scaduto il {fmt_date(_exp2)}</b>.\nRinnova ora per tornare a guardare!", _kb)

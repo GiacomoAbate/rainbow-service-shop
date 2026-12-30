@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214gl") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214gm") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -498,12 +498,12 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     """
     if not _USERNAME_BACKFILL_LOCK.acquire(blocking=False):
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="already_running")
-        print(f"Username backfill fo (20261214gl): reason={reason} skipped_run=already_running", flush=True)
+        print(f"Username backfill fo (20261214gm): reason={reason} skipped_run=already_running", flush=True)
         return 0
     try:
         if not TOKEN:
             _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="no_token")
-            print(f"Username backfill fo (20261214gl): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
+            print(f"Username backfill fo (20261214gm): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
             return 0
         _chats = _backfill_chats()
         c = db()
@@ -684,7 +684,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
         _reason_txt = ",".join(f"{k}:{_reasons[k]}" for k in sorted(_reasons)) or "none"
         _USERNAME_BACKFILL_LAST.update(ok=True, candidates=len(_todo),
                                        checked_calls=_checked_calls, error="")
-        print(f"Username backfill fo (20261214gl): reason={reason} force={1 if force else 0} "
+        print(f"Username backfill fo (20261214gm): reason={reason} force={1 if force else 0} "
               f"candidates={len(_todo)} candidates_all={_candidates_all} chats={len(_chats)} "
               f"attempted={_attempted} checked_calls={_checked_calls} recovered={_found} "
               f"skipped={_skipped_candidates} remaining={_remaining} cleared_markers={_cleared} "
@@ -693,7 +693,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     except Exception as _e:
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0,
                                        error=type(_e).__name__)
-        print(f"Username backfill fo (20261214gl): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
+        print(f"Username backfill fo (20261214gm): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
         return 0
     finally:
         _USERNAME_BACKFILL_LOCK.release()
@@ -1189,9 +1189,53 @@ def _canon_status_bot(v):
     v = str(v or '').strip()
     return _LEGACY_STATUS_BOT.get(v, v)
 
+
+# gm: stessi valori canonici dello shop nei testi bot (FAQ/welcome).
+# Settings VIP/referral + specchio coupon welcome_coupon_*.
+def _eur_text(cents, lang="it"):
+    try: cents = int(float(cents or 0))
+    except Exception: cents = 0
+    if cents % 100 == 0:
+        return ("€%d" % (cents // 100)) if lang == "en" else ("%d€" % (cents // 100))
+    v = "%.2f" % (cents / 100.0)
+    return ("€" + v) if lang == "en" else (v.replace(".", ",") + "€")
+
+def _render_business_text(text, st, lang="it"):
+    if not text: return text or ""
+    st = st or {}
+    def _i(k, d):
+        try: return int(float(st.get(k) or d))
+        except Exception: return d
+    amt = r"(?:€\s*)?\d+(?:[.,]\d{1,2})?\s*€?"
+    out = text
+    vip_it = ("Silver da %s di spesa (%d%% di sconto), Gold da %s (%d%%), Platinum da %s (%d%%)") % (
+        _eur_text(_i("vip_silver_cents", 5000)), _i("vip_silver_pct", 5),
+        _eur_text(_i("vip_gold_cents", 15000)), _i("vip_gold_pct", 10),
+        _eur_text(_i("vip_platinum_cents", 50000)), _i("vip_platinum_pct", 15))
+    vip_en = ("Silver from %s spent (%d%% off), Gold from %s (%d%%), Platinum from %s (%d%%)") % (
+        _eur_text(_i("vip_silver_cents", 5000), "en"), _i("vip_silver_pct", 5),
+        _eur_text(_i("vip_gold_cents", 15000), "en"), _i("vip_gold_pct", 10),
+        _eur_text(_i("vip_platinum_cents", 50000), "en"), _i("vip_platinum_pct", 15))
+    out = re.sub(r"Silver\s+da\s+" + amt + r"\s+di\s+spesa\s*\(\d+%\s+di\s+sconto\)\s*,\s*Gold\s+da\s+" + amt + r"\s*\(\d+%\)\s*,\s*Platinum\s+da\s+" + amt + r"\s*\(\d+%\)", vip_it, out, flags=re.I)
+    out = re.sub(r"Silver\s+from\s+" + amt + r"\s+spent\s*\(\d+%\s+off\)\s*,\s*Gold\s+from\s+" + amt + r"\s*\(\d+%\)\s*,\s*Platinum\s+from\s+" + amt + r"\s*\(\d+%\)", vip_en, out, flags=re.I)
+    r_it = _eur_text(_i("referral_amount_cents", 100)); r_en = _eur_text(_i("referral_amount_cents", 100), "en")
+    out = re.sub(amt + r"\s+per\s+te\s+e\s+" + amt + r"\s+per\s+(?:lui|lei|il\s+tuo\s+amico)", r_it + " per te e " + r_it + " per lui", out, flags=re.I)
+    out = re.sub(amt + r"\s+for\s+you\s+and\s+" + amt + r"\s+for\s+(?:them|him|her|your\s+friend)", r_en + " for you and " + r_en + " for them", out, flags=re.I)
+    code = str(st.get("welcome_coupon_code") or "BENVENUTO10")
+    if str(st.get("welcome_coupon_active", "1")) == "1":
+        val = _eur_text(_i("welcome_coupon_value", 10), lang) if st.get("welcome_coupon_kind") == "fixed" else "%d%%" % _i("welcome_coupon_value", 10)
+        out = re.sub(r"(" + re.escape(code) + r"(?:</b>)?[^.\n]{0,48}?)-?\d+(?:[.,]\d+)?\s*%",
+                     lambda m: m.group(1) + val, out, flags=re.I)
+        out = re.sub(r"-?\d+(?:[.,]\d+)?\s*%\s+(?:di\s+sconto\s+)?(?:sul|sullo)\s+primo\s+(?:ordine|acquisto)([^.\n]*?con\s+)" + re.escape(code),
+                     lambda m: val + " sul primo ordine" + m.group(1) + code, out, flags=re.I)
+    else:
+        out = re.sub(r"[^.\n!]*" + re.escape(code) + r"[^.\n!]*[.!]\s*", "", out, flags=re.I)
+    return out
+
 def faq_blocks(user):
     _st = settings(); _en = lang_of(user) == "en"
     _faq = (_st.get("faq_text_en") if _en and (_st.get("faq_text_en") or "").strip() else _st.get("faq_text")) or ""
+    _faq = _render_business_text(_faq, _st, "en" if _en else "it")
     out = []
     for b in _faq.split("\n\n"):
         ls = [x for x in b.strip().split("\n") if x.strip()]
@@ -1250,8 +1294,10 @@ def welcome_caption(user):
     _st = settings()
     maint = ""
     try:
-        _c = db(); _w = _c.execute("SELECT code FROM coupons WHERE code='BENVENUTO10' AND active=1").fetchone(); _c.close()
-        if _w: maint += ("\n\n🎟️ <b>10% off your first order (on streaming services)</b> with code <b>BENVENUTO10</b>" if lang_of(user) == "en" else "\n\n🎟️ <b>-10% sul primo ordine (sui servizi streaming)</b> con il codice <b>BENVENUTO10</b>")
+        _c = db(); _w = _c.execute("SELECT code,kind,value FROM coupons WHERE code='BENVENUTO10' AND active=1").fetchone(); _c.close()
+        if _w:
+            _wv = _eur_text(_w["value"], lang_of(user)) if _w["kind"] == "fixed" else "%d%%" % int(_w["value"])
+            maint += (("\n\n🎟️ <b>%s off your first order (on streaming services)</b> with code <b>BENVENUTO10</b>" % _wv) if lang_of(user) == "en" else ("\n\n🎟️ <b>-%s sul primo ordine (sui servizi streaming)</b> con il codice <b>BENVENUTO10</b>" % _wv))
         _st = settings()
         if _st.get("promo_enabled") == "1" and int(time.time()) <= int(_st.get("promo_until") or 0):
             _pct = int(_st.get("promo_pct") or 0)
@@ -1722,8 +1768,8 @@ def handle_callback(cq):
         except Exception:
             _rows = []
         _ena = lang_of(user) == "en"
-        def _at(r): return (r["title_en"] if _ena and r["title_en"] else r["title"]) or ("Announcement" if _ena else "Annuncio")
-        def _ax(r): return (r["text_en"] if _ena and r["text_en"] else r["text"]) or ""
+        def _at(r): return _render_business_text((r["title_en"] if _ena and r["title_en"] else r["title"]) or ("Announcement" if _ena else "Annuncio"), settings(), "en" if _ena else "it")
+        def _ax(r): return _render_business_text((r["text_en"] if _ena and r["text_en"] else r["text"]) or "", settings(), "en" if _ena else "it")
         if _rows:
             import app as _app2
             _txt = ("📢 <b>Announcements</b>\n\n" if _ena else "📢 <b>Annunci</b>\n\n") + "\n\n".join(("📌 " if r["pinned"] else "") + f"<b>{html.escape(_at(r))}</b>\n{_app2.fmt_to_html(_ax(r))}" for r in _rows)
