@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gm"
+_REF_CARD_VERSION = "20261214gn"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gm): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gn): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gm): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gn): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gm): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gn): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5168,7 +5168,7 @@ def _public_settings(st):
     out.pop("matches_auto_json", None)
     out.pop("matches_auto_schema", None)
     for _k in ("matches_official_at","matches_official_day","matches_official_schema","matches_official_version","matches_official_failed","matches_audit_at","matches_audit_day","matches_audit_summary","matches_audit_json","matches_horizon_cursor"): out.pop(_k, None)
-    out.pop("daily_post_channel", None); out.pop("daily_post_known_chats", None); out.pop("daily_post_last_date", None); out.pop("daily_post_template", None); out.pop("daily_post_style", None); out.pop("daily_post_lead_hours", None)
+    out.pop("daily_post_channel", None); out.pop("daily_post_known_chats", None); out.pop("daily_post_last_date", None); out.pop("daily_post_template", None); out.pop("daily_post_style", None); out.pop("daily_post_lead_hours", None); out.pop("daily_post_status_json", None); out.pop("daily_post_status_summary", None); out.pop("daily_post_status_signature", None); out.pop("daily_post_status_at", None)
     for _k in ("matches_league_meta_json", "matches_coverage_ledger_json",
                "matches_coverage_gaps", "matches_coverage_at"):
         out.pop(_k, None)
@@ -5197,6 +5197,10 @@ def settings(authorization: Optional[str] = Header(None), x_telegram_init_data: 
             _full = _load()
             _resp_cache["settings"] = (time.time(), _full)
             _shown = dict(_full)
+            try:
+                _shown["daily_post_status_summary"] = _daily_post_status(_full)["summary"]
+            except Exception:
+                pass
             for _k in ("faq_text", "support_text", "payment_text"):
                 if _shown.get(_k): _shown[_k] = _render_business_text(str(_shown[_k]), _full, "it")
             for _k in ("faq_text_en", "support_text_en", "payment_text_en"):
@@ -8901,7 +8905,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gm", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gn", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -8978,6 +8982,15 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
     for _k in _vip_keys:
         if _k in data and str(_st_saved.get(_k)) != str(data[_k]):
             raise HTTPException(503, "Salvataggio soglie VIP non confermato: riprova")
+    # gn: configurazione post verificata in readback (enabled/canale/
+    # ora/anticipo/stile), mai salvataggio silenziosamente perso.
+    for _k in ("daily_post_enabled", "daily_post_channel", "daily_post_hour",
+               "daily_post_lead_hours", "daily_post_style"):
+        if _k in data and str(_st_saved.get(_k) or "") != str(data[_k] or ""):
+            raise HTTPException(503, f"Salvataggio post giornaliero non confermato ({_k}): riprova")
+    if any(_k.startswith("daily_post_") for _k in data):
+        try: _daily_post_observe(_daily_post_status(_st_saved))
+        except Exception: pass
     _cache_bust("settings")
     _bust_lists()
     _resp_cache["settings"] = (time.time(), _st_saved)
@@ -31118,12 +31131,18 @@ def _daily_claim(c, today, force=False, actor="sistema", payload=None, parts_tot
             return {"claimed_at": _now, "parts_total": _total, "parts_sent": 0,
                     "part_inflight": -1, "attempts": 1, "payload": payload or {}}
         return None
-    # automatico: ripresa parziale sicura
+    # gn: no_events non e' un invio: se un refresh tardivo aggiunge
+    # eventi rimasti, il set parte con snapshot fresco. failed con
+    # 0 parti idem (caller sostituisce snapshot); parziale riprende.
     _row = c.execute(
-        "UPDATE daily_post_claims SET state='sending', claimed_at=?, actor=?, attempts=attempts+1 "
-        "WHERE target_date=? AND (state='failed' OR (state='sending' AND claimed_at<? AND part_inflight<0)) "
+        "UPDATE daily_post_claims SET state='sending', claimed_at=?, actor=?, attempts=attempts+1, "
+        "parts_total=CASE WHEN state='no_events' THEN ? ELSE parts_total END, "
+        "parts_sent=CASE WHEN state='no_events' THEN 0 ELSE parts_sent END, "
+        "part_inflight=CASE WHEN state='no_events' THEN -1 ELSE part_inflight END, "
+        "payload=CASE WHEN state='no_events' THEN ? ELSE payload END "
+        "WHERE target_date=? AND (state IN ('failed','no_events') OR (state='sending' AND claimed_at<? AND part_inflight<0)) "
         "RETURNING claimed_at,parts_total,parts_sent,part_inflight,attempts,payload",
-        (_now, _actor, today, _now - 900)).fetchone()
+        (_now, _actor, _total, _payload, today, _now - 900)).fetchone()
     if _row:
         c.commit()
         try:
@@ -31140,7 +31159,7 @@ def _daily_claim(c, today, force=False, actor="sistema", payload=None, parts_tot
     c.commit()
     return None
 
-def _daily_claim_progress(today, claim, parts_sent=None, part_inflight=None, payload=None):
+def _daily_claim_progress(today, claim, parts_sent=None, part_inflight=None, payload=None, parts_total=None):
     """Aggiorna progresso solo del proprio claim. claimed_at fa da
     token e viene rinnovato a ogni parte (heartbeat anti-stale)."""
     if not claim:
@@ -31156,6 +31175,8 @@ def _daily_claim_progress(today, claim, parts_sent=None, part_inflight=None, pay
         if payload is not None:
             _sets.append("payload=?"); _args.append(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
             claim["payload"] = payload
+        if parts_total is not None:
+            _sets.append("parts_total=?"); _args.append(max(1, min(_DAILY_POSTER_MAX_PARTS, int(parts_total))))
         _args += [today, int(claim["claimed_at"])]
         _row = c.execute(f"UPDATE daily_post_claims SET {','.join(_sets)} WHERE target_date=? AND claimed_at=? AND state='sending' RETURNING claimed_at",
                          tuple(_args)).fetchone()
@@ -31165,6 +31186,7 @@ def _daily_claim_progress(today, claim, parts_sent=None, part_inflight=None, pay
         claim["claimed_at"] = _now
         if parts_sent is not None: claim["parts_sent"] = int(parts_sent)
         if part_inflight is not None: claim["part_inflight"] = int(part_inflight)
+        if parts_total is not None: claim["parts_total"] = max(1, min(_DAILY_POSTER_MAX_PARTS, int(parts_total)))
         return True
     except Exception:
         return False
@@ -31202,22 +31224,174 @@ def _daily_part_captions(text, target_date, parts_total):
             out.append(f"📅 <b>Eventi di oggi — {_d}</b>\n🧩 <b>Parte {i + 1}/{parts_total}</b>")
     return out
 
+
+# gn: diagnosi esplicita post giornaliero. Il 30/12 il post delle
+# 07:30 non e' arrivato e nei log non c'era traccia: loop e ritorni
+# anticipati (spento/canale/last_date/no_events/claim) erano muti.
+# Ora ogni decisione ha stato canonico persistito, log server dedotto
+# per firma e riepilogo Admin; il claim resta l'unica autorita' anti-
+# doppione e il recupero stesso giorno usa gli eventi ancora futuri.
+_daily_status_seen = {}
+
+def _daily_known_chats(st):
+    try:
+        _known = json.loads((st or {}).get("daily_post_known_chats") or "[]")
+    except Exception:
+        _known = []
+    out = []
+    for _x in _known if isinstance(_known, list) else []:
+        if isinstance(_x, dict) and str(_x.get("id") or "").strip():
+            if str(_x.get("status") or "") not in ("left", "kicked"):
+                out.append(_x)
+        elif isinstance(_x, (str, int)) and str(_x).strip():
+            out.append({"id": str(_x), "title": "", "type": "", "username": "", "status": ""})
+    return out
+
+def _daily_resolve_channel(st):
+    """Canale configurato; se manca/non valido e il bot conosce UN
+    solo gruppo idoneo, lo adotta (recupero config persa, mai scelta
+    tra piu' gruppi). Ritorna (canale, errore, sorgente, noti)."""
+    _known = _daily_known_chats(st)
+    _ch, _err = _normalize_daily_channel((st or {}).get("daily_post_channel") or "")
+    if _ch:
+        return _ch, None, "config", _known
+    _admin = [_x for _x in _known if str(_x.get("status") or "") in ("administrator", "creator")]
+    _cand = _admin if len(_admin) == 1 else (_known if len(_known) == 1 else [])
+    if len(_cand) == 1:
+        _cid, _cerr = _normalize_daily_channel(_cand[0].get("id"))
+        if _cid:
+            return _cid, None, "known_adopted", _known
+    return "", _err, "missing" if not str((st or {}).get("daily_post_channel") or "").strip() else "invalid", _known
+
+def _daily_post_status(st=None, now=None, claim="__load__"):
+    _now, _tz = _daily_now(now)
+    if st is None:
+        c = db(); st = get_settings(c); c.close()
+    _today = _now.date().isoformat()
+    _sc = _daily_schedule(st, _now)[0]
+    _channel, _ch_err, _source, _known = _daily_resolve_channel(st)
+    if claim == "__load__":
+        claim = None
+        try:
+            c = db(); _daily_claim_table(c); claim = _daily_claim_row(c, _today); c.close()
+        except Exception:
+            claim = None
+    _claim_state = str((claim or {}).get("state") or "")
+    _enabled = str(st.get("daily_post_enabled") or "0") == "1"
+    _due = _sc["due"]; _first = _sc["first"]
+    # gn: dovuto agganciato. Se alle 07:30 era dovuto e poi il primo
+    # evento rimasto cambia, lo stato/recupero non sposta il dovuto
+    # alle 09:00 fingendo che non fosse ancora ora.
+    try:
+        _old_status = json.loads(st.get("daily_post_status_json") or "{}")
+        if isinstance(_old_status, dict) and _old_status.get("date") == _today and _old_status.get("due"):
+            import datetime as _dt2
+            _old_due = _dt2.datetime.fromisoformat(str(_old_status["due"]))
+            if _old_due.tzinfo is None: _old_due = _old_due.replace(tzinfo=_tz)
+            if _old_due < _due and _now >= _old_due:
+                _due = _old_due
+    except Exception:
+        pass
+    if not _enabled:
+        _reason, _msg = "off", "post automatico spento in Admin"
+    elif _ch_err:
+        _reason, _msg = "channel_invalid", _ch_err
+    elif not _channel:
+        _reason = "channel_missing"
+        _msg = ("gruppo non configurato" + (f" ({len(_known)} rilevati: scegline uno in Admin)" if _known else " e nessun gruppo rilevato dal bot"))
+    elif _claim_state == "sent":
+        _reason, _msg = "sent", "set di oggi gia' inviato"
+    elif _claim_state == "unknown":
+        _reason, _msg = "unknown", "esito invio ignoto: non rimando per evitare doppioni, controlla il gruppo"
+    elif _claim_state == "sending":
+        _reason, _msg = "sending", "invio in corso o claim recente"
+    elif _claim_state == "failed":
+        _reason, _msg = "failed_retry", "invio fallito: riprendo dalle parti mancanti"
+    elif _sc["events"] <= 0:
+        _reason, _msg = "no_events", "nessun evento diurno rimasto oggi"
+    elif _now < _due:
+        _reason, _msg = "scheduled", "programmato"
+    elif (_now - _due).total_seconds() > 900:
+        _reason, _msg = "due_recovery", "orario dovuto passato: recupero con gli eventi rimasti"
+    else:
+        _reason, _msg = "due", "orario dovuto raggiunto"
+    _summary = (f"Post eventi {_now.strftime('%d/%m')}: {_msg} · dovuto {_due.strftime('%H:%M')}"
+                + (f" · primo diurno {_first.strftime('%H:%M')}" if _first else "")
+                + f" · {_sc['events']} eventi · {_sc['parts']} parti"
+                + (f" · gruppo {_channel}" if _channel else "")
+                + (f" · claim {_claim_state} {int((claim or {}).get('parts_sent') or 0)}/{int((claim or {}).get('parts_total') or 0)}" if _claim_state else " · nessun claim")
+                + f" · ultimo {_now.strftime('%H:%M')}")
+    return {"date": _today, "reason": _reason, "message": _msg, "summary": _summary,
+            "enabled": _enabled, "channel": _channel, "channel_source": _source,
+            "channel_error": _ch_err or "", "known_chats": len(_known),
+            "due": _due.isoformat(), "due_hm": _due.strftime("%H:%M"),
+            "first": _first.isoformat() if _first else "", "first_hm": _first.strftime("%H:%M") if _first else "",
+            "events": int(_sc["events"]), "parts": int(_sc["parts"]), "part_sizes": _sc.get("part_sizes") or [],
+            "claim_state": _claim_state, "parts_sent": int((claim or {}).get("parts_sent") or 0),
+            "parts_total": int((claim or {}).get("parts_total") or 0),
+            "attempts": int((claim or {}).get("attempts") or 0),
+            "last_date": str(st.get("daily_post_last_date") or ""),
+            "checked_at": int(_now.timestamp())}
+
+def _daily_post_observe(status, admin_log=False):
+    """Log server una volta per firma + stato persistito per Admin.
+    Mai spam a ogni giro del loop, mai silenzio su un blocco."""
+    if not isinstance(status, dict):
+        return status
+    _sig = "|".join(str(status.get(_k) or "") for _k in
+                    ("date", "reason", "channel", "due_hm", "events", "parts", "claim_state", "parts_sent", "parts_total"))
+    status["signature"] = _sig
+    if _daily_status_seen.get("sig") == _sig:
+        return status
+    _daily_status_seen["sig"] = _sig
+    print(f"DAILY POST STATUS {status.get('summary')} reason={status.get('reason')}", flush=True)
+    try:
+        c = db(); _old = get_settings(c)
+        if str(_old.get("daily_post_status_signature") or "") != _sig:
+            set_setting(c, "daily_post_status_json", json.dumps(status, ensure_ascii=False))
+            set_setting(c, "daily_post_status_summary", status.get("summary") or "")
+            set_setting(c, "daily_post_status_signature", _sig)
+            set_setting(c, "daily_post_status_at", str(int(time.time())))
+            c.commit()
+        c.close(); _cache_bust("settings")
+    except Exception as _e:
+        print(f"DAILY POST STATUS persist failed: {_e!r}", flush=True)
+    if admin_log:
+        _log_event("sistema", "daily_post_status", status.get("summary") or "")
+    return status
+
 def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=None):
     c = db()
     try:
         st = get_settings(c)
-        if str(st.get("daily_post_enabled") or "0") != "1" and not force: return {"ok": False, "skipped": "off"}
-        channel, _ch_err = _normalize_daily_channel(st.get("daily_post_channel") or "")
-        if _ch_err: return {"ok": False, "error": "channel_invalid", "message": _ch_err}
-        if not channel: return {"ok": False, "error": "channel_missing",
-                                 "message": "Inserisci prima il canale/gruppo (o scegli quello rilevato dal bot) e salva."}
+        _current0, _tz0 = _daily_now(now)
+        if str(st.get("daily_post_enabled") or "0") != "1" and not force:
+            _daily_post_observe(_daily_post_status(st, now=_current0), admin_log=_current0.hour >= _DAILY_POST_EARLIEST_HOUR)
+            return {"ok": False, "skipped": "off", "message": "Post automatico spento in Admin."}
+        channel, _ch_err, _ch_source, _known = _daily_resolve_channel(st)
+        if _ch_source == "known_adopted":
+            # gn recupero config: un solo gruppo noto idoneo -> adottato
+            # e salvato, con log; mai scelta tra piu' gruppi.
+            set_setting(c, "daily_post_channel", channel); c.commit(); _cache_bust("settings")
+            st["daily_post_channel"] = channel
+            print(f"DAILY POST channel adopted from known chats: {channel}", flush=True)
+            _log_event("sistema", "daily_post_channel_adopted", f"gruppo post giornaliero adottato dal rilevamento bot: {channel}")
+        if _ch_err:
+            _daily_post_observe(_daily_post_status(st, now=_current0), admin_log=True)
+            return {"ok": False, "error": "channel_invalid", "message": _ch_err}
+        if not channel:
+            _daily_post_observe(_daily_post_status(st, now=_current0), admin_log=True)
+            return {"ok": False, "error": "channel_missing",
+                    "message": "Inserisci prima il canale/gruppo (o scegli quello rilevato dal bot) e salva."}
         _current, _tz = _daily_now(now)
         # gl: post sempre dello stesso giorno al mattino; target
         # futuro riportato a oggi, mai sera prima/domani.
         _today_iso = _current.date().isoformat()
         today = str(target_date or _today_iso)
         if today > _today_iso: today = _today_iso
-        if not force and str(st.get("daily_post_last_date") or "") >= today: return {"ok": False, "skipped": "already"}
+        # gn: daily_post_last_date NON blocca piu' da solo (poteva
+        # restare oggi da no_events/prova e saltare il set in silenzio):
+        # decide solo il claim atomico sent/unknown/sending/failed.
         ms, _target_dt, _tz2 = _daily_events(st, today, now=_current)
         text, n = _daily_post_text(st, target_date=today, now=_current)
         _parts, _extra = _daily_poster_parts(ms)
@@ -31235,11 +31409,13 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
                 _old_payload = {}
             if not (str(_old.get("state") or "") in ("failed", "sending")
                     and isinstance(_old_payload, dict) and _old_payload.get("events")):
+                print(f"DAILY POST SKIP no_events date={today}", flush=True)
                 return {"ok": False, "skipped": "no_events", "events": 0, "target_date": today,
                         "message": "Nessun evento rimasto oggi: nessun post inviato nel gruppo."}
             _claim = _daily_claim(c, today, force=force, actor=actor, payload=_old_payload,
                                   parts_total=int(_old.get("parts_total") or 1))
             if not _claim:
+                print(f"DAILY POST SKIP already date={today} claim={_old.get('state')}", flush=True)
                 return {"ok": False, "skipped": "already", "target_date": today,
                         "message": "Post per questo giorno gia inviato o in invio: nessun doppione mandato."}
             _payload = _old_payload; _parts = []; _extra = int(_payload.get("extra") or 0)
@@ -31254,6 +31430,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
         if _claim is None:
             _claim = _daily_claim(c, today, force=force, actor=actor, payload=_payload, parts_total=len(_parts))
         if not _claim:
+            print(f"DAILY POST SKIP already date={today}", flush=True)
             return {"ok": False, "skipped": "already", "target_date": today,
                     "message": "Post per questo giorno gia inviato o in invio: nessun doppione mandato."}
     finally: c.close()
@@ -31274,7 +31451,42 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             _extra = int(_payload.get("extra") or 0)
         n = int(_payload.get("total_events") or len(_events))
     _parts_total = max(1, min(_DAILY_POSTER_MAX_PARTS, int(_claim.get("parts_total") or len(_parts))))
+    # gn recupero stesso giorno: ripresa con 0 parti -> snapshot fresco
+    # degli eventi rimasti (mai poster con eventi gia' iniziati); ripresa
+    # parziale -> parti non inviate filtrate al futuro, confini/totali
+    # originali conservati (parte svuotata saltata senza doppioni).
+    if int(_claim.get("attempts") or 1) > 1 and not force:
+        if int(_claim.get("parts_sent") or 0) == 0 and ms:
+            _parts, _extra = _daily_poster_parts(ms)
+            _parts_total = max(1, len(_parts))
+            _payload = {"channel": channel, "style": _payload.get("style") or st.get("daily_post_style") or "neon",
+                        "text": text, "events": [dict(m) for part in _parts for m in part],
+                        "part_sizes": [len(part) for part in _parts], "extra": int(_extra),
+                        "total_events": int(n)}
+            _daily_claim_progress(today, _claim, payload=_payload, parts_total=_parts_total)
+            print(f"DAILY POST RECOVERY fresh snapshot date={today} events={n} parts={_parts_total}", flush=True)
+        elif int(_claim.get("parts_sent") or 0) > 0:
+            _cut = int(_current.timestamp()) + 1
+            _before = sum(len(_part) for _part in _parts[int(_claim.get("parts_sent") or 0):])
+            _parts = [_part if _i < int(_claim.get("parts_sent") or 0)
+                      else [m for m in _part if int(m.get("ts") or 0) >= _cut]
+                      for _i, _part in enumerate(_parts)]
+            _after = sum(len(_part) for _part in _parts[int(_claim.get("parts_sent") or 0):])
+            if _after != _before:
+                print(f"DAILY POST RECOVERY filtered past events date={today} {_before}->{_after}", flush=True)
+            if _after <= 0:
+                _daily_claim_finish(today, _claim, "sent")
+                _log_event(actor, "daily_post_sent", f"eventi {today}: parti rimaste scadute, nessun evento futuro da inviare")
+                return {"ok": True, "skipped": "remaining_expired", "events": n, "channel": channel,
+                        "target_date": today, "parts": _parts_total,
+                        "parts_sent": int(_claim.get("parts_sent") or 0),
+                        "message": "Eventi rimasti gia' iniziati: nessun post tardivo inviato."}
+            _payload["events"] = [dict(m) for part in _parts for m in part]
+            _payload["part_sizes"] = [len(part) for part in _parts]
+            _daily_claim_progress(today, _claim, payload=_payload)
     _parts = _parts[:_parts_total]
+    while len(_parts) < _parts_total:
+        _parts.append([])
     _captions = _daily_part_captions(text, today, _parts_total)
     _style = str(_payload.get("style") or st.get("daily_post_style") or "neon")
     _detail = {}
@@ -31299,15 +31511,19 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
     # iniziato e poi scoperto non generabile a meta'.
     _pngs = []
     for _i, _part in enumerate(_parts):
+        if not _part:
+            _pngs.append(b"")  # parte scaduta in recupero: saltata
+            continue
         _pngs.append(_daily_collage_png(st, style=_style, target_date=today, now=_current,
                                         events_override=_part, part_index=_i,
                                         part_total=_parts_total,
                                         extra=_extra if _i == _parts_total - 1 else 0))
-    if any(not _png for _png in _pngs):
+    if any(_part and not _png for _part, _png in zip(_parts, _pngs)):
         # Retry automatico limitato; poi un solo testo con pulsanti
         # (mai post perso, mai parti foto incomplete).
         if not force and int(_claim.get("attempts") or 1) < 3 and int(_claim.get("parts_sent") or 0) == 0:
             _daily_claim_finish(today, _claim, "failed")
+            print(f"DAILY POST SKIP poster_retry date={today} attempts={_claim.get('attempts')}", flush=True)
             return {"ok": False, "skipped": "poster_retry", "events": n, "target_date": today,
                     "parts": _parts_total, "parts_sent": 0,
                     "message": "Locandina non generata: riprovo automaticamente."}
@@ -31319,6 +31535,12 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
         _pngs = [None]; _parts_total = 1; _captions = [text]
     _ok = True; _unknown = False
     for _i in range(int(_claim.get("parts_sent") or 0), _parts_total):
+        if _i < len(_parts) and not _parts[_i]:
+            if not _daily_claim_progress(today, _claim, parts_sent=_i + 1, part_inflight=-1):
+                _ok = False; _unknown = True
+                _detail = {"code": None, "description": "progresso claim non salvato", "parameters": {}, "unknown": True}
+                break
+            continue
         if not _daily_claim_progress(today, _claim, part_inflight=_i):
             _ok = False; _unknown = True
             _detail = {"code": None, "description": "progresso claim non salvato", "parameters": {}, "unknown": True}
@@ -31366,6 +31588,10 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
         print(f"DAILY POST OK chat={channel} events={n} parts={_parts_total}", flush=True)
         _log_event(actor, "daily_post_test" if force else "daily_post_sent",
                    f"eventi {today} · {n} eventi · {_parts_total} post · stile {_style}")
+    try:
+        _daily_post_observe(_daily_post_status(now=_current))
+    except Exception:
+        pass
     return _out
 
 
@@ -31419,7 +31645,10 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
                "events": _sc["events"], "parts": _sc.get("parts", 0),
                "part_sizes": _sc.get("part_sizes", []), "lead_hours": _sc["lead_hours"]} for _sc in _sched_raw]
     _td = _dt.date.fromisoformat(_target)
+    _status = _daily_post_status(st, now=_now)
+    _daily_post_observe(_status)
     return {"ok": True, "events": n, "text": plain, "captions": _plain_captions,
+            "status": _status, "status_summary": _status["summary"],
             "parts": len(_parts), "part_sizes": [len(_p) for _p in _parts], "extra": _extra,
             "photo": bool(_imgs), "images": _imgs, "image_parts": _img_parts,
             "style": str(st.get("daily_post_style") or "neon"), "schedule": _sched,
@@ -31452,54 +31681,66 @@ def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Head
         _db_retry(_save_upd); _cache_bust("settings")
     if _upd:
         _log_event(admin["username"], "daily_post_config", "configurazione post giornaliero aggiornata: " + ", ".join(sorted(_upd.keys())))
+    print(f"DAILY POST TEST requested by {admin['username']}", flush=True)
     out = _send_daily_post(force=True, actor=admin["username"])
     if not out.get("ok"):
         raise HTTPException(400, out.get("message") or "Invio non riuscito: controlla canale/gruppo e permessi del bot")
     return out
 
+def _daily_post_tick(now=None):
+    """gn: un giro del trigger, testabile. Ritorna stato+sleep+esito.
+    Nessun ramo muto: off/canale/no_events/claim/due/recupero finiscono
+    in DAILY POST STATUS (dedotto) e, dopo il dovuto, nel Log Admin."""
+    c = db(); st = get_settings(c); c.close()
+    _now, _tz = _daily_now(now)
+    _today = _now.date().isoformat()
+    _status = _daily_post_status(st, now=_now)
+    _due = _daily_schedule(st, _now)[0]["due"]
+    _after_due = _now >= _due
+    _daily_post_observe(_status, admin_log=_after_due and _status["reason"] not in ("sent",))
+    if _status["reason"] in ("off", "channel_missing", "channel_invalid", "sent", "unknown"):
+        return {"status": _status, "sleep": 300 if _after_due else max(30, min(600, int((_due - _now).total_seconds()) + 2))}
+    if not _after_due:
+        return {"status": _status, "sleep": max(30, min(600, int((_due - _now).total_seconds()) + 2))}
+    # Dovuto raggiunto/passato: refresh ufficiali, poi ricalcola.
+    # Se il refresh sposta il primo evento, il dovuto gia' raggiunto
+    # resta agganciato per oggi (niente rinvio silenzioso alle 09:00
+    # dopo un dovuto 07:30): recupero con gli eventi rimasti.
+    if _matches_official_due(st):
+        print(f"DAILY POST DUE refresh date={_today} due={_status['due_hm']} events={_status['events']}", flush=True)
+        _matches_official_refresh(reason="daily_post")
+        c = db(); st = get_settings(c); c.close()
+        _now, _tz = _daily_now(now)
+        _status = _daily_post_status(st, now=_now)
+        _daily_post_observe(_status, admin_log=_status["reason"] not in ("sent", "scheduled"))
+    if _status["reason"] in ("off", "channel_missing", "channel_invalid", "sent", "unknown", "sending"):
+        return {"status": _status, "sleep": 300}
+    if _status["events"] > 0 or _status["reason"] == "failed_retry":
+        print(f"DAILY POST TRIGGER date={_today} reason={_status['reason']} events={_status['events']} parts={_status['parts']} channel={_status['channel']}", flush=True)
+        _out = _send_daily_post(force=False, target_date=_today, now=_now)
+        print(f"DAILY POST TICK RESULT date={_today} ok={_out.get('ok')} skipped={_out.get('skipped') or ''} error={_out.get('error') or ''} parts={_out.get('parts_sent')}/{_out.get('parts')}", flush=True)
+        _status2 = _daily_post_status(now=_now)
+        _daily_post_observe(_status2, admin_log=not _out.get("ok"))
+        return {"status": _status2, "sleep": 300, "result": _out}
+    # no_events dopo dovuto: nessun claim, riprova (refresh tardivo)
+    return {"status": _status, "sleep": 300}
+
 def _daily_post_loop():
+    print("DAILY POST LOOP START gn", flush=True)
     while True:
-        _sleep = 600
+        _sleep = 300
         try:
-            c = db(); st = get_settings(c); c.close()
-            if str(st.get("daily_post_enabled") or "0") == "1" and str(st.get("daily_post_channel") or "").strip():
-                _now, _tz = _daily_now()
-                _today = _now.date().isoformat()
-                if str(st.get("daily_post_last_date") or "") < _today:
-                    _sc = _daily_schedule(st, _now)[0]
-                    # gl: sveglia puntuale al due (max 10m), cosi'
-                    # anche un primo evento alle 07:00 viene preceduto.
-                    _sleep = max(30, min(600, int((_sc["due"] - _now).total_seconds()) + 2)) if _now < _sc["due"] else 300
-                    # gl: prima delle 07:00/due niente invio notturno.
-                    # A due raggiunto, refresh ufficiali anche se la
-                    # cache e' vuota o ha solo eventi notturni passati:
-                    # un refresh tardivo puo' aggiungere gli eventi
-                    # diurni rimasti. Poi ricalcola da settings fresche.
-                    if _now >= _sc["due"]:
-                        if _matches_official_due(st):
-                            _matches_official_refresh(reason="daily_post")
-                            c = db(); st = get_settings(c); c.close()
-                            _now, _tz = _daily_now()
-                            _sc = _daily_schedule(st, _now)[0]
-                        # events=0: nessun claim, si riprova al prossimo
-                        # giro (refresh tardivo). events>0 e due passato
-                        # dopo restart/deploy: recupero immediato.
-                        # Claim failed/parziale: _send riprende lo
-                        # snapshot dalle parti mancanti, senza doppioni.
-                        if _now >= _sc["due"] and _sc["events"] > 0:
-                            _send_daily_post(force=False, target_date=_today, now=_now)
-                        elif _sc["events"] == 0:
-                            # set parziale gia' claimato ma eventi cache
-                            # spariti: lascia che il claim snapshot riprenda
-                            try:
-                                c = db(); _daily_claim_table(c)
-                                _row = _daily_claim_row(c, _today); c.close()
-                                if _row and str(_row.get("state") or "") == "failed" and int(_row.get("parts_sent") or 0) > 0:
-                                    _send_daily_post(force=False, target_date=_today, now=_now)
-                            except Exception:
-                                pass
-        except Exception:
-            pass
+            _tick = _daily_post_tick()
+            _sleep = max(30, min(600, int(_tick.get("sleep") or 300)))
+        except Exception as _e:
+            import traceback as _tb
+            print(f"DAILY POST LOOP ERROR {_e!r}", flush=True)
+            _tb.print_exc()
+            try:
+                _log_event("sistema", "daily_post_loop_error", f"trigger post giornaliero: {_e!r}"[:300])
+            except Exception:
+                pass
+            _sleep = 60
         time.sleep(_sleep)
 
 @app.get("/api/broadcast/segments")
@@ -31775,7 +32016,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gm): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gn): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -32682,7 +32923,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gm", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gn", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -32694,7 +32935,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gm"
+    out["version"] = "20261214gn"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -32839,7 +33080,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gm", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gn", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
