@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gs"
+_REF_CARD_VERSION = "20261214gt"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gs): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gt): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gs): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gt): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gs): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gt): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -9022,7 +9022,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gs", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gt", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -11177,6 +11177,9 @@ _DAILY_LOGO_FAIL_CACHE = {}
 _DAILY_LOGO_LOCKS = {}
 _DAILY_LOGO_MAX_BYTES = 768 * 1024
 _DAILY_LAST_LOGO_STATS = {}
+_DAILY_JOB_PHASE={"phase":"","at":0}
+def _daily_job_phase(phase):
+    _DAILY_JOB_PHASE.update({"phase":str(phase),"at":int(time.time())})
 
 def _daily_logo_variants(url):
     """fk: varianti badge TheSportsDB. Il badge Manchester City
@@ -11205,7 +11208,7 @@ def _daily_logo_variants(url):
             if len(_parts) >= 6:
                 _file = _parts[-1]
                 _thumb = "https://thumb.wikimedia.org/wikipedia/" + _parts[2] + "/thumb/" + "/".join(_parts[3:]) + "/250px-" + _file
-                return [url, _thumb]
+                return [_thumb, url]
     except Exception:
         pass
     return [url]
@@ -11228,9 +11231,9 @@ def _daily_logo_fetch_once(url, trust_env=False, deadline=None):
         _im.load(); _im.thumbnail((256, 256))
         out = _im.convert("RGBA"); _im.close()
         return out, False, "ok"
-    _timeout = 3.0
+    _timeout = 2.0
     if deadline is not None:
-        _timeout = max(0.3, min(3.0, float(deadline) - time.time()))
+        _timeout = max(0.25, min(1.4, float(deadline) - time.time()))
     try:
         import httpx as _hx
         headers = {"User-Agent": "RainbowServiceShop/1.0",
@@ -11262,14 +11265,14 @@ def _daily_logo_fetch_once(url, trust_env=False, deadline=None):
         # gl: alcuni CDN ufficiali (Scoreplay) falliscono TLS con
         # httpx trust_env=False ma rispondono a urllib: un fallback
         # bounded identico, mai URL diverso da quello dichiarato.
-        _remain = 3.0 if deadline is None else float(deadline) - time.time()
+        _remain = 1.4 if deadline is None else float(deadline) - time.time()
         if _remain < 0.4:
             return None, True, "deadline:" + type(_e).__name__
         try:
             import urllib.request as _ur
             _req = _ur.Request(url, headers={"User-Agent": "RainbowServiceShop/1.0",
                                               "Accept": "image/png,image/jpeg,image/webp,image/gif"})
-            with _ur.urlopen(_req, timeout=max(0.3, min(3.0, _remain))) as _r:
+            with _ur.urlopen(_req, timeout=max(0.25, min(1.4, _remain))) as _r:
                 if int(getattr(_r, "status", 200) or 200) != 200:
                     return None, True, type(_e).__name__
                 _ct = str(_r.headers.get("content-type") or "").split(";")[0].strip().lower()
@@ -11314,8 +11317,8 @@ def _daily_logo(url, stats=None, deadline=None, max_attempts=3):
                 _daily_logo_stat(stats, url, True)
             return hit.copy()
         out = None; _reason = "deadline"
-        for _vi, _variant in enumerate(variants):
-            for _attempt in range(max(1, min(3, int(max_attempts or 3)))):
+        for _vi, _variant in enumerate(variants[:2] if deadline is not None else variants):
+            for _attempt in range(1 if deadline is not None else max(1, min(3, int(max_attempts or 3)))):
                 if deadline is not None and float(deadline) - time.time() < 0.35:
                     _reason = "deadline"; break
                 out, _retryable, _reason = _daily_logo_fetch_once(_variant, deadline=deadline)
@@ -11359,7 +11362,7 @@ def _daily_logo_stat(stats, url, ok):
         stats["missing"] = int(stats.get("missing") or 0) + 1
         stats.setdefault("missing_urls", []).append(url)
 
-def _daily_logo_prefetch(events, budget_seconds=7):
+def _daily_logo_prefetch(events, budget_seconds=4):
     """go: loghi in parallelo bounded prima del render. Prima erano
     seriali dentro ogni locandina: 25 eventi x retry/varianti poteva
     superare di molto il timeout client 8s dell'anteprima."""
@@ -11371,11 +11374,14 @@ def _daily_logo_prefetch(events, budget_seconds=7):
                 urls.append(u)
     if not urls:
         return {"requested": 0, "ok": 0, "missing": 0, "ms": 0}
-    _t0 = time.time(); _deadline = _t0 + max(1.0, float(budget_seconds or 7))
+    _t0 = time.time(); _deadline = _t0 + max(0.5, min(6.0, float(budget_seconds or 4)))
+    with _IMG_CACHE_LOCK:
+        _now = time.time(); urls=[u for u in urls if u not in _DAILY_LOGO_CACHE and not (_DAILY_LOGO_FAIL_CACHE.get(u) and _now-_DAILY_LOGO_FAIL_CACHE[u][0]<90)]
+    if not urls: return {"requested":0,"ok":0,"missing":0,"ms":0,"cached":True}
     _stats = {"requested": 0, "ok": 0, "missing": 0, "missing_urls": []}
     try:
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        with ThreadPoolExecutor(max_workers=min(6, len(urls))) as ex:
+        with ThreadPoolExecutor(max_workers=min(10, len(urls))) as ex:
             futs = [ex.submit(_daily_logo, u, None, _deadline, 1) for u in urls]
             for fut in as_completed(futs, timeout=max(0.5, _deadline - time.time() + 1)):
                 try: fut.result(timeout=0.1)
@@ -30528,7 +30534,7 @@ _DAILY_COLLAGE_CACHE = {}
 _DAILY_PREVIEW_CACHE = {}
 _DAILY_PREVIEW_LOCK = threading.Lock()
 
-def _daily_collage_png(st, style=None, target_date=None, now=None, events_override=None, part_index=0, part_total=1, extra=0, preview=False):
+def _daily_collage_png(st, style=None, target_date=None, now=None, events_override=None, part_index=0, part_total=1, extra=0, preview=False, prewarmed=False):
     """ex: wrapper anti-crash. Una generazione alla volta (semaforo
     condiviso col referral) e cache per giorno/stile/eventi: anteprima
     Admin (due stili), invio di prova e post automatico riusano la
@@ -30558,47 +30564,34 @@ def _daily_collage_png(st, style=None, target_date=None, now=None, events_overri
             tuple((int(m.get("ts") or 0), str(m.get("teams") or ""), str(m.get("comp") or ""),
                    str(m.get("hb") or ""), str(m.get("ab") or ""), str(m.get("lb") or "")) for m in ms))
     with _IMG_CACHE_LOCK:
-        if preview:
-            _ph = _DAILY_PREVIEW_CACHE.get(_key)
-            hit = _ph[1] if _ph and time.time() - _ph[0] < 600 else None
-        else:
-            hit = _DAILY_COLLAGE_CACHE.get(_key)
+        _ph = _DAILY_PREVIEW_CACHE.get(_key)
+        hit = _ph[1] if _ph and time.time() - _ph[0] < 900 else _DAILY_COLLAGE_CACHE.get(_key)
     if hit:
         return hit
-    if not _IMG_SEM.acquire(timeout=25 if preview else 20):
+    if not _IMG_SEM.acquire(timeout=12):
         print("COLLAGE SKIP: generazione immagine occupata", flush=True)
         return None
     try:
         with _IMG_CACHE_LOCK:
-            if preview:
-                _ph = _DAILY_PREVIEW_CACHE.get(_key)
-                hit = _ph[1] if _ph and time.time() - _ph[0] < 600 else None
-            else:
-                hit = _DAILY_COLLAGE_CACHE.get(_key)
+            _ph = _DAILY_PREVIEW_CACHE.get(_key)
+            hit = _ph[1] if _ph and time.time() - _ph[0] < 900 else _DAILY_COLLAGE_CACHE.get(_key)
         if hit:
             return hit
-        _daily_logo_prefetch(ms, budget_seconds=7 if preview else 10)
-        png = _daily_collage_render(st, style=_style, target_date=target_date, now=now, events_override=ms, part_index=part_index, part_total=part_total, extra=extra)
+        (_daily_logo_prefetch(ms, budget_seconds=3.5) if not prewarmed else None)
+        png = _daily_collage_render(st, style=_style, target_date=target_date, now=now, events_override=ms, part_index=part_index, part_total=part_total, extra=extra, logo_deadline=time.time()+1.2)
         # fk: mai cache di una locandina con loghi mancanti/iniziali:
         # il prossimo render riprova il download.
-        if png and preview:
-            # go: anteprima riusabile 10 min anche con qualche logo
-            # mancante; invio vero usa cache separata e riprova.
+        if png:
             with _IMG_CACHE_LOCK:
-                while len(_DAILY_PREVIEW_CACHE) >= 12:
+                while len(_DAILY_PREVIEW_CACHE) >= 16:
                     _DAILY_PREVIEW_CACHE.pop(next(iter(_DAILY_PREVIEW_CACHE)), None)
-                _DAILY_PREVIEW_CACHE[_key] = (time.time(), png)
-        elif png and not int((_DAILY_LAST_LOGO_STATS or {}).get('missing') or 0):
-            with _IMG_CACHE_LOCK:
-                while len(_DAILY_COLLAGE_CACHE) >= 12:
-                    _DAILY_COLLAGE_CACHE.pop(next(iter(_DAILY_COLLAGE_CACHE)), None)
-                _DAILY_COLLAGE_CACHE[_key] = png
+                _DAILY_PREVIEW_CACHE[_key] = (time.time(), png); _DAILY_COLLAGE_CACHE[_key] = png
         return png
     finally:
         _IMG_SEM.release()
         _malloc_trim()
 
-def _daily_collage_render(st, style=None, target_date=None, now=None, events_override=None, part_index=0, part_total=1, extra=0):
+def _daily_collage_render(st, style=None, target_date=None, now=None, events_override=None, part_index=0, part_total=1, extra=0, logo_deadline=None):
     """PNG poster eventi di oggi o None (fallback testo).
 
     fg: basi approvate esatte caricate da Giacomo come sfondo fisso,
@@ -30758,7 +30751,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 img.paste(Image.alpha_composite(_base, ov.filter(ImageFilter.GaussianBlur(5))).convert("RGB"), (_x0, _y0))
             dr.text(xy, text, font=fnt, fill=fill, anchor=anchor, stroke_width=stroke, stroke_fill=(12, 2, 46))
         def badge(url, name, cx, cy, sz=84):
-            im = _daily_logo(url, _logo_stats)
+            im = _daily_logo(url, _logo_stats, deadline=logo_deadline, max_attempts=1)
             if im is not None:
                 im = im.copy(); im.thumbnail((sz, sz))
                 img.paste(im, (int(cx - im.width / 2), int(cy - im.height / 2)), im); return True
@@ -31016,7 +31009,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 _logo_sz = min(104, _rh * 0.80); _logo_cx = _x0 + 62; _logo_ok = False
                 _lb = _m.get("lb") or ""
                 if _lb:
-                    _im = _daily_logo(_lb, _logo_stats)
+                    _im = _daily_logo(_lb, _logo_stats, deadline=logo_deadline, max_attempts=1)
                     if _im is not None:
                         _px = _im.convert("RGBA").resize((24, 24))
                         _lum = [0.3 * r + 0.59 * g + 0.11 * b for r, g, b, a in _px.getdata() if a > 40]
@@ -31157,7 +31150,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
             dr.line([(340,ry+4),(340 if elegant else 298,ry+ROW-14)],fill=acc+(255,),width=3)
             _cy=ry+(ROW-10)/2; lb=m.get("lb") or ""; _logo_ok=False
             if lb:
-                _im=_daily_logo(lb, _logo_stats)
+                _im=_daily_logo(lb, _logo_stats, deadline=logo_deadline, max_attempts=1)
                 if _im is not None:
                     _px=_im.convert("RGBA").resize((24,24)); _lum=[0.3*r+0.59*g+0.11*b for r,g,b,a in _px.getdata() if a>40]
                     _chip=(18,18,40,245) if _lum and sum(_lum)/len(_lum)>205 else (255,255,255,245)
@@ -31218,27 +31211,33 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
         print("COLLAGE ERROR:", repr(_collage_err), flush=True)
         return None
 
+_DAILY_POSTER_W, _DAILY_POSTER_H = 1080, 1350  # gt 4:5 identico album
+def _daily_poster_canvas(png, width=_DAILY_POSTER_W, height=_DAILY_POSTER_H):
+    """Contain senza crop: stessa proporzione ogni foto, padding scuro."""
+    from PIL import Image as _Im
+    import io as _io
+    _im=_Im.open(_io.BytesIO(png));_im.load();_im=_im.convert("RGB")
+    _scale=min(width/_im.width,height/_im.height)
+    _nw=max(1,int(round(_im.width*_scale)));_nh=max(1,int(round(_im.height*_scale)))
+    _im=_im.resize((_nw,_nh),_Im.LANCZOS)
+    _bg=_im.getpixel((2,2)) if _nw>4 and _nh>4 else (4,6,26)
+    _out=_Im.new("RGB",(width,height),_bg)
+    _out.paste(_im,((width-_nw)//2,(height-_nh)//2));return _out
+def _daily_encode_jpeg(im):
+    import io as _io
+    for _q in (85,82,78,74):
+        _buf=_io.BytesIO();im.save(_buf,"JPEG",quality=_q,optimize=True,progressive=True);_d=_buf.getvalue()
+        if len(_d)<=450*1024 or _q==74:return _d
 def _daily_poster_jpeg(png, max_width=1080):
-    """gr: locandina invio JPEG ottimizzata. Il PNG 1206px pesava
-    1,0-1,3 MB e sendPhoto andava in timeout ripetuto (parti unknown);
-    JPEG 1080/q82 pesa ~210-315 KB, stessa grafica leggibile. Se
-    ancora >450 KB scende a 960/q78 poi 900/q74. Ritorna bytes/None."""
-    try:
-        from PIL import Image as _Im
-        import io as _io
-        _im = _Im.open(_io.BytesIO(png)); _im.load(); _im = _im.convert("RGB")
-        for _w, _q in ((max_width, 82), (960, 78), (900, 74)):
-            _j = _im
-            if _j.width > _w:
-                _j = _j.resize((_w, int(_j.height * _w / _j.width)), _Im.LANCZOS)
-            _buf = _io.BytesIO()
-            _j.save(_buf, "JPEG", quality=_q, optimize=True, progressive=True)
-            _data = _buf.getvalue()
-            if len(_data) <= 450 * 1024 or _w == 900:
-                return _data
-        return _data
-    except Exception:
-        return None
+    try:return _daily_encode_jpeg(_daily_poster_canvas(png))
+    except Exception:return None
+def _daily_album_jpegs(pngs):
+    """Tutte le foto album stessa dimensione/aspetto, un solo invio."""
+    out=[]
+    for _png in pngs:
+        try:out.append(_daily_encode_jpeg(_daily_poster_canvas(_png)))
+        except Exception:out.append(_png)
+    return out
 
 def _send_daily_photo(channel, png, caption, reply_markup=None, _detail=None):
     """gr sendPhoto JPEG leggero; caption HTML <=1024.
@@ -31299,11 +31298,11 @@ def _send_daily_album(channel, pngs, captions, _detail=None):
     in un messaggio breve subito sotto (caller). Retry solo sicuro
     (429/ConnectError); timeout/5xx = unknown, mai fallback doppione.
     Fallimento certo 4xx -> caller ripiega su sendPhoto singoli."""
-    if not BOT_TOKEN or not channel or not (2 <= len(pngs) <= 3):
+    if not BOT_TOKEN or not channel or not (2 <= len(pngs) <= 4):
         return False
-    _jpgs = [_daily_poster_jpeg(_png) or _png for _png in pngs]
+    _jpgs = _daily_album_jpegs(pngs)
     import httpx as _hx
-    _timeout = _hx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0)
+    _timeout = _hx.Timeout(connect=5.0, read=25.0, write=25.0, pool=5.0)
     for _try in range(3):
         _t0 = time.time()
         try:
@@ -31856,6 +31855,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             pass
     # Genera TUTTE le parti prima di inviare la prima: niente set
     # iniziato e poi scoperto non generabile a meta'.
+    _daily_job_phase("loghi"); _daily_logo_prefetch([m for _part in _parts for m in _part], budget_seconds=4); _daily_job_phase("locandine")
     _pngs = []
     for _i, _part in enumerate(_parts):
         if not _part:
@@ -31864,7 +31864,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
         _pngs.append(_daily_collage_png(st, style=_style, target_date=today, now=_current,
                                         events_override=_part, part_index=_i,
                                         part_total=_parts_total,
-                                        extra=_extra if _i == _parts_total - 1 else 0))
+                                        extra=_extra if _i == _parts_total - 1 else 0, prewarmed=True))
     if any(_part and not _png for _part, _png in zip(_parts, _pngs)):
         if full_album:
             _daily_claim_finish(today, _claim, "failed")
@@ -31897,7 +31897,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             _detail = {"code": None, "description": "progresso claim non salvato", "parameters": {}, "unknown": True}
         else:
             _album_caps = [_captions[_remaining[0]]] + [_captions[_i] for _i in _remaining[1:]]
-            _detail = {}
+            _detail = {}; _daily_job_phase("album")
             _sent = _send_daily_album(channel, [_pngs[_i] for _i in _remaining], _album_caps, _detail=_detail)
             _mig = ((_detail or {}).get("parameters") or {}).get("migrate_to_chat_id")
             if not _sent and _mig and not (_detail or {}).get("unknown"):
@@ -31937,9 +31937,8 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
                 _daily_claim_progress(today, _claim, part_inflight=-1)
                 _ok = False; _unknown = False
             else:
-                print(f"DAILY POST ALBUM fallback singoli chat={channel} err={_detail}", flush=True)
-                _daily_claim_progress(today, _claim, part_inflight=-1)
-                _detail = {}
+                print(f"DAILY POST ALBUM rejected no-singles chat={channel} err={_detail}", flush=True)
+                _daily_claim_progress(today, _claim, part_inflight=-1); _ok=False; _unknown=False
     for _i in range(int(_claim.get("parts_sent") or 0), _parts_total) if _ok else []:
         if _i < len(_parts) and not _parts[_i]:
             if not _daily_claim_progress(today, _claim, parts_sent=_i + 1, part_inflight=-1):
@@ -32209,9 +32208,7 @@ def _daily_preview_data_url(png):
     try:
         from PIL import Image as _Im
         import io as _io, base64 as _b64
-        _im = _Im.open(_io.BytesIO(png)); _im.load()
-        if _im.width > 720:
-            _im = _im.resize((720, int(_im.height * 720 / _im.width)), _Im.LANCZOS)
+        _im = _daily_poster_canvas(png,720,900)
         _buf = _io.BytesIO(); _im.convert("RGB").save(_buf, "JPEG", quality=80, optimize=True)
         return "data:image/jpeg;base64," + _b64.b64encode(_buf.getvalue()).decode()
     except Exception:
@@ -32251,12 +32248,13 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     if not _DAILY_PREVIEW_LOCK.acquire(timeout=40):
         raise HTTPException(503, "Anteprima gia in generazione: attendi qualche secondo e riprova")
     try:
+        _daily_logo_prefetch(_ms, budget_seconds=3.5)
         _list = []
         for _i, _part in enumerate(_parts):
             _png = _daily_collage_png(st, style=_style, target_date=_target, now=_now,
                                       events_override=_part, part_index=_i,
                                       part_total=len(_parts), preview=True,
-                                      extra=_extra if _i == len(_parts) - 1 else 0)
+                                      extra=_extra if _i == len(_parts) - 1 else 0, prewarmed=True)
             if _png:
                 _list.append(_daily_preview_data_url(_png))
                 _send_bytes.append(len(_daily_poster_jpeg(_png) or _png))
@@ -32323,6 +32321,7 @@ def admin_daily_post_status(authorization: Optional[str] = Header(None), x_teleg
     _status = _daily_post_status()
     with _daily_admin_job_lock:
         _job = dict(_daily_admin_job)
+    _job["phase"]=_DAILY_JOB_PHASE.get("phase","");_job["elapsed_s"]=max(0,int(time.time())-int(_job.get("started_at") or time.time())) if _job.get("state")=="running" else 0
     return {"ok": True, "status": _status, "status_summary": _status["summary"], "job": _job}
 
 @app.post("/api/admin/daily-post/test")
@@ -32384,6 +32383,27 @@ def admin_daily_post_resend_full(body: dict = None, authorization: Optional[str]
     return {"ok": True, "accepted": True, "already_running": not _started, "job": _job,
             "message": "Reinvio album completo avviato: segui il progresso qui sotto."}
 
+_DAILY_PREWARM={"at":0,"running":False}
+def _daily_prewarm_async(st,now=None):
+    """gt: loghi+locandine pronti prima del dovuto/Admin, single-flight 8m."""
+    if str((st or {}).get("daily_post_enabled") or "0")!="1":return False
+    _now=time.time()
+    if _DAILY_PREWARM["running"] or _now-_DAILY_PREWARM["at"]<480:return False
+    _DAILY_PREWARM.update({"at":_now,"running":True})
+    def _run():
+        try:
+            _cur,_tz=_daily_now(now);_today=_cur.date().isoformat()
+            _ms,_td,_tz2=_daily_events(st,_today,now=_cur);_parts,_extra=_daily_poster_parts(_ms)
+            if _parts:
+                _daily_logo_prefetch(_ms,budget_seconds=5)
+                _style="elegant" if str(st.get("daily_post_style") or "neon")=="elegant" else "neon"
+                for _i,_part in enumerate(_parts):
+                    _daily_collage_png(st,style=_style,target_date=_today,now=_cur,events_override=_part,part_index=_i,part_total=len(_parts),extra=_extra if _i==len(_parts)-1 else 0,prewarmed=True)
+                print(f"DAILY POST PREWARM parts={len(_parts)} events={len(_ms)}",flush=True)
+        except Exception as _e:print(f"DAILY POST PREWARM error={_e!r}",flush=True)
+        finally:_DAILY_PREWARM["running"]=False
+    threading.Thread(target=_run,daemon=True,name="daily-prewarm").start();return True
+
 def _daily_post_tick(now=None):
     """gn: un giro del trigger, testabile. Ritorna stato+sleep+esito.
     Nessun ramo muto: off/canale/no_events/claim/due/recupero finiscono
@@ -32395,6 +32415,7 @@ def _daily_post_tick(now=None):
     _due = _daily_schedule(st, _now)[0]["due"]
     _after_due = _now >= _due
     _daily_post_observe(_status, admin_log=_after_due and _status["reason"] not in ("sent",))
+    if _status["reason"] not in ("off","sent","unknown","sending"): _daily_prewarm_async(st,_now)
     if _status["reason"] in ("off", "channel_missing", "channel_invalid", "sent", "unknown"):
         return {"status": _status, "sleep": 300 if _after_due else max(30, min(600, int((_due - _now).total_seconds()) + 2))}
     if not _after_due:
@@ -32423,7 +32444,7 @@ def _daily_post_tick(now=None):
     return {"status": _status, "sleep": 300}
 
 def _daily_post_loop():
-    print("DAILY POST LOOP START gs", flush=True)
+    print("DAILY POST LOOP START gt", flush=True)
     while True:
         _sleep = 300
         try:
@@ -32713,7 +32734,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gs): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gt): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -33620,7 +33641,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gs", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gt", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -33632,7 +33653,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gs"
+    out["version"] = "20261214gt"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -33777,7 +33798,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gs", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gt", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
