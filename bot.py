@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214hf") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214hh") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -498,12 +498,12 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     """
     if not _USERNAME_BACKFILL_LOCK.acquire(blocking=False):
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="already_running")
-        print(f"Username backfill fo (20261214hf): reason={reason} skipped_run=already_running", flush=True)
+        print(f"Username backfill fo (20261214hh): reason={reason} skipped_run=already_running", flush=True)
         return 0
     try:
         if not TOKEN:
             _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="no_token")
-            print(f"Username backfill fo (20261214hf): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
+            print(f"Username backfill fo (20261214hh): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
             return 0
         _chats = _backfill_chats()
         c = db()
@@ -684,7 +684,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
         _reason_txt = ",".join(f"{k}:{_reasons[k]}" for k in sorted(_reasons)) or "none"
         _USERNAME_BACKFILL_LAST.update(ok=True, candidates=len(_todo),
                                        checked_calls=_checked_calls, error="")
-        print(f"Username backfill fo (20261214hf): reason={reason} force={1 if force else 0} "
+        print(f"Username backfill fo (20261214hh): reason={reason} force={1 if force else 0} "
               f"candidates={len(_todo)} candidates_all={_candidates_all} chats={len(_chats)} "
               f"attempted={_attempted} checked_calls={_checked_calls} recovered={_found} "
               f"skipped={_skipped_candidates} remaining={_remaining} cleared_markers={_cleared} "
@@ -693,7 +693,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     except Exception as _e:
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0,
                                        error=type(_e).__name__)
-        print(f"Username backfill fo (20261214hf): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
+        print(f"Username backfill fo (20261214hh): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
         return 0
     finally:
         _USERNAME_BACKFILL_LOCK.release()
@@ -806,6 +806,14 @@ def record_user(user, start_payload="", chat_type="private"):
                 if not _has_ref and not _has_buy:
                     c.execute("INSERT OR IGNORE INTO referrals(referrer_telegram_id,referred_telegram_id,created_at) VALUES(?,?,?)", (referrer["telegram_id"], tid, int(time.time())))
         c.commit(); c.close()
+        if is_new:
+            # hh: nuovo utente dal bot = Dashboard/lista/segmenti subito
+            # aggiornati, senza aspettare scadenza SWR/device.
+            try:
+                import app as _app_bust
+                _app_bust._cache_bust("customers_list", "customers_list_helper", "dashboard", "segments")
+            except Exception:
+                pass
     except Exception:
         pass
 

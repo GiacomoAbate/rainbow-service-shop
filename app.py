@@ -2244,12 +2244,20 @@ def _canonical_people(c):
                                -(g["created_at"] or 0), g["name"].lower()))
     return people
 
+def _people_counts(people):
+    # hh: UN solo conteggio vero per Dashboard, lista Utenti/clienti,
+    # segmenti, provenienza e bot. Utenti = popolazione canonica
+    # (staff/test/bot esclusi, duplicati fusi); Clienti = chi ha almeno
+    # un ordine pagato non-prova in In lavorazione/Completato.
+    _buyers = sum(1 for p in people if p["buyer"])
+    return {"users": len(people), "buyers": _buyers,
+            "non_buyers": len(people) - _buyers,
+            "blocked": sum(1 for p in people if p["blocked"]),
+            "counts_at": int(time.time())}
+
 def _canonical_counts(c):
     people = _canonical_people(c)
-    return {"users": len(people),
-            "buyers": sum(1 for p in people if p["buyer"]),
-            "blocked": sum(1 for p in people if p["blocked"]),
-            "people": people}
+    return {**_people_counts(people), "people": people}
 
 def _vip_int(st, key, default):
     try: return int(float(str(st.get(key, default)).replace(",", ".")))
@@ -4643,7 +4651,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214hf"
+_REF_CARD_VERSION = "20261214hh"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4902,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214hf): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214hh): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4953,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214hf): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214hh): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214hf): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214hh): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5271,7 +5279,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "28"  # hf: audit 7 giorni round corrente + ESPN NBA/NFL + gare M/F distinte
+_MATCHES_SCHEMA = "29"  # hg: badge Vitoria SC diretto (ultimo logo mancante in audit)
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -7149,6 +7157,11 @@ _LOGO_DIRECT_RASTER = {
     "chelsea fc": "https://r2.thesportsdb.com/images/media/team/badge/pbf4ul1782638263.png",
     "islanders": "https://r2.thesportsdb.com/images/media/team/badge/hqn8511619536714.png",
     "capitals": "https://r2.thesportsdb.com/images/media/team/badge/99ca9a1638974052.png",
+    # hg: Vitoria SC era l'unico logo squadra mancante in audit;
+    # badge TheSportsDB verificato 200 il 2026-12-30.
+    "vitoria sc": "https://r2.thesportsdb.com/images/media/team/badge/af52z61628855707.png",
+    "vitoria guimaraes": "https://r2.thesportsdb.com/images/media/team/badge/af52z61628855707.png",
+    "vitoria de guimaraes": "https://r2.thesportsdb.com/images/media/team/badge/af52z61628855707.png",
 }
 # hc: loghi competizione raster verificati, SEMPRE prima di
 # palline/icone/iniziali (ultima opzione solo se il fetch fallisce).
@@ -11270,7 +11283,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214hf", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214hh", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -11409,7 +11422,7 @@ def _identity_bg(tg):
                 c.execute("UPDATE customers SET telegram_id=?, name=? WHERE id=?", (str(tg.get("id")), _nm or ("@" + tg.get("username")), _ph["id"])); _wrote = True
         if _wrote:
             c.commit()
-            _cache_bust("customers_list", "customers_list_helper", "dashboard")
+            _cache_bust("customers_list", "customers_list_helper", "dashboard", "segments")
         c.close()
     except BaseException:
         pass
@@ -35486,8 +35499,11 @@ def _daily_post_loop():
         time.sleep(_sleep)
 
 @app.get("/api/broadcast/segments")
-def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None), x_fresh: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "broadcast")
+    if x_fresh == "1":
+        # hh: apertura Admin = conteggi veri adesso, mai copia SWR vecchia.
+        _v = _segments_load(); _resp_cache["segments"] = (time.time(), _v); return _v
     return _cached_swr("segments", 20, _segments_load)
 
 def _segments_load():
@@ -35495,7 +35511,9 @@ def _segments_load():
     # lista (staff/test fuori, duplicati fusi); destinatari bot idem.
     c = db(); now = int(time.time())
     st = get_settings(c)
-    people = [p for p in _canonical_people(c) if p["telegram_id"] and not p["blocked"]]
+    _all_people = _canonical_people(c)
+    _canon_counts = _people_counts(_all_people)
+    people = [p for p in _all_people if p["telegram_id"] and not p["blocked"]]
     by_customer = {}
     for p in people:
         for cid in p["customer_ids"]:
@@ -35526,7 +35544,11 @@ def _segments_load():
     c.close()
     _segs = [{"key": k, "label": v, "count": int(counts.get(k, 0))} for k, v in SEGMENT_LABELS.items()]
     _segs += [{"key": "tag:" + _t, "label": "🏷️ Tag: " + _t, "count": _n} for _t, _n in sorted(_tag_counts.items(), key=lambda x: x[0].lower())]
-    return {"segments": _segs}
+    # hh: i segmenti contano i destinatari raggiungibili (Telegram, non
+    # bloccati); counts porta i veri Utenti/Clienti canonici, uguali a
+    # Dashboard e lista, cosi le due letture non si confondono.
+    return {"segments": _segs, "counts": _canon_counts,
+            "reachable": {"users": counts["all"], "buyers": counts["customers"]}}
 
 class BroadcastIn(BaseModel):
     text: str
@@ -35758,7 +35780,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214hf): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214hh): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -35767,10 +35789,16 @@ def _trigger_username_backfill():
     return True
 
 @app.get("/api/customers")
-def customers(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+def customers(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None), x_fresh: Optional[str] = Header(None)):
     admin = require_admin(authorization, x_telegram_init_data); require_perm(admin, "customers")
     _own = admin["role"] == "owner"
     _trigger_username_backfill()
+    if x_fresh == "1":
+        # hh: apertura Clienti = lista e conteggi veri adesso (prima la
+        # copia device/SWR poteva dire 47/2 mentre Dashboard diceva 50/3).
+        _v = _customers_load(admin)
+        _resp_cache["customers_list" if _own else "customers_list_helper"] = (time.time(), _v)
+        return _v
     return _cached_swr("customers_list" if _own else "customers_list_helper", 30, lambda: _customers_load(admin))
 
 def _customers_load(admin=None):
@@ -35781,7 +35809,9 @@ def _customers_load(admin=None):
     # l'identita bot (aperto mini app/bot, nessuna scheda cliente) compare
     # come utente con id negativo e bot_only=1: la UI mostra solo Scrivi,
     # niente azioni che richiedono una scheda cliente vera.
-    for person in _canonical_people(c):
+    _people = _canonical_people(c)
+    _counts = _people_counts(_people)
+    for person in _people:
         r = person["customer"]
         if r is None:
             d = {"id": -int(person["telegram_id"]), "name": person["name"],
@@ -35861,7 +35891,7 @@ def _customers_load(admin=None):
                                "last_order_at": 0, "prev_identities": []})
         except Exception:
             pass
-    c.close(); return {"customers": out}
+    c.close(); return {"customers": out, "counts": _counts}
 
 class CreditsAdjust(BaseModel):
     delta: int; reason: str = ""; client_key: str = ""
@@ -36665,7 +36695,8 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214hf", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hh", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -36677,7 +36708,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214hf"
+    out["version"] = "20261214hh"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -36692,8 +36723,15 @@ def _dash_peek():
     return _dash_fresh(_v) if _v is not None else None
 
 @app.get("/api/dashboard")
-def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None), x_fresh: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "stats")
+    if x_fresh == "1":
+        # hh: apertura Dashboard = numeri veri adesso, mai copia SWR.
+        try:
+            _v = _dashboard_load(); _resp_cache["dashboard"] = (time.time(), _v)
+            return _dash_fresh(_v)
+        except Exception:
+            return _dash_fresh(_swr_last("dashboard", _dash_empty()))
     # La Dashboard risponde sempre entro pochi secondi: se il database si
     # inceppa, serve l'ultima copia nota (o zeri) invece di far aspettare.
     try:
@@ -36794,8 +36832,9 @@ def _dashboard_load_inner():
         sources = sorted(_src_map.values(), key=lambda x: -x["users"])[:12]
     except Exception:
         sources = []
-    users = len(_canon_people); customers = users
-    buyers = sum(1 for p in _canon_people if p["buyer"])
+    _counts = _people_counts(_canon_people)
+    users = _counts["users"]; customers = users
+    buyers = _counts["buyers"]
     data = {
         "users": users, "customers": customers,
         "orders_pending": int(agg["orders_pending"] or 0),
@@ -36803,6 +36842,7 @@ def _dashboard_load_inner():
         "revenue_day": int(agg["revenue_day"] or 0), "revenue_week": int(agg["revenue_week"] or 0), "revenue_month": int(agg["revenue_month"] or 0),
         "visitors": users,
         "buyers": buyers,
+        "counts": _counts,
         "visit_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
         "buy_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
         "conversion_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
@@ -36822,7 +36862,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214hf", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214hh", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
@@ -36876,7 +36916,10 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
                 touches.setdefault(str(tr["telegram_id"]), []).append(dict(tr))
         except Exception:
             touches = {}
-        _canon_tids = {p["telegram_id"] for p in _canonical_people(c) if p["telegram_id"]}
+        _canon_people_src = _canonical_people(c)
+        _canon_counts_src = _people_counts(_canon_people_src)
+        _canon_by_tid = {p["telegram_id"]: p for p in _canon_people_src if p["telegram_id"]}
+        _canon_tids = set(_canon_by_tid)
         # fi: il proprietario compare in provenienza (Giacomo: "io non
         # compaio piu") ma resta fuori dai conteggi Utenti/canali.
         _owner_tids = set()
@@ -36916,11 +36959,13 @@ def admin_sources_users(channel: str = "", q: str = "", authorization: Optional[
                     "last_channel": r["last_ch"] or "", "last_target": _tlabel(r["last_target"], r["last_ch"]) if r["last_ch"] else "",
                     "last_at": int(r["last_at"] or 0), "touches": _hist,
                     "is_owner": str(r["tid"]) in _owner_tids,
-                    "buyer": int(r["paid_orders"] or 0) > 0,
-                    "paid_orders": int(r["paid_orders"] or 0)})
+                    # hh: cliente = stesso buyer canonico di Dashboard/lista
+                    # (proprietario visibile ma mai conteggiato).
+                    "buyer": bool((_canon_by_tid.get(str(r["tid"])) or {}).get("buyer")),
+                    "paid_orders": int((_canon_by_tid.get(str(r["tid"])) or {}).get("orders_count") or 0)})
         if len(out) >= 200:
             break
-    return {"users": out, "channel": ch, "q": qq}
+    return {"users": out, "channel": ch, "q": qq, "counts": _canon_counts_src}
 
 
 
