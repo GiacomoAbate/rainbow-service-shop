@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214go"
+_REF_CARD_VERSION = "20261214gq"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214go): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gq): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214go): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gq): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214go): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gq): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5271,16 +5271,16 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "21"  # gm: copertura 7 giorni a ledger + continuazione orizzonte + testi dinamici
+_MATCHES_SCHEMA = "22"  # gp: orizzonte non affamato da gate/deploy + API ufficiali Euro/NHL
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
 _MATCHES_PACING = 2.5  # ey: ritmo piu gentile (crash dopo tempesta 429)
 _MATCHES_RETRY_PAUSE = 30
 _MATCHES_MAX_CALLS = 88  # gm: budget con riserva orizzonte (fase2 cappata), pacing 2.5s, sequenziale, breaker 429
-_MATCHES_PHASE2_MAX_CALLS = 62  # gm: fase2 non puo mangiare la riserva 7 giorni
-_MATCHES_HORIZON_CALLS = 44  # gm: continuazione orizzonte ogni ~15 min
-_MATCHES_HORIZON_RETRY = 900
+_MATCHES_PHASE2_MAX_CALLS = 50  # gp: fase2 lascia >=32 chiamate all orizzonte date-first
+_MATCHES_HORIZON_CALLS = 44  # gp: continuazione orizzonte ogni ~5 min
+_MATCHES_HORIZON_RETRY = 300  # gp: 5 min, deploy/gate non devono congelare i giorni futuri
 _MATCHES_429_WAIT = 3600  # ey: circuit breaker dopo un 429
 _matches_refresh_lock = threading.Lock()
 
@@ -6764,6 +6764,62 @@ def _parse_euroleague_games(raw, comp):
     out.sort(key=lambda x: x["ts"])
     return out
 
+def _parse_euroleague_api(raw, comp, now=None):
+    """gp: API ufficiale EuroLeague Basketball (stagione intera,
+    1 chiamata/competizione): prossimi 14 giorni con utcDate,
+    stemmi ufficiali e sede dichiarati. La pagina giochi mostrava
+    solo il round corrente: EuroCup 05/01 (10 gare) restava fuori."""
+    from datetime import datetime, timezone
+    now = int(now or time.time()); out = []
+    try: data = (json.loads(str(raw or "{}")) or {}).get("data") or []
+    except Exception: return []
+    for g in data:
+        if not isinstance(g, dict): continue
+        try:
+            dt = datetime.fromisoformat(str(g.get("utcDate") or "").replace("Z", "+00:00"))
+            if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+            ts = int(dt.timestamp())
+        except Exception: continue
+        if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+        home = ((g.get("local") or {}).get("club") or {})
+        away = ((g.get("road") or {}).get("club") or {})
+        venue = g.get("venue") or {}
+        ev = _ev_event(ts, str(home.get("name") or "") + " - " + str(away.get("name") or ""),
+                       comp, "basket",
+                       venue=str(venue.get("name") or "") if isinstance(venue, dict) else "",
+                       hb=((home.get("images") or {}).get("crest") or ""),
+                       ab=((away.get("images") or {}).get("crest") or ""))
+        if ev: ev["src"] = "official"; out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
+def _parse_nhl_schedule(raw, now=None):
+    """gp: calendario ufficiale NHL api-web (settimana in 1
+    chiamata): startTimeUTC, nomi completi place+common, loghi
+    ufficiali. Niente canali TV esteri mostrati come italiani."""
+    from datetime import datetime, timezone
+    now = int(now or time.time()); out = []
+    try: weeks = (json.loads(str(raw or "{}")) or {}).get("gameWeek") or []
+    except Exception: return []
+    for day in weeks:
+        for g in (day or {}).get("games") or []:
+            try:
+                dt = datetime.fromisoformat(str(g.get("startTimeUTC") or "").replace("Z", "+00:00"))
+                if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+                ts = int(dt.timestamp())
+            except Exception: continue
+            if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+            def _name(t):
+                t = t or {}
+                return _ev_clean(str((t.get("placeName") or {}).get("default") or "") + " " +
+                                 str((t.get("commonName") or {}).get("default") or ""), 60)
+            home, away = g.get("homeTeam") or {}, g.get("awayTeam") or {}
+            venue = g.get("venue") or {}
+            ev = _ev_event(ts, _name(home) + " - " + _name(away), "NHL", "hockey",
+                           venue=str(venue.get("default") or "") if isinstance(venue, dict) else "",
+                           hb=home.get("logo") or "", ab=away.get("logo") or "")
+            if ev: ev["src"] = "official"; out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
 
 def _liga_team_name(v):
     n=_ev_clean(v,60)
@@ -7196,6 +7252,24 @@ def _matches_official_events(fetch_text, diag=None):
         _ofe=_parse_openfootball(_ofr,_of_comp,_of_tz) if _ofr else []
         if _ofr and not _ofe and diag is not None: diag[_of_name]="empty_window"
         events.extend(_ofe)
+    # gp: API ufficiali stagione/settimana intera PRIMA del resto:
+    # EuroCup/Eurolega prossimi round e NHL 7 giorni in 3 chiamate,
+    # indipendenti dal 429 TheSportsDB che da Render strozza i
+    # giorni futuri (31/12:4, 01/01:5, 04/01:1 live gn).
+    _euro_api_got = {}
+    if _euro_basketball_season(_today_p):
+        _season_e = _today_p.year if _today_p.month >= 7 else _today_p.year - 1
+        for _name, _code, _comp in (("EuroLeagueAPI", "E", "Eurolega"),
+                                    ("EuroCupAPI", "U", "EuroCup")):
+            _raw_a = grab(_name, "https://api-live.euroleague.net/v2/competitions/%s/seasons/%s%d/games?limit=1000" % (_code, _code, _season_e))
+            _got_a = _parse_euroleague_api(_raw_a, _comp) if _raw_a else []
+            _euro_api_got[_comp] = len(_got_a)
+            if _raw_a and not _got_a: failed[_name] = "empty"
+            events.extend(_got_a)
+    _raw_nhl = grab("NHLOfficial", "https://api-web.nhle.com/v1/schedule/" + _today_p.isoformat())
+    _got_nhl = _parse_nhl_schedule(_raw_nhl) if _raw_nhl else []
+    if _raw_nhl and not _got_nhl: failed["NHLOfficial"] = "empty_window"
+    events.extend(_got_nhl)
     # Six Kings: Webook ufficiale + SPA; risultati da sindicazione
     # SPA (saudiarabiapr) discovery categoria, fallback Google News
     # RSS filtrato non-Sky. Mai scraping Sky.
@@ -7380,6 +7454,8 @@ def _matches_official_events(fetch_text, diag=None):
         for _name, _url, _comp in (
                 ("EuroCupOfficial", "https://www.euroleaguebasketball.com/en/games/eurocup", "EuroCup"),
                 ("EuroLeagueOfficial", "https://www.euroleaguebasketball.com/en/games/euroleague", "Eurolega")):
+            if _euro_api_got.get(_comp):
+                continue  # gp: API ufficiale gia completa, pagina solo fallback
             _raw_e = grab(_name, _url)
             _got_e = _parse_euroleague_games(_raw_e, _comp) if _raw_e else []
             if _raw_e and not _got_e: failed[_name] = "empty"
@@ -7705,7 +7781,7 @@ def _matches_audit(events, now=None, failed=None, recon=None, coverage=None):
         ", ".join(sorted(failed)[:10]) or "nessuna",
         recon_total,
         ("completa (tutte le verifiche giornata/round fatte)" if not cov_remaining
-         else "%d verifiche restanti (%s): completamento automatico a tappe ogni ~15 minuti, senza tempeste (pacing/anti-429)" % (cov_remaining, ", ".join(cov_gaps) or "in coda")),
+         else "%d verifiche restanti (%s): completamento automatico a tappe ogni ~5 minuti, senza tempeste (pacing/anti-429)" % (cov_remaining, ", ".join(cov_gaps) or "in coda")),
     )
     return {"at": now, "day": today.isoformat(), "by_day": by_day,
             "events_7d": sum(by_day.values()), "duplicates": dup,
@@ -7955,7 +8031,7 @@ def _official_fetch_factory():
             last[host] = time.time(); calls[0] += 1
         req = urllib.request.Request(url, headers={
             "User-Agent": "RainbowServiceShop/1.0 (+https://rainbow-shop.abagiacomo35.workers.dev)",
-            "Accept": "text/html,application/rss+xml,application/xml,text/calendar,text/plain;q=0.9"})
+            "Accept": "application/json,text/html,application/rss+xml,text/calendar,text/plain;q=0.9"})  # gp: api-live EuroCup senza JSON risponde XML
         try:
             with urllib.request.urlopen(req, timeout=6) as r:
                 raw = r.read(_OFFICIAL_MAX_BYTES + 1)
@@ -8116,6 +8192,32 @@ def _tsdb_get_factory(max_calls):
         return json.loads(raw.decode("utf-8", "replace"))
     return _get, calls, throttled
 
+def _matches_coverage_state(st, events, now=None):
+    """gp: verifiche 7 giorni restanti ricalcolate da meta/ledger/
+    cache, mai dal solo contatore salvato. Causa live gn: audit
+    ufficiali con gaps noti=0 azzerava il contatore e la
+    continuazione orizzonte non partiva piu; poi wait 1h dopo 429
+    e gate 15m a ogni deploy la affamavano. Senza meta dichiara
+    1 verifica in coda (mai completa per assenza di dati)."""
+    now = int(now or time.time())
+    meta = _matches_meta_load(st)
+    if not meta:
+        return {"remaining": 1, "gaps": ["verifica 7 giorni in coda"]}
+    nearest = {}; fresh_max = {}
+    for m in events or []:
+        if isinstance(m, dict) and m.get("comp"):
+            ts = int(m.get("ts") or 0)
+            if ts >= now - 3 * 3600:
+                nearest[m["comp"]] = min(nearest.get(m["comp"], 1 << 62), ts)
+                fresh_max[m["comp"]] = max(fresh_max.get(m["comp"], 0), ts)
+    for label, m in meta.items():
+        if int((m or {}).get("nearest") or 0):
+            nearest[label] = min(nearest.get(label, 1 << 62), int(m["nearest"]))
+    ledger = _matches_ledger_prune(_matches_ledger_load(st), now)
+    jobs = _matches_horizon_jobs(list(_MATCH_LEAGUES), meta, nearest,
+                                 ledger, now=now, fresh_max=fresh_max)
+    return {"remaining": len(jobs), "gaps": [j["gap"] for j in jobs]}
+
 def _matches_horizon_refresh(force=False):
     """gm continuazione orizzonte: solo verifiche 7 giorni restanti
     dal ledger/meta persistiti, senza ripetere fase1/2. Ritorna
@@ -8129,15 +8231,16 @@ def _matches_horizon_refresh(force=False):
             return (-1, 1)
         if str(st.get("matches_auto_enabled", "1")) != "1":
             return (0, 0)
-        try: gaps = int(float(st.get("matches_coverage_gaps") or 0))
-        except Exception: gaps = 0
         try: last = int(float(st.get("matches_coverage_at") or 0))
         except Exception: last = 0
-        if not force and (gaps <= 0 or time.time() - last < _MATCHES_HORIZON_RETRY):
-            return (0, gaps)
+        if not force and last and time.time() - last < _MATCHES_HORIZON_RETRY:
+            # gp: gate breve anti-tempesta; i job restanti li decide
+            # il ledger sotto, non un contatore azzerabile dagli audit
+            try: return (0, int(float(st.get("matches_coverage_gaps") or 0)) or 1)
+            except Exception: return (0, 1)
         meta = _matches_meta_load(st)
         if not meta:
-            return (0, gaps)
+            return (0, 1)  # gp: senza meta copertura non dichiarabile completa
         try:
             old = json.loads(st.get("matches_auto_json") or "[]")
             if not isinstance(old, list): old = []
@@ -8241,10 +8344,10 @@ def _matches_official_refresh(force=False, reason="schedule"):
         except Exception:
             pass
         merged = _matches_cap_cache(merged, now=now)
-        try: _known_gaps = int(float(st.get("matches_coverage_gaps") or 0))
-        except Exception: _known_gaps = 0
+        # gp: audit ufficiali ricalcola i gap da meta/ledger: mai
+        # azzerare la copertura perche il contatore salvato era 0
         _audit = _matches_audit(merged, now=now, failed=failed, recon=recon,
-                                coverage={"remaining": _known_gaps, "gaps": []} if _known_gaps else None)
+                                coverage=_matches_coverage_state(st, merged, now=now))
         print("PARTITE AUDIT: " + _audit["summary"], flush=True)
         try:
             c = db()
@@ -8348,7 +8451,19 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
     _rank = {label: i for i, label in enumerate(("Premier League", "Serie A", "EuroCup", "Liga Portugal", "Eurolega", "Serie B", "NBA", "Serie A basket", "Superlega volley", "Lega Basket Femminile", "Champions League", "ATP", "WTA", "Sci alpino", "Salto sci"))}
     _ordered = sorted(_MATCH_LEAGUES, key=lambda e: (0 if e[1] in _MATCHES_PRIORITY else (1 if e[1] in _new_labels else 2), _rank.get(e[1], 99)))
     _attempted = 0
+    _meta_prev = _matches_meta_load(st)
     for i, entry in enumerate(_ordered):
+        # gp: leghe secondarie con prossimo evento noto oltre 7
+        # giorni: niente chiamata fase1, meta persistita basta per
+        # i job orizzonte. Le chiamate risparmiate vanno ai giorni
+        # futuri vicini invece di bruciarsi su F1/MotoGP lontani.
+        _mp = _meta_prev.get(entry[1]) or {}
+        if (entry[1] not in _MATCHES_PRIORITY and _mp.get("round")
+                and int(_mp.get("nearest") or 0) > time.time() + 7 * 86400):
+            _attempted += 1
+            _first_by_label[entry[1]] = {"intRound": _mp.get("round"),
+                                          "strSeason": str(_mp.get("season") or "")}
+            continue
         if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS:
             failed.setdefault(entry[1], "http429" if _throttled[0] else "budget")
             continue
@@ -8584,7 +8699,7 @@ def _matches_auto_loop():
                 _hz_saved, _hz_left = _matches_horizon_refresh()
                 if _hz_left >= 1000:
                     _tsdb_wait_until = max(_tsdb_wait_until, time.time() + _MATCHES_429_WAIT)
-                    wait = min(wait, _MATCHES_429_WAIT)
+                    wait = min(wait, 900)  # gp: orizzonte riprova in 15m, auto resta in breaker 1h
                 elif _hz_left:
                     wait = min(wait, _MATCHES_HORIZON_RETRY)
             except BaseException:
@@ -8593,7 +8708,7 @@ def _matches_auto_loop():
                 saved, failed_n = _matches_auto_refresh(force=force, include_official=False)
                 if failed_n >= 1000:
                     _tsdb_wait_until = time.time() + _MATCHES_429_WAIT
-                    wait = min(wait, _MATCHES_429_WAIT); force = False; _backoff = 900
+                    wait = min(wait, 900); force = False; _backoff = 900  # gp: sveglia orizzonte
                 elif saved < 0 or failed_n:
                     _tsdb_wait_until = time.time() + _backoff
                     wait = min(wait, _backoff); force = True
@@ -8601,8 +8716,10 @@ def _matches_auto_loop():
                 else:
                     force = False; _backoff = 900
                     try:
-                        _c9 = db(); _g9 = int(float(get_settings(_c9).get("matches_coverage_gaps") or 0)); _c9.close()
-                        if _g9: wait = min(wait, _MATCHES_HORIZON_RETRY)
+                        _c9 = db(); _st9 = get_settings(_c9); _c9.close()
+                        _ev9 = json.loads(_st9.get("matches_auto_json") or "[]")
+                        if _matches_coverage_state(_st9, _ev9 if isinstance(_ev9, list) else [])["remaining"]:
+                            wait = min(wait, _MATCHES_HORIZON_RETRY)
                     except Exception:
                         pass
             else:
@@ -8905,7 +9022,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214go", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gq", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -31363,19 +31480,22 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
                 _due = _old_due
     except Exception:
         pass
-    if not _enabled:
+    # gq: sent/unknown/sending prima di off/canale: un claim ignoto
+    # resta visibile e sbloccabile anche se nel frattempo e' stato
+    # spento; il reinvio valida comunque enabled/canale prima del reset.
+    if _claim_state == "sent":
+        _reason, _msg = "sent", "set di oggi gia' inviato"
+    elif _claim_state == "unknown":
+        _reason, _msg = "unknown", "esito invio ignoto: controlla il gruppo; se non c'e', in Admin conferma e rimanda gli eventi rimasti"
+    elif _claim_state == "sending":
+        _reason, _msg = "sending", "invio in corso o claim recente"
+    elif not _enabled:
         _reason, _msg = "off", "post automatico spento in Admin"
     elif _ch_err:
         _reason, _msg = "channel_invalid", _ch_err
     elif not _channel:
         _reason = "channel_missing"
         _msg = ("gruppo non configurato" + (f" ({len(_known)} rilevati: scegline uno in Admin)" if _known else " e nessun gruppo rilevato dal bot"))
-    elif _claim_state == "sent":
-        _reason, _msg = "sent", "set di oggi gia' inviato"
-    elif _claim_state == "unknown":
-        _reason, _msg = "unknown", "esito invio ignoto: non rimando per evitare doppioni, controlla il gruppo"
-    elif _claim_state == "sending":
-        _reason, _msg = "sending", "invio in corso o claim recente"
     elif _claim_state == "failed":
         _reason, _msg = "failed_retry", "invio fallito: riprendo dalle parti mancanti"
     elif _sc["events"] <= 0:
@@ -31400,7 +31520,7 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
             "events": int(_sc["events"]), "parts": int(_sc["parts"]), "part_sizes": _sc.get("part_sizes") or [],
             "claim_state": _claim_state, "parts_sent": int((claim or {}).get("parts_sent") or 0),
             "parts_total": int((claim or {}).get("parts_total") or 0),
-            "attempts": int((claim or {}).get("attempts") or 0),
+            "attempts": int((claim or {}).get("attempts") or 0), "claimed_at": int((claim or {}).get("claimed_at") or 0),
             "last_date": str(st.get("daily_post_last_date") or ""),
             "checked_at": int(_now.timestamp())}
 
@@ -31666,6 +31786,123 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
     return _out
 
 
+
+def _daily_post_reset_unknown(actor="proprietario", now=None, expected_claimed_at=None):
+    """gq: sblocco owner-only di un claim unknown dopo conferma che
+    nel gruppo non e' arrivato nulla. CAS su stato+claimed_at: sent/
+    sending recente non vengono mai toccati. parts_sent e snapshot
+    restano, cosi' le parti gia' confermate non si ripetono; solo la
+    parte ignota torna inviabile e il recupero filtra il passato."""
+    _now, _tz = _daily_now(now)
+    _today = _now.date().isoformat()
+    _actor = str(actor or "proprietario")[:80]
+    c = db()
+    try:
+        _daily_claim_table(c)
+        _old = _daily_claim_row(c, _today)
+        if not _old:
+            return {"ok": False, "error": "no_claim", "target_date": _today,
+                    "message": "Nessun post giornaliero in attesa di conferma per oggi."}
+        _state = str(_old.get("state") or "")
+        _claimed = int(_old.get("claimed_at") or 0)
+        # Claim sending appeso da oltre 15m con parte in volo = unknown
+        # di fatto: prima lo dichiariamo tale, poi serve conferma owner.
+        if _state == "sending" and int(_old.get("part_inflight") if _old.get("part_inflight") is not None else -1) >= 0 \
+                and _claimed < int(_now.timestamp()) - 900:
+            c.execute("UPDATE daily_post_claims SET state='unknown' WHERE target_date=? AND state='sending' AND claimed_at=?",
+                      (_today, _claimed)); c.commit()
+            _old = _daily_claim_row(c, _today) or _old; _state = str(_old.get("state") or "")
+        if _state == "sent":
+            return {"ok": False, "error": "already_sent", "target_date": _today,
+                    "message": "Il set di oggi risulta gia' inviato: non lo rimando per evitare doppioni."}
+        if _state == "sending":
+            return {"ok": False, "error": "sending", "target_date": _today,
+                    "message": "Invio ancora in corso o troppo recente: attendi e ricontrolla il gruppo."}
+        if _state != "unknown":
+            return {"ok": False, "error": "not_unknown", "target_date": _today, "claim_state": _state,
+                    "message": "Il post di oggi non e' in stato ignoto: nessun reset necessario."}
+        if expected_claimed_at is not None and int(expected_claimed_at or 0) != _claimed:
+            return {"ok": False, "error": "claim_changed", "target_date": _today,
+                    "message": "Lo stato del post e' cambiato: ricontrolla gruppo e anteprima prima di rimandare."}
+        try:
+            _payload = json.loads(_old.get("payload") or "{}")
+        except Exception:
+            _payload = {}
+        if not isinstance(_payload, dict):
+            _payload = {}
+        _payload["owner_unknown_reset"] = {"actor": _actor, "at": int(_now.timestamp()),
+                                            "previous_claimed_at": _claimed,
+                                            "parts_sent": int(_old.get("parts_sent") or 0),
+                                            "part_inflight": int(_old.get("part_inflight") if _old.get("part_inflight") is not None else -1)}
+        _row = c.execute(
+            "UPDATE daily_post_claims SET state='failed', sent_at=0, part_inflight=-1, actor=?, payload=? "
+            "WHERE target_date=? AND state='unknown' AND claimed_at=? RETURNING target_date",
+            (_actor, json.dumps(_payload, ensure_ascii=False, separators=(",", ":")), _today, _claimed)).fetchone()
+        if not _row:
+            c.rollback()
+            return {"ok": False, "error": "claim_changed", "target_date": _today,
+                    "message": "Lo stato del post e' cambiato: ricontrolla gruppo e anteprima prima di rimandare."}
+        # last_date di oggi non deve fingere un invio riuscito.
+        c.execute("UPDATE settings SET value='' WHERE key='daily_post_last_date' AND value=?", (_today,))
+        c.commit()
+    finally:
+        c.close()
+    _cache_bust("settings")
+    print(f"DAILY POST UNKNOWN RESET date={_today} actor={_actor} parts_sent={int(_old.get('parts_sent') or 0)}/{int(_old.get('parts_total') or 0)}", flush=True)
+    _log_event(_actor, "daily_post_unknown_reset",
+               f"eventi {_today}: proprietario conferma post non arrivato nel gruppo; claim ignoto sbloccato, "
+               f"parti gia' confermate {int(_old.get('parts_sent') or 0)}/{int(_old.get('parts_total') or 0)} non ripetute")
+    return {"ok": True, "target_date": _today, "previous_state": "unknown",
+            "parts_sent": int(_old.get("parts_sent") or 0),
+            "parts_total": int(_old.get("parts_total") or 0)}
+
+def _daily_post_resend_unknown(actor="proprietario", now=None, expected_claimed_at=None):
+    """Reset unknown + reinvio immediato eventi rimasti, sotto lo
+    stesso lock del set: validazioni prima del reset, nessun doppione
+    se sent/sending, parti confermate mai ripetute."""
+    if not _daily_post_lock.acquire(blocking=False):
+        return {"ok": False, "error": "already_sending",
+                "message": "Post giornaliero gia in invio: attendi qualche secondo."}
+    try:
+        _now, _tz = _daily_now(now)
+        c = db(); st = get_settings(c); c.close()
+        _status = _daily_post_status(st, now=_now)
+        if _status["reason"] == "sent":
+            return {"ok": False, "error": "already_sent", "status": _status,
+                    "message": "Il set di oggi risulta gia' inviato: non lo rimando per evitare doppioni."}
+        if _status["reason"] == "sending":
+            return {"ok": False, "error": "sending", "status": _status,
+                    "message": "Invio ancora in corso o troppo recente: attendi e ricontrolla il gruppo."}
+        if _status["reason"] != "unknown":
+            return {"ok": False, "error": "not_unknown", "status": _status,
+                    "message": "Il post di oggi non e' in stato ignoto: nessun reset necessario."}
+        if not _status["enabled"]:
+            return {"ok": False, "error": "off", "status": _status,
+                    "message": "Post automatico spento in Admin: riattivalo prima di rimandare."}
+        if not _status["channel"]:
+            return {"ok": False, "error": "channel_missing", "status": _status,
+                    "message": "Gruppo non configurato: sceglilo in Admin prima di rimandare."}
+        if int(_status["events"] or 0) <= 0:
+            return {"ok": False, "error": "no_events", "status": _status,
+                    "message": "Nessun evento futuro rimasto oggi: non rimando un post scaduto."}
+        _reset = _daily_post_reset_unknown(actor=actor, now=_now, expected_claimed_at=expected_claimed_at)
+        if not _reset.get("ok"):
+            _reset["status"] = _daily_post_status(now=_now)
+            return _reset
+        _daily_post_observe(_daily_post_status(now=_now), admin_log=True)
+        print(f"DAILY POST UNKNOWN RESEND date={_reset['target_date']} actor={actor} events={_status['events']}", flush=True)
+        _out = _send_daily_post_inner(force=False, target_date=_reset["target_date"], actor=actor, now=_now)
+        _out["reset"] = _reset
+        _out["status"] = _daily_post_status(now=_now)
+        _out["status_summary"] = _out["status"]["summary"]
+        if _out.get("ok"):
+            _log_event(actor, "daily_post_unknown_resent",
+                       f"eventi {_reset['target_date']}: reinvio dopo conferma non ricevuto, "
+                       f"{_out.get('parts_sent')}/{_out.get('parts')} parti")
+        return _out
+    finally:
+        _daily_post_lock.release()
+
 def _send_daily_post(force=False, target_date=None, actor="sistema", now=None):
     # gl: stesso processo, un set alla volta. Tra istanze/riavvii
     # decide il claim atomico con progresso parti su DB.
@@ -31790,6 +32027,22 @@ def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Head
         raise HTTPException(400, out.get("message") or "Invio non riuscito: controlla canale/gruppo e permessi del bot")
     return out
 
+
+@app.post("/api/admin/daily-post/resend-unknown")
+def admin_daily_post_resend_unknown(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    _b = body or {}
+    if _b.get("confirm_not_received") is not True and str(_b.get("confirm_not_received") or "") != "1":
+        raise HTTPException(400, "Conferma prima che nel gruppo non e' arrivato nessun post eventi di oggi")
+    _expected = _b.get("expected_claimed_at")
+    print(f"DAILY POST UNKNOWN RESEND requested by {admin['username']}", flush=True)
+    out = _daily_post_resend_unknown(actor=admin["username"],
+                                     expected_claimed_at=int(_expected) if str(_expected or "").isdigit() else None)
+    if not out.get("ok"):
+        _code = 409 if out.get("error") in ("already_sent", "sending", "already_sending", "claim_changed", "not_unknown", "no_claim") else 400
+        raise HTTPException(_code, out.get("message") or "Reinvio non riuscito")
+    return out
+
 def _daily_post_tick(now=None):
     """gn: un giro del trigger, testabile. Ritorna stato+sleep+esito.
     Nessun ramo muto: off/canale/no_events/claim/due/recupero finiscono
@@ -31829,7 +32082,7 @@ def _daily_post_tick(now=None):
     return {"status": _status, "sleep": 300}
 
 def _daily_post_loop():
-    print("DAILY POST LOOP START go", flush=True)
+    print("DAILY POST LOOP START gq", flush=True)
     while True:
         _sleep = 300
         try:
@@ -32119,7 +32372,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214go): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gq): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -33026,7 +33279,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214go", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gq", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -33038,7 +33291,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214go"
+    out["version"] = "20261214gq"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -33183,7 +33436,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214go", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gq", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
