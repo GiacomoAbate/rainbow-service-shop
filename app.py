@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gv"
+_REF_CARD_VERSION = "20261214gw"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gv): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gw): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gv): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gw): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gv): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gw): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -9037,7 +9037,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gv", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gw", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -30598,7 +30598,7 @@ def _daily_collage_png(st, style=None, target_date=None, now=None, events_overri
             hit = _ph[1] if _ph and time.time() - _ph[0] < 900 else _DAILY_COLLAGE_CACHE.get(_key)
         if hit:
             return hit
-        _daily_logo_prefetch(ms, budget_seconds=6 if not preview else 3.5)
+        (_daily_logo_prefetch(ms, budget_seconds=6 if not preview else 2.0) if not prewarmed else None)  # gw: prewarm gia fatto, niente refetch
         png = _daily_collage_render(st, style=_style, target_date=target_date, now=now, events_override=ms, part_index=part_index, part_total=part_total, extra=extra, logo_deadline=time.time()+2.5)
         # gu: cache SOLO locandina con tutti i loghi richiesti; con
         # iniziali/mancanti niente cache, il prossimo render riprova.
@@ -30979,6 +30979,19 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 ImageDraw.Draw(_pmask).rounded_rectangle([0, 0, _pw - 1, _phh - 1], radius=int(_X(28)), fill=255)
                 img.paste(_panel, (int(_X(_ax0)), int(_X(_ay0))), _pmask)
                 dr = ImageDraw.Draw(img, "RGBA")
+                # gw: cornice esterna pannello come base: doppio bordo
+                # spesso magenta/blu con alone, mai pannello piatto.
+                for _bw, _bc in ((10, (255, 0, 180)), (5, (0, 190, 255))):
+                    _gl = Image.new("RGBA", (int(_X(_ax1 - _ax0)) + 48, int(_X(_ay1 - _ay0)) + 48), (0, 0, 0, 0))
+                    ImageDraw.Draw(_gl).rounded_rectangle([24, 24, _gl.width - 24, _gl.height - 24],
+                        radius=int(_X(30)), outline=_bc + (255,), width=max(4, int(_X(_bw))))
+                    _gl = _gl.filter(ImageFilter.GaussianBlur(8))
+                    img.paste(_gl, (int(_X(_ax0)) - 24, int(_X(_ay0)) - 24), _gl)
+                dr = ImageDraw.Draw(img, "RGBA")
+                dr.rounded_rectangle([_X(_ax0), _X(_ay0), _X(_ax1), _X(_ay1)], radius=int(_X(28)),
+                                     outline=(255, 0, 200), width=max(3, int(_X(5))))
+                dr.rounded_rectangle([_X(_ax0 + 6), _X(_ay0 + 6), _X(_ax1 - 6), _X(_ay1 - 6)], radius=int(_X(24)),
+                                     outline=(0, 200, 255), width=max(2, int(_X(3))))
             def _short(_nm, _comp):
                 _nm = str(_nm or "").strip()
                 _map = {"Tottenham Hotspur": "Tottenham", "Brighton and Hove Albion": "Brighton",
@@ -31004,22 +31017,38 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 if elegant:
                     grad_box(_X(_x0), _X(_ry), _X(_x1), _X(_ry + _rh), (10, 11, 23), (7, 8, 18), radius=int(_X(22)))
                 else:
+                    # gw: interno riga blu notte scuro come base (tinta
+                    # solo rail/bordi), bordo neon spesso con alone.
+                    _is_tennis = str(_m.get("sport") or "").lower() == "tennis" or _comp in ("ATP", "WTA", "Six Kings Slam")
                     grad_box(_X(_x0), _X(_ry), _X(_x1), _X(_ry + _rh),
-                             tuple(int(c * 0.30) + n for c, n in zip(_acc_c, (3, 5, 28))), tuple(int(c * 0.12) + n for c, n in zip(_acc_c, (4, 6, 32))), radius=int(_X(22)))
-                    _gl = Image.new("RGBA", (int(_X(_x1 - _x0)) + 36, int(_X(_rh)) + 36), (0, 0, 0, 0))
-                    ImageDraw.Draw(_gl).rounded_rectangle([18, 18, _gl.width - 18, _gl.height - 18],
-                        radius=int(_X(22)), outline=_acc_c + (255,), width=max(4, int(_X(8))))
-                    _gl = _gl.filter(ImageFilter.GaussianBlur(9))
-                    img.paste(_gl, (int(_X(_x0)) - 18, int(_X(_ry)) - 18), _gl)
+                             (4, 26, 18) if _is_tennis else tuple(int(c * 0.10) + n for c, n in zip(_acc_c, (3, 5, 30))),
+                             (3, 14, 26) if _is_tennis else (4, 6, 32), radius=int(_X(22)))
+                    if _is_tennis:
+                        # gw: campo da tennis in prospettiva a destra
+                        _cx0, _cx1 = _x0 + 560, _x1 - 14
+                        for _fx in (0.0, 0.25, 0.5, 0.75, 1.0):
+                            dr.line([(_X(_cx0 + (_cx1 - _cx0) * _fx), _X(_ry + _rh - 8)),
+                                     (_X(_cx0 + (_cx1 - _cx0) * (0.5 + (_fx - 0.5) * 0.55)), _X(_ry + 10))],
+                                    fill=(0, 230, 140, 90), width=max(1, int(_X(2))))
+                        for _fy in (0.30, 0.58, 0.86):
+                            dr.line([(_X(_cx0 + 30 * _fy), _X(_ry + _rh * _fy)), (_X(_cx1 - 30 * _fy), _X(_ry + _rh * _fy))],
+                                    fill=(120, 255, 190, 80), width=max(1, int(_X(2))))
+                    for _gw2, _ga in ((16, 255), (9, 255)):
+                        _gl = Image.new("RGBA", (int(_X(_x1 - _x0)) + 44, int(_X(_rh)) + 44), (0, 0, 0, 0))
+                        ImageDraw.Draw(_gl).rounded_rectangle([22, 22, _gl.width - 22, _gl.height - 22],
+                            radius=int(_X(22)), outline=_acc_c + (_ga,), width=max(5, int(_X(_gw2))))
+                        _gl = _gl.filter(ImageFilter.GaussianBlur(7 if _gw2 > 10 else 4))
+                        img.paste(_gl, (int(_X(_x0)) - 22, int(_X(_ry)) - 22), _gl)
+                    dr = ImageDraw.Draw(img, "RGBA")
                 dr.rounded_rectangle([_X(_x0), _X(_ry), _X(_x1), _X(_ry + _rh)], radius=int(_X(22)),
-                                     outline=_acc_c, width=max(3, int(_X(5))))
-                dr.rounded_rectangle([_X(_x0 + 7), _X(_ry + 7), _X(_x1 - 7), _X(_ry + _rh - 7)], radius=int(_X(17)),
-                                     outline=(255, 255, 255, 70) if not elegant else _acc_c, width=max(1, int(_X(2))))
+                                     outline=_acc_c, width=max(4, int(_X(7 if not elegant else 5))))
+                dr.rounded_rectangle([_X(_x0 + 8), _X(_ry + 8), _X(_x1 - 8), _X(_ry + _rh - 8)], radius=int(_X(16)),
+                                     outline=(255, 255, 255, 110) if not elegant else _acc_c, width=max(1, int(_X(2))))
                 _rail_w = 320 if elegant else 340
                 _rw, _rhh = int(_X(_rail_w)), int(_X(_rh))
                 _rail = Image.new("RGBA", (_rw, _rhh), (0, 0, 0, 0)); _rd = ImageDraw.Draw(_rail)
-                _base_col = (15, 16, 32) if elegant else tuple(int(c * 0.42) + n for c, n in zip(_acc_c, (2, 4, 20)))
-                _end_col = (20, 21, 40) if elegant else tuple(int(c * 0.18) + n for c, n in zip(_acc_c, (4, 6, 30)))
+                _base_col = (15, 16, 32) if elegant else tuple(int(c * 0.30) + n for c, n in zip(_acc_c, (2, 4, 20)))
+                _end_col = (20, 21, 40) if elegant else tuple(int(c * 0.10) + n for c, n in zip(_acc_c, (4, 6, 30)))
                 for _x in range(_rw):
                     _t = _x / max(1, _rw - 1)
                     _rd.line([(_x, 0), (_x, _rhh)],
@@ -31030,7 +31059,12 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 _rail.putalpha(_mask); img.paste(_rail, (int(_X(_x0)), int(_X(_ry))), _rail)
                 dr.line([(_X(_x0 + _rail_w), _X(_ry + 4)),
                          (_X(_x0 + (_rail_w if elegant else _rail_w - 42)), _X(_ry + _rh - 4))],
-                        fill=_acc_c, width=max(3, int(_X(5))))
+                        fill=_acc_c, width=max(4, int(_X(7 if not elegant else 5))))
+                if not elegant:
+                    # gw: chip logo competizione tinto con bordo neon
+                    dr.rounded_rectangle([_X(_x0 + 14), _X(_cy - 56), _X(_x0 + 118), _X(_cy + 56)],
+                                         radius=int(_X(18)), fill=tuple(int(c * 0.30) + n for c, n in zip(_acc_c, (4, 6, 30))) + (255,),
+                                         outline=_acc_c, width=max(2, int(_X(3))))
                 _logo_sz = min(104, _rh * 0.80); _logo_cx = _x0 + 62; _logo_ok = False
                 _lb = _m.get("lb") or ""
                 if _lb:
@@ -31049,39 +31083,74 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                     flag(_DAILY_COMP_FLAG.get(_comp, "EU"), int(_X(_logo_cx - 36)), int(_X(_cy - 23)),
                          int(_X(72)), int(_X(46)))
                 _words = _comp.split(); _lines = [_comp]
-                if dr.textlength(_comp, font=_F(36, True)) > _X(_rail_w - 140) and len(_words) > 1:
-                    _lines = [" ".join(_words[:-1]), _words[-1]]
+                _name_w = _rail_w - 180 - (86 if (not elegant and str(_m.get("sport") or "").lower() == "tennis") else 0)
+                # gw: nome competizione SEMPRE dentro pannello: wrap
+                # parola per parola + shrink (Six Kings Slam, ecc.)
+                if dr.textlength(_comp, font=_F(36, True)) > _X(_name_w):
+                    _lines = []; _cur = ""
+                    for _w in _words:
+                        _try = (_cur + " " + _w).strip()
+                        if _cur and dr.textlength(_try, font=_F(34, True)) > _X(_name_w):
+                            _lines.append(_cur); _cur = _w
+                        else:
+                            _cur = _try
+                    if _cur: _lines.append(_cur)
+                    _lines = _lines[:3]
+                _lsp = 34 if len(_lines) >= 3 else 40
                 for _li, _ln in enumerate(_lines):
-                    _tt, _ff = _fit2(_ln, 32 if elegant else 36, _rail_w - 136)
-                    dr.text((_X(_x0 + 124), _X(_cy + (_li - (len(_lines) - 1) / 2) * 40)),
+                    _tt, _ff = _fit2(_ln, 32 if elegant else (30 if len(_lines) >= 3 else 36), _name_w)
+                    dr.text((_X(_x0 + 124), _X(_cy + (_li - (len(_lines) - 1) / 2) * _lsp)),
                             _tt, font=_ff, fill=(255, 255, 255), anchor="lm")
+                if not elegant and str(_m.get("sport") or "").lower() == "tennis":
+                    # gw: pallina tennis giallo-verde con cuciture, come base
+                    _bx, _by, _br = _x0 + _rail_w - 52, _cy, min(40, _rh * 0.32)
+                    dr.ellipse([_X(_bx - _br), _X(_by - _br), _X(_bx + _br), _X(_by + _br)],
+                               fill=(190, 235, 30), outline=(240, 255, 160), width=max(2, int(_X(3))))
+                    dr.arc([_X(_bx - _br * 1.25), _X(_by - _br), _X(_bx - _br * 0.05), _X(_by + _br)], 300, 60,
+                           fill=(255, 255, 255), width=max(2, int(_X(4))))
+                    dr.arc([_X(_bx + _br * 0.05), _X(_by - _br), _X(_bx + _br * 1.25), _X(_by + _br)], 120, 240,
+                           fill=(255, 255, 255), width=max(2, int(_X(4))))
                 _tx0 = _x0 + _rail_w + 16; _tx1 = _tx0 + 202
                 _ph = min(78, _rh * 0.64)
                 if not elegant:
-                    _gl = Image.new("RGBA", (int(_X(_tx1 - _tx0)) + 32, int(_X(_ph)) + 32), (0, 0, 0, 0))
-                    ImageDraw.Draw(_gl).rounded_rectangle([16, 16, _gl.width - 16, _gl.height - 16],
-                        radius=int(_X(22)), outline=_acc_c + (220,), width=max(3, int(_X(5))))
-                    _gl = _gl.filter(ImageFilter.GaussianBlur(6))
-                    img.paste(_gl, (int(_X(_tx0)) - 16, int(_X(_cy - _ph / 2)) - 16), _gl)
+                    for _pw2 in (13, 8):
+                        _gl = Image.new("RGBA", (int(_X(_tx1 - _tx0)) + 40, int(_X(_ph)) + 40), (0, 0, 0, 0))
+                        ImageDraw.Draw(_gl).rounded_rectangle([20, 20, _gl.width - 20, _gl.height - 20],
+                            radius=int(_X(24)), outline=_acc_c + (255,), width=max(4, int(_X(_pw2))))
+                        _gl = _gl.filter(ImageFilter.GaussianBlur(6 if _pw2 > 10 else 3))
+                        img.paste(_gl, (int(_X(_tx0)) - 20, int(_X(_cy - _ph / 2)) - 20), _gl)
+                    dr = ImageDraw.Draw(img, "RGBA")
+                # gw: pillola ora scura come base, bordo neon spesso
                 grad_box(_X(_tx0), _X(_cy - _ph / 2), _X(_tx1), _X(_cy + _ph / 2),
-                         (12, 13, 28) if elegant else tuple(int(c * 0.68) + n for c, n in zip(_acc_c, (4, 6, 34))),
-                         (8, 9, 22) if elegant else tuple(int(c * 0.28) + n for c, n in zip(_acc_c, (4, 6, 34))),
-                         radius=int(_X(22)), outline=_acc_c, width=max(2, int(_X(3))))
-                _clock_r = min(18, _ph * 0.30); _clock_cx = _tx0 + 33
+                         (12, 13, 28) if elegant else tuple(int(c * 0.16) + n for c, n in zip(_acc_c, (4, 6, 34))),
+                         (8, 9, 22) if elegant else (5, 6, 28),
+                         radius=int(_X(24)), outline=_acc_c, width=max(3, int(_X(6 if not elegant else 3))))
+                if not elegant:
+                    dr.rounded_rectangle([_X(_tx0 + 7), _X(_cy - _ph / 2 + 7), _X(_tx1 - 7), _X(_cy + _ph / 2 - 7)],
+                                         radius=int(_X(18)), outline=(255, 255, 255, 90), width=max(1, int(_X(2))))
+                _clock_r = min(23, _ph * 0.34); _clock_cx = _tx0 + 38
                 dr.ellipse([_X(_clock_cx - _clock_r), _X(_cy - _clock_r),
                             _X(_clock_cx + _clock_r), _X(_cy + _clock_r)],
-                           outline=(255, 255, 255), width=max(2, int(_X(4))))
-                dr.line([(_X(_clock_cx), _X(_cy)), (_X(_clock_cx), _X(_cy - _clock_r * 0.62))],
-                        fill=(255, 255, 255), width=max(2, int(_X(4))))
-                dr.line([(_X(_clock_cx), _X(_cy)), (_X(_clock_cx + _clock_r * 0.55), _X(_cy + _clock_r * 0.30))],
-                        fill=(255, 255, 255), width=max(2, int(_X(4))))
+                           outline=(255, 255, 255), width=max(3, int(_X(5))))
+                dr.line([(_X(_clock_cx), _X(_cy)), (_X(_clock_cx), _X(_cy - _clock_r * 0.68))],
+                        fill=(255, 255, 255), width=max(3, int(_X(5))))
+                dr.line([(_X(_clock_cx), _X(_cy)), (_X(_clock_cx + _clock_r * 0.60), _X(_cy + _clock_r * 0.34))],
+                        fill=(255, 255, 255), width=max(3, int(_X(5))))
+                dr.ellipse([_X(_clock_cx - 4), _X(_cy - 4), _X(_clock_cx + 4), _X(_cy + 4)], fill=(255, 255, 255))
                 _time_txt = _dt.datetime.fromtimestamp(int(_m["ts"]), tz).strftime("%H:%M")
-                dr.text((_X((_tx0 + 56 + _tx1) / 2), _X(_cy)), _time_txt,
+                dr.text((_X((_tx0 + 66 + _tx1) / 2), _X(_cy)), _time_txt,
                         font=_F(36 if elegant else 43, True, not elegant), fill=(255, 255, 255), anchor="mm")
                 _teams = str(_m.get("teams") or "")
                 # fs: singoli = titolo unico, mai VS; nazionali = bandiere
                 _single = _ev_is_single(_teams, _comp, _m.get("sport"))
                 _nat = None if _single else ((_m.get("hf"), _m.get("af")) if _m.get("hf") and _m.get("af") else _ev_national_codes(_teams))
+                if not _nat and not _single and str(_m.get("sport") or "").lower() == "tennis" and " - " in _teams:
+                    _pc = {"sinner": "IT", "alcaraz": "ES", "djokovic": "RS", "medvedev": "RU", "zverev": "DE",
+                           "fritz": "US", "rublev": "RU", "musetti": "IT", "berrettini": "IT", "paolini": "IT",
+                           "swiatek": "PL", "sabalenka": "BY", "gauff": "US", "rybakina": "KZ", "nadal": "ES"}
+                    _pp = [x.strip().lower().split()[-1] if x.strip() else "" for x in _teams.split(" - ", 1)]
+                    if len(_pp) == 2 and all(x in _pc for x in _pp):
+                        _nat = (_pc[_pp[0]], _pc[_pp[1]])
                 _parts = [_ev_display_title(_teams, _comp, _m.get("sport")).replace(" · ", " • ")] if _single else \
                     ([x.strip() for x in _teams.split(" - ", 1)] if " - " in _teams else [_teams])
                 _ex0 = _tx1 + 16; _ex1 = _x1 - 12; _emid = (_ex0 + _ex1) / 2
@@ -31090,14 +31159,22 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                     for _bi, (_cx, _nm, _url) in enumerate(((_ex0 + (_emid - _ex0) / 2, _parts[0], _m.get("hb")),
                                            (_emid + (_ex1 - _emid) / 2, _parts[1], _m.get("ab")))):
                         if _nat:
-                            _fw = _badge_sz * 1.18; _fh = _fw * 0.64
-                            flag(_nat[_bi], int(_X(_cx - _fw / 2)), int(_X(_ry + _rh * 0.39 - _fh / 2)),
+                            _fw = 96 if not elegant else _badge_sz * 1.18; _fh = _fw * 0.60
+                            flag(_nat[_bi], int(_X(_cx - _fw / 2)), int(_X(_ry + _rh * 0.34 - _fh / 2)),
                                  int(_X(_fw)), int(_X(_fh)))
                         else:
                             badge(_url, _nm, _X(_cx), _X(_ry + _rh * 0.39), int(_X(_badge_sz)))
-                        _tt, _ff = _fit2(_short(_nm, _comp), 25 if elegant else 27, (_ex1 - _ex0) / 2 - 20)
-                        dr.text((_X(_cx), _X(_ry + _rh * 0.74)), _tt, font=_ff,
+                        _disp = _nm.split()[-1] if (_nat and not elegant and str(_m.get("sport") or "").lower() == "tennis") else _short(_nm, _comp)
+                        _tt, _ff = _fit2(_disp, 25 if elegant else 31, (_ex1 - _ex0) / 2 - 20)
+                        dr.text((_X(_cx), _X(_ry + _rh * (0.55 if (_nat and not elegant) else 0.74))), _tt, font=_ff,
                                 fill=(248, 249, 255), anchor="ma")
+                        if _nat and not elegant:
+                            # gw: codice nazione sotto nome, come base tennis
+                            _code = str(_nat[_bi] or "")[:3].upper()
+                            dr.rounded_rectangle([_X(_cx - 32), _X(_ry + _rh - 30), _X(_cx + 32), _X(_ry + _rh - 7)],
+                                                 radius=int(_X(7)), fill=(10, 16, 44, 220), outline=_acc_c, width=max(1, int(_X(2))))
+                            dr.text((_X(_cx), _X(_ry + _rh - 18)), _code, font=_F(19, True),
+                                    fill=(235, 242, 255), anchor="mm")
                     dr.text((_X(_emid), _X(_ry + _rh * 0.42)), "VS", font=_F(28, True),
                             fill=(205, 212, 235), anchor="mm")
                 else:
@@ -31168,7 +31245,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
             ry=y
             if not elegant:
                 _gl=Image.new("RGBA",(W-44,ROW+26),(0,0,0,0));ImageDraw.Draw(_gl).rounded_rectangle([18,18,_gl.width-18,_gl.height-18],radius=24,outline=acc+(255,),width=8);_gl=_gl.filter(ImageFilter.GaussianBlur(9));img.paste(_gl,(22,ry-18),_gl);dr=ImageDraw.Draw(img,"RGBA")
-            dr.rounded_rectangle([40,ry,W-40,ry+ROW-10],radius=24,fill=(tuple(int(c*0.24)+n for c,n in zip(acc,(4,6,32)))+(248,)) if not elegant else (7,10,40,242),outline=acc+(255,),width=5)
+            dr.rounded_rectangle([40,ry,W-40,ry+ROW-10],radius=24,fill=(tuple(int(c*0.10)+n for c,n in zip(acc,(3,5,30)))+(248,)) if not elegant else (7,10,40,242),outline=acc+(255,),width=8)  # gw bordo spesso
             dr.rounded_rectangle([47,ry+7,W-47,ry+ROW-17],radius=18,outline=(255,255,255,70),width=2)
             _rail=Image.new("RGBA",(300,ROW-10),(0,0,0,0)); _rd=ImageDraw.Draw(_rail)
             for x in range(300):
@@ -31187,12 +31264,19 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                     _im=_im.copy(); _im.thumbnail((86,86)); img.paste(_im,(int(101-_im.width/2),int(_cy-_im.height/2)),_im); _logo_ok=True
             if not _logo_ok: flag(_DAILY_COMP_FLAG.get(comp,"EU"),58,int(_cy-26),86,52)
             _words=comp.split(); _lines=[comp]
-            if dr.textlength(comp,font=font(34,True))>150 and len(_words)>1: _lines=[" ".join(_words[:-1]),_words[-1]]
+            if dr.textlength(comp,font=font(34,True))>150:
+                _lines=[];_cur=""
+                for _w in _words:
+                    _try=(_cur+" "+_w).strip()
+                    if _cur and dr.textlength(_try,font=font(32,True))>150:_lines.append(_cur);_cur=_w
+                    else:_cur=_try
+                if _cur:_lines.append(_cur)
+                _lines=_lines[:3]
             for li,ln in enumerate(_lines):
                 _t,_fnt=fit(ln,34,146,True)
                 dr.text((160,_cy+(li-(len(_lines)-1)/2)*42),_t,font=_fnt,fill=(255,255,255),anchor="lm")
             _t=_dt.datetime.fromtimestamp(int(m["ts"]),tz).strftime("%H:%M")
-            dr.rounded_rectangle([356,ry+46,532,ry+108],radius=19,fill=(tuple(int(c*0.55)+n for c,n in zip(acc,(4,6,34)))+(248,)) if not elegant else (10,10,44,238),outline=acc+(255,),width=4)
+            dr.rounded_rectangle([356,ry+46,532,ry+108],radius=19,fill=(tuple(int(c*0.16)+n for c,n in zip(acc,(4,6,34)))+(248,)) if not elegant else (10,10,44,238),outline=acc+(255,),width=7)  # gw pillola scura
             dr.ellipse([372,ry+62,406,ry+96],outline=(255,255,255),width=4)
             dr.line([(389,ry+79),(389,ry+68)],fill=(255,255,255),width=4)
             dr.line([(389,ry+79),(398,ry+84)],fill=(255,255,255),width=4)
@@ -32301,7 +32385,7 @@ def _daily_preview_build(body=None):
         raise RuntimeError("Anteprima gia in generazione: attendi qualche secondo e riprova")
     try:
         _daily_job_phase("loghi")
-        _daily_logo_prefetch(_ms, budget_seconds=6)
+        _daily_logo_prefetch(_ms, budget_seconds=3)  # gw: cache/prewarm, tetto 3s
         _daily_job_phase("locandine")
         _list = []
         for _i, _part in enumerate(_parts):
@@ -32460,7 +32544,7 @@ def _daily_prewarm_async(st,now=None):
     """gt: loghi+locandine pronti prima del dovuto/Admin, single-flight 8m."""
     if str((st or {}).get("daily_post_enabled") or "0")!="1":return False
     _now=time.time()
-    if _DAILY_PREWARM["running"] or _now-_DAILY_PREWARM["at"]<480:return False
+    if _DAILY_PREWARM["running"] or _now-_DAILY_PREWARM["at"]<240:return False  # gw 4m
     _DAILY_PREWARM.update({"at":_now,"running":True})
     def _run():
         try:
@@ -32471,6 +32555,9 @@ def _daily_prewarm_async(st,now=None):
                 _style="elegant" if str(st.get("daily_post_style") or "neon")=="elegant" else "neon"
                 for _i,_part in enumerate(_parts):
                     _daily_collage_png(st,style=_style,target_date=_today,now=_cur,events_override=_part,part_index=_i,part_total=len(_parts),extra=_extra if _i==len(_parts)-1 else 0,prewarmed=True)
+                # gw: anche risultato anteprima in cache: tap Admin <10s
+                try:_daily_preview_build({"template":str(st.get("daily_post_template") or ""),"style":_style})
+                except Exception as _pe:print(f"DAILY POST PREWARM preview error={_pe!r}",flush=True)
                 print(f"DAILY POST PREWARM parts={len(_parts)} events={len(_ms)}",flush=True)
         except Exception as _e:print(f"DAILY POST PREWARM error={_e!r}",flush=True)
         finally:_DAILY_PREWARM["running"]=False
@@ -32488,7 +32575,7 @@ def _daily_post_tick(now=None):
     _due = _dt_tick.datetime.fromisoformat(_status["due"])
     _after_due = _now >= _due
     _daily_post_observe(_status, admin_log=_after_due and _status["reason"] not in ("sent",))
-    if _status["reason"] not in ("off","sent","unknown","sending"): _daily_prewarm_async(st,_now)
+    if _status["reason"] not in ("off","unknown","sending"): _daily_prewarm_async(st,_now)  # gw anche sent: anteprima pronta
     if _status["reason"] in ("off", "channel_missing", "channel_invalid", "sent", "unknown"):
         return {"status": _status, "sleep": 300 if _after_due else max(30, min(600, int((_due - _now).total_seconds()) + 2))}
     if not _after_due:
@@ -32807,7 +32894,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gv): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gw): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -33714,7 +33801,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gv", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gw", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -33726,7 +33813,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gv"
+    out["version"] = "20261214gw"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -33871,7 +33958,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gv", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gw", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
