@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gq"
+_REF_CARD_VERSION = "20261214gr"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gq): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gr): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gq): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gr): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gq): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gr): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -9022,7 +9022,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gq", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gr", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -31164,36 +31164,133 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
         print("COLLAGE ERROR:", repr(_collage_err), flush=True)
         return None
 
+def _daily_poster_jpeg(png, max_width=1080):
+    """gr: locandina invio JPEG ottimizzata. Il PNG 1206px pesava
+    1,0-1,3 MB e sendPhoto andava in timeout ripetuto (parti unknown);
+    JPEG 1080/q82 pesa ~210-315 KB, stessa grafica leggibile. Se
+    ancora >450 KB scende a 960/q78 poi 900/q74. Ritorna bytes/None."""
+    try:
+        from PIL import Image as _Im
+        import io as _io
+        _im = _Im.open(_io.BytesIO(png)); _im.load(); _im = _im.convert("RGB")
+        for _w, _q in ((max_width, 82), (960, 78), (900, 74)):
+            _j = _im
+            if _j.width > _w:
+                _j = _j.resize((_w, int(_j.height * _w / _j.width)), _Im.LANCZOS)
+            _buf = _io.BytesIO()
+            _j.save(_buf, "JPEG", quality=_q, optimize=True, progressive=True)
+            _data = _buf.getvalue()
+            if len(_data) <= 450 * 1024 or _w == 900:
+                return _data
+        return _data
+    except Exception:
+        return None
+
 def _send_daily_photo(channel, png, caption, reply_markup=None, _detail=None):
-    """sendPhoto collage; caption HTML <=1024. False -> fallback testo."""
+    """gr sendPhoto JPEG leggero; caption HTML <=1024.
+    Retry SOLO sicuro: 429 (rifiuto certo, retry_after) e ConnectError
+    (richiesta mai partita). Timeout lettura/scrittura e 5xx = esito
+    ignoto, mai retry (doppione). Log peso/durata/esito per parte."""
     if not BOT_TOKEN or not channel or not png or len(caption or "") > 1024:
         if _detail is not None and len(caption or "") > 1024:
             _detail.clear(); _detail.update({"code": None, "description": "caption is too long", "parameters": {}})
         return False
+    _jpg = _daily_poster_jpeg(png) or png
+    _fname = "eventi-oggi.jpg" if _jpg[:2] == b"\xff\xd8" else "eventi-oggi.png"
+    _mime = "image/jpeg" if _fname.endswith(".jpg") else "image/png"
     import httpx as _hx
-    for _try in range(2):
+    _timeout = _hx.Timeout(connect=10.0, read=45.0, write=45.0, pool=10.0)
+    for _try in range(3):
+        _t0 = time.time()
         try:
             data = {"chat_id": str(channel), "caption": caption, "parse_mode": "HTML"}
             if reply_markup:
                 data["reply_markup"] = json.dumps(reply_markup)
             _r = _hx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto", data=data,
-                          files={"photo": ("eventi-oggi.png", png, "image/png")}, timeout=30)
+                          files={"photo": (_fname, _jpg, _mime)}, timeout=_timeout)
+            print(f"DAILY POST PHOTO chat={channel} bytes={len(_jpg)} ms={int((time.time()-_t0)*1000)} http={_r.status_code} try={_try+1}", flush=True)
             if _r.status_code == 200:
                 return True
             if _r.status_code >= 500:
-                # fg: esito ignoto, la foto potrebbe essere arrivata:
-                # niente fallback testo (sarebbe un secondo messaggio)
                 if _detail is not None:
                     _detail.clear(); _detail.update({"code": _r.status_code, "description": "sendPhoto 5xx: esito ignoto", "parameters": {}, "unknown": True})
                 return False
-            if _r.status_code == 429 and _try == 0:
+            if _r.status_code == 429 and _try < 2:
                 try:
-                    _wait = min(10, int((_r.json().get("parameters") or {}).get("retry_after") or 2))
+                    _wait = min(15, int((_r.json().get("parameters") or {}).get("retry_after") or 2))
                 except Exception:
                     _wait = 2
                 time.sleep(_wait); continue
+            if _detail is not None:
+                _detail.clear(); _detail.update(_tg_error(_r))
+            return False
+        except _hx.ConnectError as _e:
+            # connessione mai stabilita: foto non partita, retry sicuro
+            print(f"DAILY POST PHOTO connect-error chat={channel} bytes={len(_jpg)} try={_try+1} err={_e!r}", flush=True)
+            if _try < 2:
+                time.sleep(2 * (_try + 1)); continue
+            if _detail is not None:
+                _detail.clear(); _detail.update({"code": None, "description": f"rete: {_e}"[:200], "parameters": {}})
             return False
         except Exception as _e:
+            print(f"DAILY POST PHOTO unknown chat={channel} bytes={len(_jpg)} ms={int((time.time()-_t0)*1000)} err={_e!r}", flush=True)
+            if _detail is not None:
+                _detail.clear(); _detail.update({"code": None, "description": f"rete: {_e}"[:200], "parameters": {}, "unknown": True})
+            return False
+    return False
+
+def _send_daily_album(channel, pngs, captions, _detail=None):
+    """gr: album sendMediaGroup 2-3 locandine JPEG in UN post.
+    Telegram non accetta reply_markup sugli album: i pulsanti vanno
+    in un messaggio breve subito sotto (caller). Retry solo sicuro
+    (429/ConnectError); timeout/5xx = unknown, mai fallback doppione.
+    Fallimento certo 4xx -> caller ripiega su sendPhoto singoli."""
+    if not BOT_TOKEN or not channel or not (2 <= len(pngs) <= 3):
+        return False
+    _jpgs = [_daily_poster_jpeg(_png) or _png for _png in pngs]
+    import httpx as _hx
+    _timeout = _hx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0)
+    for _try in range(3):
+        _t0 = time.time()
+        try:
+            _media = []
+            _files = {}
+            for _i, _jpg in enumerate(_jpgs):
+                _key = f"photo{_i}"
+                _item = {"type": "photo", "media": f"attach://{_key}"}
+                _cap = captions[_i] if _i < len(captions) else ""
+                if _cap:
+                    _item["caption"] = _cap[:1024]; _item["parse_mode"] = "HTML"
+                _media.append(_item)
+                _files[_key] = (f"eventi-oggi-{_i+1}.jpg", _jpg, "image/jpeg")
+            _r = _hx.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMediaGroup",
+                          data={"chat_id": str(channel), "media": json.dumps(_media)},
+                          files=_files, timeout=_timeout)
+            print(f"DAILY POST ALBUM chat={channel} parts={len(_jpgs)} bytes={sum(len(_j) for _j in _jpgs)} ms={int((time.time()-_t0)*1000)} http={_r.status_code} try={_try+1}", flush=True)
+            if _r.status_code == 200:
+                return True
+            if _r.status_code >= 500:
+                if _detail is not None:
+                    _detail.clear(); _detail.update({"code": _r.status_code, "description": "sendMediaGroup 5xx: esito ignoto", "parameters": {}, "unknown": True})
+                return False
+            if _r.status_code == 429 and _try < 2:
+                try:
+                    _wait = min(15, int((_r.json().get("parameters") or {}).get("retry_after") or 2))
+                except Exception:
+                    _wait = 2
+                time.sleep(_wait); continue
+            if _detail is not None:
+                _detail.clear(); _detail.update(_tg_error(_r))
+            return False
+        except _hx.ConnectError as _e:
+            print(f"DAILY POST ALBUM connect-error chat={channel} try={_try+1} err={_e!r}", flush=True)
+            if _try < 2:
+                time.sleep(2 * (_try + 1)); continue
+            if _detail is not None:
+                _detail.clear(); _detail.update({"code": None, "description": f"rete: {_e}"[:200], "parameters": {}})
+            return False
+        except Exception as _e:
+            print(f"DAILY POST ALBUM unknown chat={channel} ms={int((time.time()-_t0)*1000)} err={_e!r}", flush=True)
             if _detail is not None:
                 _detail.clear(); _detail.update({"code": None, "description": f"rete: {_e}"[:200], "parameters": {}, "unknown": True})
             return False
@@ -31725,7 +31822,56 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
                     "message": "Parte locandina non generata: riprendo dalle parti mancanti."}
         _pngs = [None]; _parts_total = 1; _captions = [text]
     _ok = True; _unknown = False
-    for _i in range(int(_claim.get("parts_sent") or 0), _parts_total):
+    # gr album: parti rimaste >=2 tutte con foto -> UN post album +
+    # messaggio pulsanti sotto. Unknown = stop (niente doppioni);
+    # rifiuto certo = fallback sendPhoto singoli con pulsanti.
+    _remaining = [_i for _i in range(int(_claim.get("parts_sent") or 0), _parts_total)
+                  if _i < len(_parts) and _parts[_i]]
+    if len(_remaining) >= 2 and all(_pngs[_i] for _i in _remaining):
+        if not _daily_claim_progress(today, _claim, part_inflight=_remaining[0]):
+            _ok = False; _unknown = True
+            _detail = {"code": None, "description": "progresso claim non salvato", "parameters": {}, "unknown": True}
+        else:
+            _album_caps = [text] + [f"🧩 <b>Parte {_i + 1}/{_parts_total}</b>" for _i in _remaining[1:]]
+            _detail = {}
+            _sent = _send_daily_album(channel, [_pngs[_i] for _i in _remaining], _album_caps, _detail=_detail)
+            _mig = ((_detail or {}).get("parameters") or {}).get("migrate_to_chat_id")
+            if not _sent and _mig and not (_detail or {}).get("unknown"):
+                print(f"DAILY POST migrate {channel} -> {_mig}", flush=True)
+                channel = str(_mig); _payload["channel"] = channel
+                _daily_claim_progress(today, _claim, payload=_payload)
+                try:
+                    c = db(); set_setting(c, "daily_post_channel", channel); c.commit(); c.close(); _cache_bust("settings")
+                except Exception:
+                    pass
+                _detail = {}
+                _sent = _send_daily_album(channel, [_pngs[_i] for _i in _remaining], _album_caps, _detail=_detail)
+            if _sent:
+                # pulsanti: album non li supporta, messaggio breve sotto
+                _bdetail = {}
+                if not notify_telegram(channel, "👇 <b>Apri Shop o Eventi</b>", _DAILY_KB, _detail=_bdetail):
+                    print(f"DAILY POST ALBUM buttons failed chat={channel} err={_bdetail}", flush=True)
+                    _log_event(actor, "daily_post_buttons_failed", f"eventi {today}: album inviato, pulsanti non inviati")
+                if _daily_claim_progress(today, _claim, parts_sent=_parts_total, part_inflight=-1):
+                    _daily_claim_finish(today, _claim, "sent")
+                    print(f"DAILY POST OK album chat={channel} events={n} parts={_parts_total}", flush=True)
+                    _log_event(actor, "daily_post_test" if force else "daily_post_sent",
+                               f"eventi {today} · {n} eventi · album {_parts_total} foto · stile {_style}")
+                    try:
+                        _daily_post_observe(_daily_post_status(now=_current))
+                    except Exception:
+                        pass
+                    return {"ok": True, "events": n, "channel": channel, "target_date": today,
+                            "parts": _parts_total, "parts_sent": _parts_total, "album": True}
+                _ok = False; _unknown = True
+                _detail = {"code": None, "description": "album inviato ma progresso non salvato", "parameters": {}, "unknown": True}
+            elif (_detail or {}).get("unknown"):
+                _ok = False; _unknown = True
+            else:
+                print(f"DAILY POST ALBUM fallback singoli chat={channel} err={_detail}", flush=True)
+                _daily_claim_progress(today, _claim, part_inflight=-1)
+                _detail = {}
+    for _i in range(int(_claim.get("parts_sent") or 0), _parts_total) if _ok else []:
         if _i < len(_parts) and not _parts[_i]:
             if not _daily_claim_progress(today, _claim, parts_sent=_i + 1, part_inflight=-1):
                 _ok = False; _unknown = True
@@ -31958,7 +32104,7 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     _plain_captions = [_re.sub(r"</?b>", "", _cap) for _cap in _captions]
     # go: SOLO stile scelto subito (prima 3 parti x 2 stili = 6
     # render seriali in una richiesta da 8s). Altro stile su tap.
-    _imgs = {}; _img_parts = {}; _missing_parts = []
+    _imgs = {}; _img_parts = {}; _missing_parts = []; _send_bytes = []
     if not _DAILY_PREVIEW_LOCK.acquire(timeout=40):
         raise HTTPException(503, "Anteprima gia in generazione: attendi qualche secondo e riprova")
     try:
@@ -31970,6 +32116,7 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
                                       extra=_extra if _i == len(_parts) - 1 else 0)
             if _png:
                 _list.append(_daily_preview_data_url(_png))
+                _send_bytes.append(len(_daily_poster_jpeg(_png) or _png))
             else:
                 _missing_parts.append(_i + 1)
         if _list:
@@ -31987,7 +32134,8 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
             "status": _status, "status_summary": _status["summary"],
             "parts": len(_parts), "part_sizes": [len(_p) for _p in _parts], "extra": _extra,
             "photo": bool(_imgs), "images": _imgs, "image_parts": _img_parts,
-            "missing_parts": _missing_parts,
+            "missing_parts": _missing_parts, "send_bytes": _send_bytes,
+            "send_format": "JPEG",
             "warning": ("Parte " + ", ".join(str(x) for x in _missing_parts) + " non generata: riprova tra qualche secondo." if _missing_parts else ""),
             "logo_stats": dict(_DAILY_LAST_LOGO_STATS or {}),
             "timing_ms": int((time.time() - _t0) * 1000),
@@ -31995,6 +32143,44 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
             "target_date": _target, "target_date_it": _td.strftime("%d/%m/%Y"),
             "day_label": "oggi",
             "today": _today.isoformat(), "tomorrow": _tomorrow.isoformat()}
+
+# gr: invio Admin asincrono. La richiesta sincrona (preflight + 3
+# render + 3 sendPhoto) superava i timeout proxy/client -> 503 sul
+# telefono anche se il server continuava. Ora endpoint rispondono
+# subito 202, il lavoro gira in thread sotto gli stessi lock/claim
+# (nessun doppione), Admin fa polling stato/progresso.
+_daily_admin_job = {"state": "idle", "kind": "", "started_at": 0, "finished_at": 0,
+                    "result": None, "error": ""}
+_daily_admin_job_lock = threading.Lock()
+
+def _daily_admin_job_start(kind, fn):
+    with _daily_admin_job_lock:
+        if _daily_admin_job["state"] == "running":
+            return dict(_daily_admin_job), False
+        _daily_admin_job.update({"state": "running", "kind": kind,
+                                 "started_at": int(time.time()), "finished_at": 0,
+                                 "result": None, "error": ""})
+    def _run():
+        try:
+            _out = fn()
+            with _daily_admin_job_lock:
+                _daily_admin_job.update({"state": "done", "finished_at": int(time.time()),
+                                         "result": _out if isinstance(_out, dict) else {"ok": bool(_out)}})
+        except Exception as _e:
+            print(f"DAILY POST ADMIN JOB ERROR kind={kind} err={_e!r}", flush=True)
+            with _daily_admin_job_lock:
+                _daily_admin_job.update({"state": "error", "finished_at": int(time.time()),
+                                         "error": str(_e)[:300]})
+    threading.Thread(target=_run, daemon=True, name="daily-post-admin").start()
+    return dict(_daily_admin_job), True
+
+@app.get("/api/admin/daily-post/status")
+def admin_daily_post_status(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    _status = _daily_post_status()
+    with _daily_admin_job_lock:
+        _job = dict(_daily_admin_job)
+    return {"ok": True, "status": _status, "status_summary": _status["summary"], "job": _job}
 
 @app.post("/api/admin/daily-post/test")
 def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -32022,10 +32208,9 @@ def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Head
     if _upd:
         _log_event(admin["username"], "daily_post_config", "configurazione post giornaliero aggiornata: " + ", ".join(sorted(_upd.keys())))
     print(f"DAILY POST TEST requested by {admin['username']}", flush=True)
-    out = _send_daily_post(force=True, actor=admin["username"])
-    if not out.get("ok"):
-        raise HTTPException(400, out.get("message") or "Invio non riuscito: controlla canale/gruppo e permessi del bot")
-    return out
+    _job, _started = _daily_admin_job_start("test", lambda: _send_daily_post(force=True, actor=admin["username"]))
+    return {"ok": True, "accepted": True, "already_running": not _started, "job": _job,
+            "message": "Invio avviato: segui il progresso qui sotto."}
 
 
 @app.post("/api/admin/daily-post/resend-unknown")
@@ -32036,12 +32221,11 @@ def admin_daily_post_resend_unknown(body: dict = None, authorization: Optional[s
         raise HTTPException(400, "Conferma prima che nel gruppo non e' arrivato nessun post eventi di oggi")
     _expected = _b.get("expected_claimed_at")
     print(f"DAILY POST UNKNOWN RESEND requested by {admin['username']}", flush=True)
-    out = _daily_post_resend_unknown(actor=admin["username"],
-                                     expected_claimed_at=int(_expected) if str(_expected or "").isdigit() else None)
-    if not out.get("ok"):
-        _code = 409 if out.get("error") in ("already_sent", "sending", "already_sending", "claim_changed", "not_unknown", "no_claim") else 400
-        raise HTTPException(_code, out.get("message") or "Reinvio non riuscito")
-    return out
+    _exp = int(_expected) if str(_expected or "").isdigit() else None
+    _job, _started = _daily_admin_job_start("resend_unknown",
+        lambda: _daily_post_resend_unknown(actor=admin["username"], expected_claimed_at=_exp))
+    return {"ok": True, "accepted": True, "already_running": not _started, "job": _job,
+            "message": "Reinvio avviato: segui il progresso qui sotto."}
 
 def _daily_post_tick(now=None):
     """gn: un giro del trigger, testabile. Ritorna stato+sleep+esito.
@@ -32082,7 +32266,7 @@ def _daily_post_tick(now=None):
     return {"status": _status, "sleep": 300}
 
 def _daily_post_loop():
-    print("DAILY POST LOOP START gq", flush=True)
+    print("DAILY POST LOOP START gr", flush=True)
     while True:
         _sleep = 300
         try:
@@ -32372,7 +32556,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gq): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gr): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -33279,7 +33463,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gq", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gr", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -33291,7 +33475,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gq"
+    out["version"] = "20261214gr"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -33436,7 +33620,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gq", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gr", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
