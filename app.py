@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gu"
+_REF_CARD_VERSION = "20261214gv"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gu): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gv): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gu): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gv): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gu): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gv): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5271,7 +5271,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "22"  # gp: orizzonte non affamato da gate/deploy + API ufficiali Euro/NHL
+_MATCHES_SCHEMA = "23"  # gv: NHL seconda settimana + loghi raster Brighton/Academico/NYI
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -7089,6 +7089,15 @@ _LOGO_DIRECT_RASTER = {
     "aris thessaloniki": "https://upload.wikimedia.org/wikipedia/en/5/5e/Aris_BC_official_logo_2026.png",
     "napoli basketball": "https://upload.wikimedia.org/wikipedia/en/1/16/Napoli_Basket_2026.png",
     "paris basketball": "https://thumb.wikimedia.org/wikipedia/en/thumb/8/86/Logo_Paris_Basketball.svg/1280px-Logo_Paris_Basketball.svg.png",
+    # gv: raster verificati (SVG NHL non renderizzabile da Pillow,
+    # Academico senza ab, Brighton badge lento/assente in poster)
+    "brighton hove albion fc": "https://thumb.wikimedia.org/wikipedia/en/thumb/d/d0/Brighton_and_Hove_Albion_FC_crest.svg/960px-Brighton_and_Hove_Albion_FC_crest.svg.png",
+    "brighton and hove albion fc": "https://thumb.wikimedia.org/wikipedia/en/thumb/d/d0/Brighton_and_Hove_Albion_FC_crest.svg/960px-Brighton_and_Hove_Albion_FC_crest.svg.png",
+    "brighton": "https://thumb.wikimedia.org/wikipedia/en/thumb/d/d0/Brighton_and_Hove_Albion_FC_crest.svg/960px-Brighton_and_Hove_Albion_FC_crest.svg.png",
+    "academico": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9f/A.C._Viseu.svg/960px-A.C._Viseu.svg.png",
+    "academico de viseu": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9f/A.C._Viseu.svg/960px-A.C._Viseu.svg.png",
+    "new york islanders": "https://thumb.wikimedia.org/wikipedia/en/thumb/4/42/Logo_New_York_Islanders.svg/960px-Logo_New_York_Islanders.svg.png",
+    "santa clara": "https://thumb.wikimedia.org/wikipedia/en/thumb/6/6e/CD_Santa_Clara_logo.svg/960px-CD_Santa_Clara_logo.svg.png",
 }
 _logo_page_cache = {}
 def _logo_candidates(raw):
@@ -7222,7 +7231,7 @@ def _matches_official_events(fetch_text, diag=None):
     # fx PRIORITA: oggi/domani prima di tutto il resto, cosi budget/
     # 429 di fonti lontane non affamano Liga/Six Kings. Liga da CSV
     # strutturato gratuito + controllo OpenFootball CC0, mai TSDB.
-    from datetime import datetime as _dtp
+    from datetime import datetime as _dtp, timedelta as _tdp
     from zoneinfo import ZoneInfo as _ZP
     _today_p=_dtp.now(_ZP("Europe/Rome")).date()
     _yy=_today_p.year%100; _code=("%02d%02d"%(_yy,_yy+1)) if _today_p.month>=7 else ("%02d%02d"%(_yy-1,_yy))
@@ -7266,9 +7275,15 @@ def _matches_official_events(fetch_text, diag=None):
             _euro_api_got[_comp] = len(_got_a)
             if _raw_a and not _got_a: failed[_name] = "empty"
             events.extend(_got_a)
-    _raw_nhl = grab("NHLOfficial", "https://api-web.nhle.com/v1/schedule/" + _today_p.isoformat())
-    _got_nhl = _parse_nhl_schedule(_raw_nhl) if _raw_nhl else []
-    if _raw_nhl and not _got_nhl: failed["NHLOfficial"] = "empty_window"
+    _got_nhl = []
+    for _off_nhl in (0, 7):
+        # gv: seconda settimana ufficiale: il solo schedule di oggi
+        # copre 7 giorni a cavallo e lasciava scarso il 04/01.
+        _raw_nhl = grab("NHLOfficial" if not _off_nhl else "NHLOfficialNext",
+                        "https://api-web.nhle.com/v1/schedule/" + (_today_p + _tdp(days=_off_nhl)).isoformat())
+        _got_nhl.extend(_parse_nhl_schedule(_raw_nhl) if _raw_nhl else [])
+    _seen_nhl = set(); _got_nhl = [e for e in _got_nhl if not ((e["ts"], e["teams"]) in _seen_nhl or _seen_nhl.add((e["ts"], e["teams"])))]
+    if not _got_nhl: failed["NHLOfficial"] = "empty_window"
     events.extend(_got_nhl)
     # Six Kings: Webook ufficiale + SPA; risultati da sindicazione
     # SPA (saudiarabiapr) discovery categoria, fallback Google News
@@ -9022,7 +9037,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gu", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gv", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -32249,9 +32264,8 @@ def _daily_preview_data_url(png):
         import base64 as _b64
         return "data:image/png;base64," + _b64.b64encode(png).decode()
 
-@app.post("/api/admin/daily-post/preview")
-def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
-    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+_DAILY_PREVIEW_RESULT_CACHE = {}
+def _daily_preview_build(body=None):
     _t0 = time.time()
     tpl = str((body or {}).get("template") or "")[:2000]
     _req_style = "elegant" if str((body or {}).get("style") or "") == "elegant" else ("neon" if str((body or {}).get("style") or "") == "neon" else "")
@@ -32279,10 +32293,16 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     # go: SOLO stile scelto subito (prima 3 parti x 2 stili = 6
     # render seriali in una richiesta da 8s). Altro stile su tap.
     _imgs = {}; _img_parts = {}; _missing_parts = []; _send_bytes = []
+    _cache_key = (_target, _style, tpl, tuple((m.get("ts"), m.get("teams")) for m in _ms))
+    _hit = _DAILY_PREVIEW_RESULT_CACHE.get(_cache_key)
+    if _hit and time.time() - _hit[0] < 600:
+        _out = dict(_hit[1]); _out["cached"] = True; _out["timing_ms"] = int((time.time() - _t0) * 1000); return _out
     if not _DAILY_PREVIEW_LOCK.acquire(timeout=40):
-        raise HTTPException(503, "Anteprima gia in generazione: attendi qualche secondo e riprova")
+        raise RuntimeError("Anteprima gia in generazione: attendi qualche secondo e riprova")
     try:
+        _daily_job_phase("loghi")
         _daily_logo_prefetch(_ms, budget_seconds=6)
+        _daily_job_phase("locandine")
         _list = []
         for _i, _part in enumerate(_parts):
             _png = _daily_collage_png(st, style=_style, target_date=_target, now=_now,
@@ -32306,7 +32326,7 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     _td = _dt.date.fromisoformat(_target)
     _status = _daily_post_status(st, now=_now)
     _daily_post_observe(_status)
-    return {"ok": True, "events": n, "text": plain, "captions": _plain_captions,
+    _result = {"ok": True, "events": n, "text": plain, "captions": _plain_captions,
             "status": _status, "status_summary": _status["summary"],
             "parts": len(_parts), "part_sizes": [len(_p) for _p in _parts], "part_sports": _daily_part_sports(_parts), "extra": _extra,
             "photo": bool(_imgs), "images": _imgs, "image_parts": _img_parts,
@@ -32319,6 +32339,11 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
             "target_date": _target, "target_date_it": _td.strftime("%d/%m/%Y"),
             "day_label": _daily_day_label(_td, _now), "explanation": _status.get("explanation") or "",
             "today": _today.isoformat(), "tomorrow": _tomorrow.isoformat()}
+    if not _missing_parts:
+        while len(_DAILY_PREVIEW_RESULT_CACHE) >= 8:
+            _DAILY_PREVIEW_RESULT_CACHE.pop(next(iter(_DAILY_PREVIEW_RESULT_CACHE)), None)
+        _DAILY_PREVIEW_RESULT_CACHE[_cache_key] = (time.time(), _result)
+    return _result
 
 # gr: invio Admin asincrono. La richiesta sincrona (preflight + 3
 # render + 3 sendPhoto) superava i timeout proxy/client -> 503 sul
@@ -32358,6 +32383,18 @@ def admin_daily_post_status(authorization: Optional[str] = Header(None), x_teleg
         _job = dict(_daily_admin_job)
     _job["phase"]=_DAILY_JOB_PHASE.get("phase","");_job["elapsed_s"]=max(0,int(time.time())-int(_job.get("started_at") or time.time())) if _job.get("state")=="running" else 0
     return {"ok": True, "status": _status, "status_summary": _status["summary"], "job": _job}
+
+@app.post("/api/admin/daily-post/preview")
+def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    # gv: anteprima async come invii: la richiesta sincrona con
+    # loghi/render superava timeout proxy/client -> 503 sul
+    # telefono nonostante backend attivo. Risposta immediata,
+    # polling /status job.result, cache risultato 10 minuti.
+    require_admin(authorization, x_telegram_init_data, owner_only=True)
+    _body = dict(body or {})
+    _job, _started = _daily_admin_job_start("preview", lambda: _daily_preview_build(_body))
+    return {"ok": True, "accepted": True, "already_running": not _started, "job": _job,
+            "message": "Anteprima avviata: segui il progresso qui sotto."}
 
 @app.post("/api/admin/daily-post/test")
 def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -32480,7 +32517,7 @@ def _daily_post_tick(now=None):
     return {"status": _status, "sleep": 300}
 
 def _daily_post_loop():
-    print("DAILY POST LOOP START gu", flush=True)
+    print("DAILY POST LOOP START gv", flush=True)
     while True:
         _sleep = 300
         try:
@@ -32770,7 +32807,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gu): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gv): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -33677,7 +33714,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gu", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gv", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -33689,7 +33726,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gu"
+    out["version"] = "20261214gv"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -33834,7 +33871,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gu", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gv", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
