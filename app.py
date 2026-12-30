@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214hd"
+_REF_CARD_VERSION = "20261214hf"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214hd): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214hf): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214hd): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214hf): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214hd): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214hf): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5271,7 +5271,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "27"  # hc: loghi competizione Six Kings/Coppa/Supercoppa volley prima delle palline
+_MATCHES_SCHEMA = "28"  # hf: audit 7 giorni round corrente + ESPN NBA/NFL + gare M/F distinte
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -5495,7 +5495,7 @@ def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_day
 # gentile: poche richieste ogni refresh (6h), UA identificabile,
 # robots rispettati, tetto byte/timeout, 429 = stop host, niente
 # canali inventati (solo se la fonte ufficiale li dichiara).
-_OFFICIAL_MAX_CALLS = 108  # gl: loghi 7 giorni + EuroCup raster, pacing invariato
+_OFFICIAL_MAX_CALLS = 132  # hf: +16 ESPN NBA/NFL 7 giorni, pacing invariato
 _OFFICIAL_PACING = 0.7
 _OFFICIAL_MAX_BYTES = 2560 * 1024  # fs: matchdaily puo superare 1,5MB
 _robots_cache = {}
@@ -5696,7 +5696,7 @@ _EV_BAD_SIDE = re.compile(
     r"perche|perché|quindi|inoltre|tuttavia|ha\s+segnato|realizza\w*|"
     r"top\s+scorer|mvp|record|carriera|stagione\s+scorsa|articolo|"
     r"leggi|continua|scopri|guarda|video|foto|gallery)\b|"
-    r"[.;:!?]{1}|\.\.\.|…", re.I)
+    r"[;:!?]{1}|\.\.\.|…|(?<!\d)\.(?!\d)", re.I)  # hf: 7.5km biathlon valido
 def _ev_side_ok(side):
     side = _ev_clean(side, 60)
     if len(side) < 3 or len(side) > 48: return False
@@ -6821,6 +6821,44 @@ def _parse_nhl_schedule(raw, now=None):
     return sorted(out, key=lambda x: x["ts"])
 
 
+def _parse_espn_scoreboard(raw, comp, sport, now=None):
+    """hf: scoreboard ESPN gratuito NBA/NFL. Audit 30/12: NBA
+    live esattamente 3/giorno = cap gratuito eventsday TSDB
+    (reali 6-10/giorno), NFL assente. Solo orari dichiarati,
+    loghi/sede dalla fonte, src=open (TSDB/ufficiali vincono)."""
+    from datetime import datetime, timezone
+    now = int(now or time.time()); out = []
+    try: evs = (json.loads(str(raw or "{}")) or {}).get("events") or []
+    except Exception: return []
+    for e in evs:
+        if not isinstance(e, dict): continue
+        try:
+            dt = datetime.fromisoformat(str(e.get("date") or "").replace("Z", "+00:00"))
+            if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+            ts = int(dt.timestamp())
+        except Exception: continue
+        if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+        comps = e.get("competitions") or []
+        comp0 = comps[0] if comps and isinstance(comps[0], dict) else {}
+        home = away = None
+        for c in comp0.get("competitors") or []:
+            if not isinstance(c, dict): continue
+            if c.get("homeAway") == "home": home = c
+            elif c.get("homeAway") == "away": away = c
+        if not home or not away: continue
+        def _nm(c):
+            t = c.get("team") or {}
+            return str(t.get("displayName") or t.get("name") or "")
+        def _lg(c):
+            return str((c.get("team") or {}).get("logo") or "")
+        venue = comp0.get("venue") or {}
+        ev = _ev_event(ts, _nm(home) + " - " + _nm(away), comp, sport,
+                       venue=str(venue.get("fullName") or "") if isinstance(venue, dict) else "",
+                       city=str((venue.get("address") or {}).get("city") or "") if isinstance(venue, dict) else "",
+                       hb=_lg(home), ab=_lg(away))
+        if ev: ev["src"] = "open"; out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
 def _liga_team_name(v):
     n=_ev_clean(v,60)
     return {"SL Benfica":"Benfica","Sport Lisboa e Benfica":"Benfica","Sporting Clube de Portugal":"Sporting CP","Sporting Clube de Braga":"SC Braga","GD Estoril Praia":"Estoril Praia","CF Estrela da Amadora":"Estrela Amadora","Vitória Guimarães":"Vitória SC"}.get(n,n)
@@ -7136,6 +7174,162 @@ _COMP_LOGO_DIRECT_RASTER = {
 # Eurolega arancione precedente): in live il fetch falliva e
 # restavano IT/CF/NY/WC/N. Decodifica locale, zero rete.
 _EMBEDDED_LOGOS = {
+    # he: Coppa Italia volley = solo scudetto Del Monte pulito
+    # (niente scritta COPPA ITALIA doppia/piccola nel rail).
+    "https://fano24.it/wp-content/uploads/2024/01/Del-Monte-520x245.jpg": (
+        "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"
+    ),
     "https://r2.thesportsdb.com/images/media/team/badge/mdj1ey1634670785.png": (
         "iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAYAAACLz2ctAAAKMGlDQ1BJQ0MgUHJvZmlsZQAAeJydlndUVNcWh8+9d3qhzTAUKUPv"
         "vQ0gvTep0kRhmBlgKAMOMzSxIaICEUVEBBVBgiIGjIYisSKKhYBgwR6QIKDEYBRRUXkzslZ05eW9l5ffH2d9a5+99z1n733WugCQ"
@@ -9271,6 +9465,22 @@ def _matches_official_events(fetch_text, diag=None):
     _seen_nhl = set(); _got_nhl = [e for e in _got_nhl if not ((e["ts"], e["teams"]) in _seen_nhl or _seen_nhl.add((e["ts"], e["teams"])))]
     if not _got_nhl: failed["NHLOfficial"] = "empty_window"
     events.extend(_got_nhl)
+    # hf: NBA/NFL completi da ESPN scoreboard (7 giorni, date
+    # USA a cavallo: ieri Roma .. +6, dedupe in merge). TSDB
+    # eventsday gratuito cappato a 3: NBA 3/giorno live.
+    for _ename, _epath, _ecomp, _esport in (
+            ("EspnNBA", "basketball/nba", "NBA", "basket"),
+            ("EspnNFL", "football/nfl", "NFL", "football")):
+        _got_e = []
+        for _off_e in range(-1, 7):
+            _d_e = (_today_p + _tdp(days=_off_e)).strftime("%Y%m%d")
+            _raw_e2 = grab(_ename, "https://site.web.api.espn.com/apis/site/v2/sports/%s/scoreboard?dates=%s" % (_epath, _d_e))
+            if _raw_e2: _got_e.extend(_parse_espn_scoreboard(_raw_e2, _ecomp, _esport))
+            if failed.get(_ename) in ("http429", "budget"): break
+        if _got_e:
+            failed.pop(_ename, None); events.extend(_got_e)
+        elif _ename not in failed:
+            failed[_ename] = "empty_window"
     # Six Kings: Webook ufficiale + SPA; risultati da sindicazione
     # SPA (saudiarabiapr) discovery categoria, fallback Google News
     # RSS filtrato non-Sky. Mai scraping Sky.
@@ -9954,6 +10164,14 @@ def _matches_merge_events(groups, now=None, stats=None):
                             and _ev_norm(old["teams"]) == _ev_norm(teams))
                 if abs(old["ts"] - ts) > (10 * 86400 if _six_dup else 12 * 3600): continue
                 same_teams = _ev_norm(old["teams"]) == _ev_norm(teams)
+                # hf: gare singole M/F stesso luogo non sono lo
+                # stesso evento (ciclocross donne/uomini Zonhoven,
+                # biathlon/salto Pokljuka/Innsbruck collassati).
+                _gf = {"femminile", "donne", "women", "womens", "damen"}
+                _gm = {"maschile", "uomini", "men", "mens", "herren"}
+                _ow = set(_ev_norm(old["teams"]).split()); _ew = set(_ev_norm(teams).split())
+                if (_ow & _gf and _ew & _gm) or (_ow & _gm and _ew & _gf):
+                    continue
                 common = tokens(old) & tokens(ev)
                 comp_compat = same_teams or (not old["comp"] or not ev["comp"] or
                                _ev_norm(old["comp"]) in _ev_norm(ev["comp"]) or
@@ -10132,8 +10350,25 @@ def _matches_horizon_jobs(ordered, meta, nearest, ledger, now=None, fresh_max=No
             try: rnd = int(m.get("round") or 0)
             except Exception: rnd = 0
             if not rnd or not m.get("season"):
+                # hf: leghe senza round (Champions basket) con
+                # prossimo evento in orizzonte: eventsday di quel
+                # giorno, mai invisibili per assenza di round.
+                if near and near <= horizon_end:
+                    _off_d = int(max(0, min(6, (near - now) // 86400)))
+                    _day_d = (today + _dt.timedelta(days=_off_d)).isoformat()
+                    _key_d = "%s|d%s" % (label, _day_d)
+                    if now - int(((ledger or {}).get(_key_d) or {}).get("at") or 0) >= 20 * 3600:
+                        jobs.append({"entry": entry, "label": label, "key": _key_d,
+                                     "day_offset": _off_d, "pass": _off_d,
+                                     "gap": "%s %s" % (_day_d[5:], label)})
                 continue
-            for off, passo in ((1, 1), (2, 4)):
+            # hf: round CORRENTE prima di +1/+2. Audit 30/12:
+            # fase2 cappata vicino/oggi non scaricava la giornata
+            # a 2-7 giorni (La Liga/Ligue 1/Serie A basket/
+            # Superlega/ACB/NFL/CEV/A1F assenti live) e orizzonte
+            # partiva da round+1: mai chiesta la giornata vera.
+            _pass0 = int(max(0, min(6, (near - now) // 86400))) if near else 0
+            for off, passo in ((0, _pass0), (1, 1), (2, 4)):
                 if off == 2 and int(fresh_max.get(label) or 0) >= horizon_end:
                     continue
                 key = "%s|r%d" % (label, rnd + off)
@@ -11035,7 +11270,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214hd", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214hf", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -32905,7 +33140,13 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
     def _paste_logo(im, url, name, cx, cy, sz, accent, fallback=True, max_w=None):
         _im = _daily_logo(url, _logo_stats, deadline=logo_deadline, max_attempts=1) if url else None
         if _im is not None:
-            _im = _im.copy(); _im.thumbnail((int(max_w or sz), int(sz)), Image.LANCZOS)
+            _im = _im.copy()
+            # he: contain vero: trim trasparenza + padding, mai oltre
+            # il bordo riga/rail (loghi troppo grandi uscivano).
+            _bb = _im.getchannel("A").point(lambda p: 255 if p > 8 else 0).getbbox()
+            if _bb:
+                _im = _im.crop(_bb)
+            _im.thumbnail((max(8, int(max_w or sz) - 10), max(8, int(sz) - 10)), Image.LANCZOS)
             # hb: niente riquadro chiaro ne' alone sfocato dietro il
             # logo: fondo omogeneo della riga, ombra appena accennata.
             _sh = Image.new("RGBA", (_im.width + 16, _im.height + 16), (0, 0, 0, 0))
@@ -33075,7 +33316,7 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
             # hc: logo competizione SEMPRE prima; pallina solo se il
             # logo vero non carica (ultima opzione, mai al suo posto).
             _lb_url = _m.get("lb") or _comp_logo_url(_comp)
-            if not _paste_logo(_row, _lb_url, _comp, 116, _cy, 104, _acc, fallback=False, max_w=108):
+            if not _paste_logo(_row, _lb_url, _comp, 116, _cy, min(88, _row_h - 22), _acc, fallback=False, max_w=100):
                 if _comp == "Six Kings Slam" or _tennis:
                     _comp_ball(_row, 122, _cy, 42, "tennis")
                 elif _comp in ("Coppa Italia volley", "Supercoppa volley") or _sport == "pallavolo":
@@ -33159,7 +33400,7 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                 elif _nat:
                     _flag(_row, _nat[_bi], _cx, _cy - 24 * _sy, 88, 54)
                 else:
-                    _paste_logo(_row, _url, _nm, _cx, _cy - 20 * _sy, max(70, 92 * _sy), _acc)
+                    _paste_logo(_row, _url, _nm, _cx, _cy - 18 * _sy, min(78 * _sy, _row_h - 52 * _sy), _acc)
                 _disp = (_nm.split()[-1] if (_nat and _tennis) else _short(_nm, _comp))
                 _sz = _fit_sz(_disp, 40 if (_nat and _tennis) else 36, 252 if _bi == 0 else 208, 19)
                 _text(_row, (_cx, (min(88 * _sy, _row_h - 40) if (_nat and _tennis) else _row_h - 27 * _sy)), _disp, _sz)
@@ -33365,7 +33606,10 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 if _lum and sum(_lum) / len(_lum) < 135:  # gx: logo scuro su fondo scuro (Capitals)
                     dr.rounded_rectangle([cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2],
                                          radius=16, fill=(244, 246, 252, 238))
-                im = im.copy(); im.thumbnail((sz, sz))
+                im = im.copy()
+                _bb2 = im.getchannel("A").point(lambda p: 255 if p > 8 else 0).getbbox()
+                if _bb2: im = im.crop(_bb2)
+                im.thumbnail((max(8, int(sz) - 12), max(8, int(sz) - 12)))  # he: contain con padding
                 img.paste(im, (int(cx - im.width / 2), int(cy - im.height / 2)), im); return True
             ini = "".join(w[0] for w in str(name or "?").split()[:2]).upper() or "?"
             dr.ellipse([cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2], fill=(255, 255, 255, 30), outline=(255, 255, 255, 120), width=2)
@@ -33698,7 +33942,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                             dr.rounded_rectangle([_X(_logo_cx - _logo_sz / 2), _X(_cy - _logo_sz / 2),
                                                   _X(_logo_cx + _logo_sz / 2), _X(_cy + _logo_sz / 2)],
                                                  radius=int(_X(16)), fill=(255, 255, 255))
-                        _im = _im.copy(); _im.thumbnail((int(_X(108)), int(_X(_logo_sz - 6))))
+                        _im = _im.copy(); _im.thumbnail((int(_X(92)), int(_X(_logo_sz - 16))))  # he: dentro chip/bordo
                         img.paste(_im, (int(_X(_logo_cx) - _im.width / 2), int(_X(_cy) - _im.height / 2)), _im)
                         _logo_ok = True
                 if not _logo_ok:
@@ -33888,7 +34132,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                     _px=_im.convert("RGBA").resize((24,24)); _lum=[0.3*r+0.59*g+0.11*b for r,g,b,a in _px.getdata() if a>40]
                     _chip=(18,18,40,245) if _lum and sum(_lum)/len(_lum)>205 else (255,255,255,245)
                     dr.rounded_rectangle([54,_cy-50,148,_cy+50],radius=18,fill=_chip)
-                    _im=_im.copy(); _im.thumbnail((86,86)); img.paste(_im,(int(101-_im.width/2),int(_cy-_im.height/2)),_im); _logo_ok=True
+                    _im=_im.copy(); _im.thumbnail((74,74)); img.paste(_im,(int(101-_im.width/2),int(_cy-_im.height/2)),_im); _logo_ok=True  # he: contain chip
             if not _logo_ok: flag(_DAILY_COMP_FLAG.get(comp,"EU"),58,int(_cy-26),86,52)
             _words=comp.split(); _lines=[comp]
             if dr.textlength(comp,font=font(34,True))>150:
@@ -34290,8 +34534,8 @@ def _daily_claim_finish(today, claim, state):
         return False
 
 def _daily_part_captions(text, target_date, parts_total, parts=None, now=None):
-    """gu: didascalia completa del modello sulla PRIMA foto album;
-    parti successive solo etichetta parte/sport."""
+    """he: didascalia album SOLO Eventi di oggi/domani + data +
+    Parte; il resto del modello solo nel messaggio pulsanti."""
     if parts_total <= 1:
         return [str(text or "")[:1024]]
     import datetime as _dt
@@ -34303,11 +34547,7 @@ def _daily_part_captions(text, target_date, parts_total, parts=None, now=None):
     for i in range(parts_total):
         _lab = " · ".join(_sports[i]) if i < len(_sports) and _sports[i] else ""
         _suffix = f" — {_lab}" if _lab else ""
-        if i == 0:
-            _part = f"\n\n🧩 <b>Parte 1/{parts_total}{_suffix}</b>"
-            out.append((str(text or "")[:max(0, 1024 - len(_part))] + _part)[:1024])
-        else:
-            out.append(f"📅 <b>Eventi di {_label} — {_d}</b>\n🧩 <b>Parte {i + 1}/{parts_total}{_suffix}</b>")
+        out.append(f"📅 <b>Eventi di {_label} — {_d}</b>\n🧩 <b>Parte {i + 1}/{parts_total}{_suffix}</b>")
     return out
 
 
@@ -34653,10 +34893,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             _ok = False; _unknown = True
             _detail = {"code": None, "description": "progresso claim non salvato", "parameters": {}, "unknown": True}
         else:
-            _album_caps = [_captions[_i] for _i in _remaining]
-            if _remaining[0] != 0:
-                _full_first = _daily_part_captions(text, today, _parts_total, _parts, now=_current)[0]
-                _album_caps[0] = _full_first.replace("Parte 1/", f"Parte {_remaining[0] + 1}/", 1)
+            _album_caps = [_captions[_i] for _i in _remaining]  # he: gia' corte, parte corretta
             _detail = {}; _daily_job_phase("album")
             _sent = _send_daily_album(channel, [_pngs[_i] for _i in _remaining], _album_caps, _detail=_detail)
             _mig = ((_detail or {}).get("parameters") or {}).get("migrate_to_chat_id")
@@ -35521,7 +35758,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214hd): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214hf): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -36428,7 +36665,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214hd", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214hf", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -36440,7 +36677,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214hd"
+    out["version"] = "20261214hf"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -36585,7 +36822,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214hd", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214hf", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
