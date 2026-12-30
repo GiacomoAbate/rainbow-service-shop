@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gz"
+_REF_CARD_VERSION = "20261214ha"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gz): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214ha): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gz): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214ha): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gz): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214ha): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5271,7 +5271,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "24"  # gx: NHL raster tutte le squadre (hockey in logo-need) + poster base
+_MATCHES_SCHEMA = "25"  # ha: loghi competizione diretti (NHL/Coppa volley/Six Kings) + raster leggeri
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -7096,10 +7096,31 @@ _LOGO_DIRECT_RASTER = {
     "brighton": "https://thumb.wikimedia.org/wikipedia/en/thumb/d/d0/Brighton_and_Hove_Albion_FC_crest.svg/960px-Brighton_and_Hove_Albion_FC_crest.svg.png",
     "academico": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9f/A.C._Viseu.svg/960px-A.C._Viseu.svg.png",
     "academico de viseu": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9f/A.C._Viseu.svg/960px-A.C._Viseu.svg.png",
-    "new york islanders": "https://thumb.wikimedia.org/wikipedia/en/thumb/4/42/Logo_New_York_Islanders.svg/960px-Logo_New_York_Islanders.svg.png",
-    "washington capitals": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/Washington_Capitals.svg/500px-Washington_Capitals.svg.png",
+    "new york islanders": "https://thumb.wikimedia.org/wikipedia/en/thumb/4/42/Logo_New_York_Islanders.svg/500px-Logo_New_York_Islanders.svg.png",
+    "washington capitals": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/Washington_Capitals.svg/250px-Washington_Capitals.svg.png",
     "santa clara": "https://thumb.wikimedia.org/wikipedia/en/thumb/6/6e/CD_Santa_Clara_logo.svg/960px-CD_Santa_Clara_logo.svg.png",
 }
+# ha: loghi competizione raster verificati. Le fonti ufficiali
+# (NHL, LegaVolley, Six Kings) non forniscono lb: senza mappa il
+# poster cadeva sulle iniziali N/CI/SK. Chiavi normalizzate _ev_norm,
+# suffissi turno ("· Finale") rimossi in _comp_logo_url.
+_COMP_LOGO_DIRECT_RASTER = {
+    "nhl": "https://thumb.wikimedia.org/wikipedia/en/thumb/3/3a/05_NHL_Shield.svg/250px-05_NHL_Shield.svg.png",
+    "coppa italia volley": "https://thumb.wikimedia.org/wikipedia/it/thumb/1/1a/Logo_Lega_Pallavolo_Serie_A.png/250px-Logo_Lega_Pallavolo_Serie_A.png",
+    "supercoppa volley": "https://thumb.wikimedia.org/wikipedia/it/thumb/1/1a/Logo_Lega_Pallavolo_Serie_A.png/250px-Logo_Lega_Pallavolo_Serie_A.png",
+    "superlega volley": "https://thumb.wikimedia.org/wikipedia/it/thumb/c/ce/Logo_superlega_2018.png/250px-Logo_superlega_2018.png",
+    "six kings slam": "https://images.me.cmscloud.ai/66248a4d-8b91-4491-989b-e748bbd2986f/14a6d270-7e8b-4e1b-ae10-9709d829e8de/72YATfdkpjXrZUBfZ0rsPA/7be76d71-24d9-467f-963d-2ab05396b618/1280x1280.jpg?fm=webp&w=128",
+    "serie a basket": "https://thumb.wikimedia.org/wikipedia/en/thumb/9/9d/LegaBasket_Serie_A_Logo.png/250px-LegaBasket_Serie_A_Logo.png",
+    "coppa italia": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d2/Logo_of_Coppa_Italia_Frecciarossa_%282024-2025%29.svg/250px-Logo_of_Coppa_Italia_Frecciarossa_%282024-2025%29.svg.png",
+    "conference league": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4b/UEFA_Conference_League_full_logo_%282024_version%29.svg/250px-UEFA_Conference_League_full_logo_%282024_version%29.svg.png",
+    "liga portugal": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d5/Liga_Portugal_Betclic_logo.svg/250px-Liga_Portugal_Betclic_logo.svg.png",
+    "salto sci": "https://upload.wikimedia.org/wikipedia/en/6/6e/FIS_Ski_Jumping_World_Cup.png",
+    "eurolega": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fb/Euroleague_Basketball_logo.svg/250px-Euroleague_Basketball_logo.svg.png",
+}
+def _comp_logo_url(comp):
+    """ha: logo competizione diretto, anche con suffisso turno."""
+    _c = str(comp or "").split("·")[0].strip()
+    return _COMP_LOGO_DIRECT_RASTER.get(_ev_norm(_c), "")
 _logo_page_cache = {}
 def _logo_candidates(raw):
     """(url, contesto alt/class/id/rel) da meta/link/img/srcset."""
@@ -7686,8 +7707,16 @@ def _fill_event_logos(events, stats=None):
                         cands = singles if len(singles) == 1 else set()
                 if len(cands) == 1 and next(iter(cands)) != _cur:
                     ev[bk] = next(iter(cands)); filled += 1
-        if not ev.get("lb") and ev.get("comp"):
+        _lb_cur = str(ev.get("lb") or "")
+        _lb_direct = _comp_logo_url(ev.get("comp"))
+        if _lb_direct and (not _lb_cur or _lb_cur.lower().split("?")[0].endswith(".svg")):
+            if _lb_direct != _lb_cur:
+                ev["lb"] = _lb_direct; filled += 1
+        elif not _lb_cur and ev.get("comp"):
             cands = lb_exact.get((ev.get("sport"), _ev_norm(ev["comp"]))) or set()
+            _raster = {c for c in cands if not str(c).lower().split("?")[0].endswith(".svg")}
+            if len(_raster) == 1:
+                cands = _raster
             if len(cands) == 1:
                 ev["lb"] = next(iter(cands)); filled += 1
     if stats is not None and filled:
@@ -9038,7 +9067,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gz", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ha", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -11214,6 +11243,14 @@ def _daily_logo_variants(url):
                     base = base[: -len(suf)]
                     break
             return [base + "/medium", base, base + "/small"]
+        if host == "thumb.wikimedia.org" and "/thumb/" in path:
+            # ha: thumb 250<->500 come variante: un timeout/404 sulla
+            # misura scelta non deve lasciare iniziali nel poster.
+            _m = re.search(r"/(\d+)px-", path)
+            if _m:
+                _alt = "500" if _m.group(1) != "500" else "250"
+                return [url, url[:_m.start(1)] + _alt + url[_m.end(1):]]
+            return [url]
         if host == "upload.wikimedia.org" and "/wikipedia/" in path:
             # gl: upload puo' dare ConnectError mentre thumb risponde
             _parts = path.split("/")
@@ -33395,7 +33432,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gz): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214ha): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -34302,7 +34339,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gz", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ha", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -34314,7 +34351,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gz"
+    out["version"] = "20261214ha"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -34459,7 +34496,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gz", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ha", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
