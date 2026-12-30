@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gt"
+_REF_CARD_VERSION = "20261214gu"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gt): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gu): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gt): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gu): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gt): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gu): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -9022,7 +9022,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gt", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gu", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -10945,8 +10945,10 @@ def _rome_tz():
         return _dt.timezone.utc
 
 _DAILY_POST_EARLIEST_HOUR = 7
+_DAILY_POST_EVENING_HOUR = 21
+_DAILY_POST_EARLY_HOUR = 8
 _DAILY_POSTER_MAX_ROWS = 10
-_DAILY_POSTER_MAX_PARTS = 4
+_DAILY_POSTER_MAX_PARTS = 10
 
 def _daily_now(now=None):
     import datetime as _dt
@@ -10956,11 +10958,11 @@ def _daily_now(now=None):
     return current.astimezone(tz), tz
 
 def _daily_events(st, target_date=None, now=None):
-    """gl: eventi poster del giorno target (Europe/Rome), tutti gli
-    sport ma solo quelli rimasti e diurni: un NBA alle 01:00 non fa
-    partire il post di notte e, se gia' iniziato, non entra nella
-    locandina del mattino. Per domani valgono gli stessi eventi
-    diurni, cosi' anteprima/programmazione coincidono con l'invio."""
+    """gu: TUTTI gli eventi del giorno target (Europe/Rome), anche
+    00:00-07:59 e gia' iniziati in recupero: nessuno escluso per
+    orario/importanza. La programmazione anticipa alla sera prima
+    quando il primo e' notturno/presto, cosi' normalmente arrivano
+    tutti prima che inizino."""
     import datetime as _dt
     current, tz = _daily_now(now)
     if isinstance(target_date, str) and target_date:
@@ -10972,15 +10974,10 @@ def _daily_events(st, target_date=None, now=None):
     else:
         target = current.date()
     start = _dt.datetime.combine(target, _dt.time.min, tzinfo=tz); end = start + _dt.timedelta(days=1)
-    daytime_start = _dt.datetime.combine(target, _dt.time(_DAILY_POST_EARLIEST_HOUR, 0), tzinfo=tz)
-    lower = max(start.timestamp(), daytime_start.timestamp())
-    if target == current.date():
-        lower = max(lower, current.timestamp() + 1)  # gia' iniziato = fuori
-    elif target < current.date():
+    if target < current.date():
         return [], _dt.datetime.combine(target, current.timetz()), tz
-    ms = [m for m in _matches_list(st or {}) if lower <= int(m.get("ts") or 0) < end.timestamp()]
+    ms = [m for m in _matches_list(st or {}) if start.timestamp() <= int(m.get("ts") or 0) < end.timestamp()]
     ms.sort(key=lambda m: (int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
-    # datetime del giorno target (ora corrente) per data/giorno in foto
     return ms, _dt.datetime.combine(target, current.timetz()), tz
 
 def _daily_sport_key(m):
@@ -11007,27 +11004,11 @@ def _daily_poster_parts(ms):
     """gs: locandine divise per sport/categoria, cronologico dentro
     ogni sport. Sport piccoli consecutivi possono stare nella stessa
     foto (sezioni separate); uno sport viene spezzato solo se supera
-    10 righe o se serve per restare entro 4 foto album. Oltre 40
-    eventi selezione rappresentativa per sport/competizione."""
+    10 righe o se serve per restare entro 10 foto album. Tutti
+    gli eventi entrano: oltre 100 righe/foto aumentano quanto basta."""
     rows = sorted(list(ms or []), key=lambda m: (int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
-    cap = _DAILY_POSTER_MAX_ROWS * _DAILY_POSTER_MAX_PARTS
-    extra = max(0, len(rows) - cap)
-    if extra:
-        picked=[]; picked_keys=set()
-        def _pick(m):
-            key=(int(m.get("ts") or 0), str(m.get("teams") or ""), str(m.get("comp") or ""))
-            if key not in picked_keys and len(picked)<cap:
-                picked.append(m); picked_keys.add(key)
-        seen=set()
-        for m in rows:
-            k=_daily_sport_key(m)
-            if k not in seen: seen.add(k); _pick(m)
-        seen=set()
-        for m in rows:
-            k=str(m.get("comp") or _daily_sport_key(m))
-            if k not in seen: seen.add(k); _pick(m)
-        for m in rows: _pick(m)
-        rows=picked[:cap]
+    extra = 0  # gu: nessun evento omesso; album fino a 10 foto
+    max_rows = max(_DAILY_POSTER_MAX_ROWS, (len(rows) + _DAILY_POSTER_MAX_PARTS - 1) // _DAILY_POSTER_MAX_PARTS)
     if not rows:
         return [], extra
     groups={}
@@ -11037,18 +11018,18 @@ def _daily_poster_parts(ms):
         vals.sort(key=lambda m:(int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
     sport_order=sorted(groups, key=lambda k:(int(groups[k][0].get("ts") or 0), _daily_sport_label(groups[k][0])))
     seq=[m for k in sport_order for m in groups[k]]
-    if len(seq)<=_DAILY_POSTER_MAX_ROWS:
+    if len(seq)<=max_rows:
         return [seq], extra
     # DP sui confini: max 4 parti x10, penalita' forte se il confine
     # spezza uno sport, poi parti bilanciate/leggibili.
     from functools import lru_cache
-    n=len(seq); target=max(1,(n+_DAILY_POSTER_MAX_ROWS-1)//_DAILY_POSTER_MAX_ROWS)
+    n=len(seq); target=max(1,(n+max_rows-1)//max_rows)
     @lru_cache(maxsize=None)
     def best(pos,left):
         if pos>=n: return (0,())
         if left<=0: return None
         ans=None
-        for end in range(pos+1,min(n,pos+_DAILY_POSTER_MAX_ROWS)+1):
+        for end in range(pos+1,min(n,pos+max_rows)+1):
             rest=best(end,left-1)
             if rest is None: continue
             size=end-pos
@@ -11062,7 +11043,7 @@ def _daily_poster_parts(ms):
     sol=best(0,target)
     if sol is None:
         # fallback deterministico (non dovrebbe accadere con cap=40)
-        return [seq[i:i+_DAILY_POSTER_MAX_ROWS] for i in range(0,n,_DAILY_POSTER_MAX_ROWS)],extra
+        return [seq[i:i+max_rows] for i in range(0,n,max_rows)],extra
     parts=[]; pos=0
     for end in sol[1]:
         parts.append(seq[pos:end]); pos=end
@@ -11076,15 +11057,12 @@ def _daily_day_label(target, now):
     return target.strftime("%d/%m/%Y")
 
 def _daily_schedule(st, now=None):
-    """gl: post lo STESSO giorno al mattino, mai di notte e mai la
-    sera prima. Gli eventi prima delle 07:00 (es. NBA 01:00) non
-    anticipano l'invio ne' entrano in locandina. Ora abituale =
-    tetto normale (default 9); se il primo evento diurno rimasto e'
-    prima, si anticipa di lead ore (default 2), senza scendere
-    sotto le 07:00 (eccezione solo evento 07:00-07:15: 15 minuti
-    prima, per restare prima dell'evento). Se il servizio riparte
-    dopo l'orario dovuto, due resta nel passato e il loop recupera
-    subito, con i soli eventi ancora futuri."""
+    """gu: tutti gli eventi del giorno. Primo evento prima delle
+    08:00 (notte/presto, es. 01:00): album la sera prima alle 21:00.
+    Altrimenti mattina all'ora abituale o lead ore prima del primo,
+    mai prima delle 07:00 salvo 15m prima di un evento 07:00-07:15
+    (ma <08:00 va gia' in sera prima). Claim per target_date: un
+    solo set per giorno, nessun doppione mattina/sera."""
     import datetime as _dt
     now, tz = _daily_now(now)
     try: hour = max(0, min(23, int((st or {}).get("daily_post_hour") or 9)))
@@ -11097,24 +11075,39 @@ def _daily_schedule(st, now=None):
         ms, _td, _tz = _daily_events(st, target, now=now)
         preferred = _dt.datetime.combine(target, _dt.time(hour, 0), tzinfo=tz)
         first = _dt.datetime.fromtimestamp(int(ms[0]["ts"]), tz) if ms else None
-        due = min(preferred, first - _dt.timedelta(hours=lead)) if first else preferred
-        _floor = _dt.datetime.combine(target, _dt.time(_DAILY_POST_EARLIEST_HOUR, 0), tzinfo=tz)
-        if due < _floor: due = _floor
-        if first and due >= first:
-            due = first - _dt.timedelta(minutes=15)
+        early = bool(first and first.hour < _DAILY_POST_EARLY_HOUR)
+        if early:
+            due = _dt.datetime.combine(target - _dt.timedelta(days=1), _dt.time(_DAILY_POST_EVENING_HOUR, 0), tzinfo=tz)
+            mode = "evening_before"
+        else:
+            due = min(preferred, first - _dt.timedelta(hours=lead)) if first else preferred
+            _floor = _dt.datetime.combine(target, _dt.time(_DAILY_POST_EARLIEST_HOUR, 0), tzinfo=tz)
+            if due < _floor: due = _floor
+            if first and due >= first:
+                due = first - _dt.timedelta(minutes=15)
+            mode = "morning"
         _parts, _extra = _daily_poster_parts(ms)
+        explanation = (f"Tutti i {len(ms)} eventi del {target.strftime('%d/%m')} inclusi"
+                       + (f", primo alle {first.strftime('%H:%M')}: invio sera prima {due.strftime('%d/%m %H:%M')}" if early
+                          else f": invio {due.strftime('%d/%m %H:%M')}") + ", album unico diviso per sport.")
         out.append({"target_date": target.isoformat(), "due": due, "first": first,
-                    "events": len(ms), "parts": len(_parts),
+                    "events": len(ms), "parts": len(_parts), "mode": mode, "early": early,
+                    "explanation": explanation,
                     "part_sizes": [len(_p) for _p in _parts], "part_sports": _daily_part_sports(_parts), "extra": _extra,
                     "preferred": preferred, "lead_hours": lead})
     return out
 
 def _daily_next_target(st, now=None):
-    """fg: il post e' sempre di OGGI. Niente target domani/sera prima:
-    prova Admin e anteprima mostrano gli eventi di oggi; se oggi e'
-    vuoto nessun post (domani partira' domani mattina)."""
+    """gu: prossimo set: domani se stasera e' dovuto l'album serale
+    per eventi notturni/presti, altrimenti oggi."""
     import datetime as _dt
-    tz=_rome_tz(); now=now or _dt.datetime.now(tz)
+    now, tz = _daily_now(now)
+    try:
+        sched = _daily_schedule(st or {}, now)
+        if len(sched) > 1 and sched[1].get("mode") == "evening_before" and now >= sched[1]["due"] - _dt.timedelta(hours=2):
+            return sched[1]["target_date"]
+    except Exception:
+        pass
     return now.date().isoformat()
 
 _DAILY_CAPTION_DEFAULT = "📅 Eventi di oggi — {data}\n\n🔁 JoyTV in scadenza? Rinnova dal negozio: i giorni residui restano.\n🍿 JoyTV: live, film e serie TV. NOWPTV anche su iPhone/iPad e Samsung/LG."
@@ -11134,8 +11127,9 @@ def _daily_post_text(st, template_override=None, target_date=None, now=None):
     Modelli vecchi con {partite}/{link}: quelle righe vengono tolte e
     gli spazi collassati (niente buchi vuoti se non ci sono eventi)."""
     import datetime as _dt
-    ms, now, tz = _daily_events(st, target_date, now=now)
-    _label = _daily_day_label(now, _daily_now(now)[0])
+    _current, _tz0 = _daily_now(now)
+    ms, now, tz = _daily_events(st, target_date, now=_current)
+    _label = _daily_day_label(now, _current)
     tpl = str(template_override if template_override is not None else ((st or {}).get("daily_post_template") or "")).strip()
     if not tpl:
         tpl = _DAILY_CAPTION_DEFAULT
@@ -11143,16 +11137,18 @@ def _daily_post_text(st, template_override=None, target_date=None, now=None):
     tpl = _clean_daily_template(tpl)
     if not tpl:
         tpl = _DAILY_CAPTION_DEFAULT
-    # fg: invio sempre lo stesso giorno -> dicitura sempre "oggi",
-    # anche se il modello salvato diceva "domani" (vecchia sera prima)
-    tpl = tpl.replace("Eventi di domani", "Eventi di oggi").replace("eventi di domani", "eventi di oggi")
+    # gu: dicitura dal target reale (sera prima = domani)
+    if _label == "domani":
+        tpl = tpl.replace("Eventi di oggi", "Eventi di domani").replace("eventi di oggi", "eventi di domani")
+    elif _label == "oggi":
+        tpl = tpl.replace("Eventi di domani", "Eventi di oggi").replace("eventi di domani", "eventi di oggi")
     tpl = _render_business_text(tpl, st or {}, "it")  # gm valori canonici
-    text = tpl.replace("{data}", now.strftime("%d/%m/%Y")).replace("{ora}", _daily_now(now)[0].strftime("%H:%M"))
+    text = tpl.replace("{data}", now.strftime("%d/%m/%Y")).replace("{ora}", _current.strftime("%H:%M"))
     if not ms:
         # nessun evento: riga compatta subito sotto il titolo, senza
         # spazi vuoti doppi/tripli
         _lines = [ln for ln in text.splitlines()]
-        _note = "Nessun evento in programma oggi."
+        _note = f"Nessun evento in programma {_label}."
         if _lines and _note not in text:
             _lines.insert(1, _note)
             text = "\n".join(_lines)
@@ -11285,7 +11281,7 @@ def _daily_logo_fetch_once(url, trust_env=False, deadline=None):
         except Exception:
             return None, True, type(_e).__name__
 
-def _daily_logo(url, stats=None, deadline=None, max_attempts=3):
+def _daily_logo(url, stats=None, deadline=None, max_attempts=3, force_retry=False):
     """Logo originale con varianti + retry backoff + single-flight.
     Cache SOLO dei successi: un fallimento non viene mai ricordato
     come iniziali permanenti, il prossimo render riprova."""
@@ -11298,7 +11294,7 @@ def _daily_logo(url, stats=None, deadline=None, max_attempts=3):
     with _IMG_CACHE_LOCK:
         hit = _DAILY_LOGO_CACHE.get(url)
         _fail = _DAILY_LOGO_FAIL_CACHE.get(url)
-        if _fail and time.time() - _fail[0] < 90:
+        if _fail and not force_retry and time.time() - _fail[0] < 90:
             if stats is not None:
                 _daily_logo_stat(stats, url, False)
             return None
@@ -11337,7 +11333,7 @@ def _daily_logo(url, stats=None, deadline=None, max_attempts=3):
         with _IMG_CACHE_LOCK:
             if out is not None:
                 _DAILY_LOGO_FAIL_CACHE.pop(url, None)
-                while len(_DAILY_LOGO_CACHE) >= 96:
+                while len(_DAILY_LOGO_CACHE) >= 256:
                     _DAILY_LOGO_CACHE.pop(next(iter(_DAILY_LOGO_CACHE)), None)
                 _DAILY_LOGO_CACHE[url] = out
             else:
@@ -11363,9 +11359,10 @@ def _daily_logo_stat(stats, url, ok):
         stats.setdefault("missing_urls", []).append(url)
 
 def _daily_logo_prefetch(events, budget_seconds=4):
-    """go: loghi in parallelo bounded prima del render. Prima erano
-    seriali dentro ogni locandina: 25 eventi x retry/varianti poteva
-    superare di molto il timeout client 8s dell'anteprima."""
+    """gu: prefetch TUTTI i loghi di tutte le parti, in parallelo,
+    con secondo passaggio forzato sui mancanti (fail-cache breve non
+    deve lasciare parti 2-3 con iniziali). Cache successi condivisa
+    anteprima/prewarm/invio; budget bounded ma sufficiente."""
     urls = []
     for m in events or []:
         for k in ("hb", "ab", "lb"):
@@ -11374,20 +11371,29 @@ def _daily_logo_prefetch(events, budget_seconds=4):
                 urls.append(u)
     if not urls:
         return {"requested": 0, "ok": 0, "missing": 0, "ms": 0}
-    _t0 = time.time(); _deadline = _t0 + max(0.5, min(6.0, float(budget_seconds or 4)))
+    _t0 = time.time(); _budget = max(0.5, min(14.0, float(budget_seconds or 4)))
     with _IMG_CACHE_LOCK:
-        _now = time.time(); urls=[u for u in urls if u not in _DAILY_LOGO_CACHE and not (_DAILY_LOGO_FAIL_CACHE.get(u) and _now-_DAILY_LOGO_FAIL_CACHE[u][0]<90)]
-    if not urls: return {"requested":0,"ok":0,"missing":0,"ms":0,"cached":True}
-    _stats = {"requested": 0, "ok": 0, "missing": 0, "missing_urls": []}
-    try:
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-        with ThreadPoolExecutor(max_workers=min(10, len(urls))) as ex:
-            futs = [ex.submit(_daily_logo, u, None, _deadline, 1) for u in urls]
-            for fut in as_completed(futs, timeout=max(0.5, _deadline - time.time() + 1)):
-                try: fut.result(timeout=0.1)
-                except Exception: pass
-    except Exception:
-        pass
+        _cached = sum(1 for u in urls if u in _DAILY_LOGO_CACHE)
+    if _cached == len(urls):
+        return {"requested": len(urls), "ok": _cached, "missing": 0, "ms": 0, "cached": True}
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    for _pass in range(2):
+        with _IMG_CACHE_LOCK:
+            _todo = [u for u in urls if u not in _DAILY_LOGO_CACHE]
+        if not _todo:
+            break
+        _remain = _budget - (time.time() - _t0)
+        if _remain <= 0.4:
+            break
+        _deadline = time.time() + (_remain if _pass else max(0.5, _remain * 0.65))
+        try:
+            with ThreadPoolExecutor(max_workers=min(12, len(_todo))) as ex:
+                futs = [ex.submit(_daily_logo, u, None, _deadline, 2, _pass > 0) for u in _todo]
+                for fut in as_completed(futs, timeout=max(0.5, _deadline - time.time() + 1)):
+                    try: fut.result(timeout=0.1)
+                    except Exception: pass
+        except Exception:
+            pass
     with _IMG_CACHE_LOCK:
         _ok = sum(1 for u in urls if u in _DAILY_LOGO_CACHE)
     _out = {"requested": len(urls), "ok": _ok, "missing": len(urls) - _ok,
@@ -30577,11 +30583,11 @@ def _daily_collage_png(st, style=None, target_date=None, now=None, events_overri
             hit = _ph[1] if _ph and time.time() - _ph[0] < 900 else _DAILY_COLLAGE_CACHE.get(_key)
         if hit:
             return hit
-        (_daily_logo_prefetch(ms, budget_seconds=3.5) if not prewarmed else None)
-        png = _daily_collage_render(st, style=_style, target_date=target_date, now=now, events_override=ms, part_index=part_index, part_total=part_total, extra=extra, logo_deadline=time.time()+1.2)
-        # fk: mai cache di una locandina con loghi mancanti/iniziali:
-        # il prossimo render riprova il download.
-        if png:
+        _daily_logo_prefetch(ms, budget_seconds=6 if not preview else 3.5)
+        png = _daily_collage_render(st, style=_style, target_date=target_date, now=now, events_override=ms, part_index=part_index, part_total=part_total, extra=extra, logo_deadline=time.time()+2.5)
+        # gu: cache SOLO locandina con tutti i loghi richiesti; con
+        # iniziali/mancanti niente cache, il prossimo render riprova.
+        if png and not int((_DAILY_LAST_LOGO_STATS or {}).get("missing") or 0):
             with _IMG_CACHE_LOCK:
                 while len(_DAILY_PREVIEW_CACHE) >= 16:
                     _DAILY_PREVIEW_CACHE.pop(next(iter(_DAILY_PREVIEW_CACHE)), None)
@@ -30629,7 +30635,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
             return str(m.get("comp") or _DAILY_SPORT_LABEL.get(str(m.get("sport") or "calcio"), "Eventi")).strip() or "Eventi"
         # gl: righe cronologiche nella parte; la selezione bilanciata
         # oltre 30 eventi sta in _daily_poster_parts.
-        shown = sorted(ms[:_DAILY_POSTER_MAX_ROWS],
+        shown = sorted(ms,
                        key=lambda m: (int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
         extra = int(extra or 0)
         import unicodedata as _ud
@@ -30854,6 +30860,16 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
         _pal = [((16, 20, 44), (30, 26, 58))] * 8 if elegant else [((0, 90, 60), (0, 140, 90)), ((150, 0, 60), (210, 0, 90)), ((90, 0, 170), (150, 0, 220)), ((0, 80, 180), (0, 150, 230)), ((180, 70, 0), (230, 110, 0)), ((0, 110, 160), (0, 170, 200)), ((170, 0, 0), (220, 30, 30)), ((150, 60, 0), (210, 100, 0))]
         _acc = [(190, 190, 215)] * 8 if elegant else [(0, 230, 140), (255, 40, 140), (190, 90, 255), (0, 200, 255), (255, 140, 0), (0, 220, 200), (255, 60, 60), (255, 170, 0)]
         _comp_idx={'Serie A':0,'Serie B':1,'Premier League':2,'La Liga':3,'Ligue 1':5,'NBA':4,'Eurolega':2,'ATP':0,'WTA':0,'Formula 1':6,'MotoGP':3,'Coppa Italia':0,'Champions League':3}
+        # gu: colori neon distinti per competizione/sport come base:
+        # bordo, glow, rail, sfondo riga e pillola ora stessa tinta.
+        _poster_palette=[(0,230,140),(255,40,140),(190,90,255),(0,200,255),(255,140,0),(0,220,200),(255,60,60),(255,210,0),(120,255,60),(255,0,200),(80,140,255),(255,100,40)]
+        _poster_comp_colors={"Serie A":(0,230,140),"Serie B":(0,205,170),"Coppa Italia":(0,255,120),"Supercoppa Italiana":(120,255,60),"Premier League":(190,90,255),"FA Cup":(255,0,200),"La Liga":(255,45,110),"Copa del Rey":(255,0,90),"Bundesliga":(255,60,60),"DFB-Pokal":(255,100,40),"Ligue 1":(0,170,255),"Coupe de France":(80,140,255),"Liga Portugal":(0,220,120),"Champions League":(70,140,255),"Europa League":(255,140,0),"Conference League":(0,220,160),"NBA":(255,140,0),"Eurolega":(190,80,255),"EuroCup":(0,200,255),"Serie A basket":(255,210,0),"Lega Basket Femminile":(255,80,180),"Superlega volley":(255,210,0),"Coppa Italia volley":(255,170,0),"Champions volley":(0,220,200),"ATP":(0,220,120),"WTA":(120,255,60),"Six Kings Slam":(255,210,0),"Formula 1":(255,50,50),"MotoGP":(0,190,255),"NHL":(120,220,255),"Sci alpino":(160,230,255),"Salto sci":(0,200,255),"Ciclocross Coppa del Mondo":(255,140,0)}
+        _poster_sport_colors={"calcio":(0,230,140),"basket":(255,140,0),"tennis":(120,255,60),"pallavolo":(255,210,0),"pallanuoto":(0,200,255),"motori":(255,60,60),"sci":(160,230,255),"ciclismo":(255,210,0),"golf":(0,220,120),"mma":(255,40,140),"football":(80,140,255),"hockey":(120,220,255)}
+        def _poster_accent(_m,_comp):
+            if _comp in _poster_comp_colors:return _poster_comp_colors[_comp]
+            _sport=str((_m or {}).get("sport") or "").strip().lower()
+            if _sport in _poster_sport_colors:return _poster_sport_colors[_sport]
+            return _poster_palette[sum(ord(ch) for ch in str(_comp or _sport))%len(_poster_palette)]
         if _base_img is not None:
             # fg: SOLO overlay su base approvata esatta caricata da
             # Giacomo (base-neon-joytv.jpg / base-elegante.jpg, sfondo
@@ -30886,7 +30902,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 while sz > 16 and dr.textlength(text, font=_F(sz, bold)) > _X(maxw):
                     sz -= 1
                 return text, _F(sz, bold)
-            _shown_b = shown[:_DAILY_POSTER_MAX_ROWS]; _extra_b = extra
+            _shown_b = shown; _extra_b = extra
             # fg fedelta base: con piu eventi delle righe campione la tela
             # si allunga (header/footer esatti, striscia centrale stirata
             # sotto il pannello) invece di schiacciare le righe.
@@ -30948,14 +30964,6 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 ImageDraw.Draw(_pmask).rounded_rectangle([0, 0, _pw - 1, _phh - 1], radius=int(_X(28)), fill=255)
                 img.paste(_panel, (int(_X(_ax0)), int(_X(_ay0))), _pmask)
                 dr = ImageDraw.Draw(img, "RGBA")
-            _acc_map = {"Serie A": (0, 230, 140), "Serie B": (0, 205, 170), "Coppa Italia": (0, 230, 140),
-                        "Supercoppa Italiana": (0, 230, 140), "Premier League": (150, 90, 255),
-                        "FA Cup": (150, 90, 255), "La Liga": (255, 45, 110), "Copa del Rey": (255, 45, 110),
-                        "Bundesliga": (255, 60, 60), "DFB-Pokal": (255, 60, 60), "Ligue 1": (0, 170, 255),
-                        "Coupe de France": (0, 170, 255), "Champions League": (70, 130, 255),
-                        "Europa League": (255, 140, 0), "Conference League": (0, 220, 160),
-                        "NBA": (255, 140, 0), "Eurolega": (190, 80, 255), "ATP": (0, 220, 120),
-                        "WTA": (0, 220, 120), "Formula 1": (255, 50, 50), "MotoGP": (0, 190, 255)}
             def _short(_nm, _comp):
                 _nm = str(_nm or "").strip()
                 _map = {"Tottenham Hotspur": "Tottenham", "Brighton and Hove Albion": "Brighton",
@@ -30975,26 +30983,28 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
             _y = _ay0 + 12 + max(0, (_area_h - _block_h) / 2)
             for _m in _shown_b:
                 _comp = comp_of(_m)
-                _acc_c = (104, 110, 140) if elegant else _acc_map.get(_comp, (0, 200, 255))
+                _acc_c = (104, 110, 140) if elegant else _poster_accent(_m, _comp)
                 _ry = _y; _rh = _row_h - 10; _cy = _ry + _rh / 2
                 _x0, _x1 = _ax0 + 10, _ax1 - 10
                 if elegant:
                     grad_box(_X(_x0), _X(_ry), _X(_x1), _X(_ry + _rh), (10, 11, 23), (7, 8, 18), radius=int(_X(22)))
                 else:
                     grad_box(_X(_x0), _X(_ry), _X(_x1), _X(_ry + _rh),
-                             tuple(int(c * 0.10) + n for c, n in zip(_acc_c, (4, 6, 30))), (5, 7, 34), radius=int(_X(22)))
+                             tuple(int(c * 0.30) + n for c, n in zip(_acc_c, (3, 5, 28))), tuple(int(c * 0.12) + n for c, n in zip(_acc_c, (4, 6, 32))), radius=int(_X(22)))
                     _gl = Image.new("RGBA", (int(_X(_x1 - _x0)) + 36, int(_X(_rh)) + 36), (0, 0, 0, 0))
                     ImageDraw.Draw(_gl).rounded_rectangle([18, 18, _gl.width - 18, _gl.height - 18],
-                        radius=int(_X(22)), outline=_acc_c + (235,), width=max(3, int(_X(6))))
-                    _gl = _gl.filter(ImageFilter.GaussianBlur(7))
+                        radius=int(_X(22)), outline=_acc_c + (255,), width=max(4, int(_X(8))))
+                    _gl = _gl.filter(ImageFilter.GaussianBlur(9))
                     img.paste(_gl, (int(_X(_x0)) - 18, int(_X(_ry)) - 18), _gl)
                 dr.rounded_rectangle([_X(_x0), _X(_ry), _X(_x1), _X(_ry + _rh)], radius=int(_X(22)),
-                                     outline=_acc_c, width=max(2, int(_X(3))))
+                                     outline=_acc_c, width=max(3, int(_X(5))))
+                dr.rounded_rectangle([_X(_x0 + 7), _X(_ry + 7), _X(_x1 - 7), _X(_ry + _rh - 7)], radius=int(_X(17)),
+                                     outline=(255, 255, 255, 70) if not elegant else _acc_c, width=max(1, int(_X(2))))
                 _rail_w = 320 if elegant else 340
                 _rw, _rhh = int(_X(_rail_w)), int(_X(_rh))
                 _rail = Image.new("RGBA", (_rw, _rhh), (0, 0, 0, 0)); _rd = ImageDraw.Draw(_rail)
-                _base_col = (15, 16, 32) if elegant else tuple(int(c * 0.14) + n for c, n in zip(_acc_c, (2, 4, 20)))
-                _end_col = (20, 21, 40) if elegant else tuple(int(c * 0.07) + n for c, n in zip(_acc_c, (4, 6, 30)))
+                _base_col = (15, 16, 32) if elegant else tuple(int(c * 0.42) + n for c, n in zip(_acc_c, (2, 4, 20)))
+                _end_col = (20, 21, 40) if elegant else tuple(int(c * 0.18) + n for c, n in zip(_acc_c, (4, 6, 30)))
                 for _x in range(_rw):
                     _t = _x / max(1, _rw - 1)
                     _rd.line([(_x, 0), (_x, _rhh)],
@@ -31005,7 +31015,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 _rail.putalpha(_mask); img.paste(_rail, (int(_X(_x0)), int(_X(_ry))), _rail)
                 dr.line([(_X(_x0 + _rail_w), _X(_ry + 4)),
                          (_X(_x0 + (_rail_w if elegant else _rail_w - 42)), _X(_ry + _rh - 4))],
-                        fill=_acc_c, width=max(2, int(_X(3))))
+                        fill=_acc_c, width=max(3, int(_X(5))))
                 _logo_sz = min(104, _rh * 0.80); _logo_cx = _x0 + 62; _logo_ok = False
                 _lb = _m.get("lb") or ""
                 if _lb:
@@ -31039,8 +31049,8 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                     _gl = _gl.filter(ImageFilter.GaussianBlur(6))
                     img.paste(_gl, (int(_X(_tx0)) - 16, int(_X(_cy - _ph / 2)) - 16), _gl)
                 grad_box(_X(_tx0), _X(_cy - _ph / 2), _X(_tx1), _X(_cy + _ph / 2),
-                         (12, 13, 28) if elegant else tuple(int(c * 0.42) + n for c, n in zip(_acc_c, (4, 6, 34))),
-                         (8, 9, 22) if elegant else tuple(int(c * 0.14) + n for c, n in zip(_acc_c, (4, 6, 34))),
+                         (12, 13, 28) if elegant else tuple(int(c * 0.68) + n for c, n in zip(_acc_c, (4, 6, 34))),
+                         (8, 9, 22) if elegant else tuple(int(c * 0.28) + n for c, n in zip(_acc_c, (4, 6, 34))),
                          radius=int(_X(22)), outline=_acc_c, width=max(2, int(_X(3))))
                 _clock_r = min(18, _ph * 0.30); _clock_cx = _tx0 + 33
                 dr.ellipse([_X(_clock_cx - _clock_r), _X(_cy - _clock_r),
@@ -31138,9 +31148,13 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
         y = HEAD
         for m in shown:
             comp=comp_of(m); si=_comp_idx.get(comp, len(_comp_idx))
-            c1,c2=_pal[si%len(_pal)]; acc=_acc[si%len(_acc)]
+            c1,c2=_pal[si%len(_pal)]; acc=(190,190,215) if elegant else _poster_accent(m,comp)
+            if not elegant:c1=tuple(int(c*0.55) for c in acc);c2=tuple(int(c*0.85) for c in acc)
             ry=y
-            dr.rounded_rectangle([40,ry,W-40,ry+ROW-10],radius=24,fill=(7,10,40,242),outline=acc+(255,),width=3)
+            if not elegant:
+                _gl=Image.new("RGBA",(W-44,ROW+26),(0,0,0,0));ImageDraw.Draw(_gl).rounded_rectangle([18,18,_gl.width-18,_gl.height-18],radius=24,outline=acc+(255,),width=8);_gl=_gl.filter(ImageFilter.GaussianBlur(9));img.paste(_gl,(22,ry-18),_gl);dr=ImageDraw.Draw(img,"RGBA")
+            dr.rounded_rectangle([40,ry,W-40,ry+ROW-10],radius=24,fill=(tuple(int(c*0.24)+n for c,n in zip(acc,(4,6,32)))+(248,)) if not elegant else (7,10,40,242),outline=acc+(255,),width=5)
+            dr.rounded_rectangle([47,ry+7,W-47,ry+ROW-17],radius=18,outline=(255,255,255,70),width=2)
             _rail=Image.new("RGBA",(300,ROW-10),(0,0,0,0)); _rd=ImageDraw.Draw(_rail)
             for x in range(300):
                 t=x/299; _rd.line([(x,0),(x,ROW-10)],fill=tuple(int(c1[i]+(c2[i]-c1[i])*t) for i in range(3))+(255,))
@@ -31163,7 +31177,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 _t,_fnt=fit(ln,34,146,True)
                 dr.text((160,_cy+(li-(len(_lines)-1)/2)*42),_t,font=_fnt,fill=(255,255,255),anchor="lm")
             _t=_dt.datetime.fromtimestamp(int(m["ts"]),tz).strftime("%H:%M")
-            dr.rounded_rectangle([356,ry+46,532,ry+108],radius=19,fill=(10,10,44,238),outline=acc+(255,),width=3)
+            dr.rounded_rectangle([356,ry+46,532,ry+108],radius=19,fill=(tuple(int(c*0.55)+n for c,n in zip(acc,(4,6,34)))+(248,)) if not elegant else (10,10,44,238),outline=acc+(255,),width=4)
             dr.ellipse([372,ry+62,406,ry+96],outline=(255,255,255),width=4)
             dr.line([(389,ry+79),(389,ry+68)],fill=(255,255,255),width=4)
             dr.line([(389,ry+79),(398,ry+84)],fill=(255,255,255),width=4)
@@ -31293,12 +31307,12 @@ def _send_daily_photo(channel, png, caption, reply_markup=None, _detail=None):
     return False
 
 def _send_daily_album(channel, pngs, captions, _detail=None):
-    """gr: album sendMediaGroup 2-4 locandine JPEG in UN post.
+    """gr: album sendMediaGroup 2-10 locandine JPEG in UN post.
     Telegram non accetta reply_markup sugli album: i pulsanti vanno
     in un messaggio breve subito sotto (caller). Retry solo sicuro
     (429/ConnectError); timeout/5xx = unknown, mai fallback doppione.
     Fallimento certo 4xx -> caller ripiega su sendPhoto singoli."""
-    if not BOT_TOKEN or not channel or not (2 <= len(pngs) <= 4):
+    if not BOT_TOKEN or not channel or not (2 <= len(pngs) <= 10):
         return False
     _jpgs = _daily_album_jpegs(pngs)
     import httpx as _hx
@@ -31549,20 +31563,25 @@ def _daily_claim_finish(today, claim, state):
     except Exception:
         return False
 
-def _daily_part_captions(text, target_date, parts_total, parts=None):
+def _daily_part_captions(text, target_date, parts_total, parts=None, now=None):
+    """gu: didascalia completa del modello sulla PRIMA foto album;
+    parti successive solo etichetta parte/sport."""
     if parts_total <= 1:
-        return [text]
+        return [str(text or "")[:1024]]
     import datetime as _dt
-    _d = _dt.date.fromisoformat(str(target_date)).strftime("%d/%m/%Y")
+    _target = _dt.date.fromisoformat(str(target_date))
+    _d = _target.strftime("%d/%m/%Y")
+    _label = _daily_day_label(_target, _daily_now(now)[0])
     out = []
     _sports = _daily_part_sports(parts) if parts else []
     for i in range(parts_total):
         _lab = " · ".join(_sports[i]) if i < len(_sports) and _sports[i] else ""
         _suffix = f" — {_lab}" if _lab else ""
         if i == 0:
-            out.append((text + f"\n\n🧩 <b>Parte 1/{parts_total}{_suffix}</b>")[:1024])
+            _part = f"\n\n🧩 <b>Parte 1/{parts_total}{_suffix}</b>"
+            out.append((str(text or "")[:max(0, 1024 - len(_part))] + _part)[:1024])
         else:
-            out.append(f"📅 <b>Eventi di oggi — {_d}</b>\n🧩 <b>Parte {i + 1}/{parts_total}{_suffix}</b>")
+            out.append(f"📅 <b>Eventi di {_label} — {_d}</b>\n🧩 <b>Parte {i + 1}/{parts_total}{_suffix}</b>")
     return out
 
 
@@ -31609,14 +31628,33 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
     if st is None:
         c = db(); st = get_settings(c); c.close()
     _today = _now.date().isoformat()
-    _sc = _daily_schedule(st, _now)[0]
+    _sched = _daily_schedule(st, _now)
     _channel, _ch_err, _source, _known = _daily_resolve_channel(st)
+    _claims = {}
     if claim == "__load__":
-        claim = None
         try:
-            c = db(); _daily_claim_table(c); claim = _daily_claim_row(c, _today); c.close()
+            c = db(); _daily_claim_table(c)
+            for _item in _sched: _claims[_item["target_date"]] = _daily_claim_row(c, _item["target_date"])
+            c.close()
         except Exception:
-            claim = None
+            _claims = {}
+    elif isinstance(claim, dict):
+        _claims[_today] = claim
+    def _state(_item): return str((_claims.get(_item["target_date"]) or {}).get("state") or "")
+    _sc = _sched[0]
+    # gu target attivo: azione pendente oggi prima; poi album serale
+    # domani (da 2h prima del dovuto) se oggi chiuso/vuoto; claim
+    # domani pendente sempre visibile/sbloccabile.
+    if len(_sched) > 1:
+        _tom = _sched[1]
+        import datetime as _dt3
+        if _state(_sc) not in ("unknown", "sending", "failed") and (
+                _state(_tom) in ("unknown", "sending", "failed") or
+                (_tom.get("mode") == "evening_before" and _now >= _tom["due"] - _dt3.timedelta(hours=2)
+                 and (_state(_sc) == "sent" or _sc["events"] <= 0))):
+            _sc = _tom
+    _today = _sc["target_date"]
+    claim = _claims.get(_today)
     _claim_state = str((claim or {}).get("state") or "")
     _enabled = str(st.get("daily_post_enabled") or "0") == "1"
     _due = _sc["due"]; _first = _sc["first"]
@@ -31625,7 +31663,7 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
     # alle 09:00 fingendo che non fosse ancora ora.
     try:
         _old_status = json.loads(st.get("daily_post_status_json") or "{}")
-        if isinstance(_old_status, dict) and _old_status.get("date") == _today and _old_status.get("due"):
+        if isinstance(_old_status, dict) and _old_status.get("date") == _today and _old_status.get("due") and _sc.get("mode") != "evening_before":
             import datetime as _dt2
             _old_due = _dt2.datetime.fromisoformat(str(_old_status["due"]))
             if _old_due.tzinfo is None: _old_due = _old_due.replace(tzinfo=_tz)
@@ -31637,7 +31675,7 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
     # resta visibile e sbloccabile anche se nel frattempo e' stato
     # spento; il reinvio valida comunque enabled/canale prima del reset.
     if _claim_state == "sent":
-        _reason, _msg = "sent", "set di oggi gia' inviato"
+        _reason, _msg = "sent", f"set {_daily_day_label(_sc['due'].date() if False else __import__('datetime').date.fromisoformat(_today), _now)} gia' inviato"
     elif _claim_state == "unknown":
         _reason, _msg = "unknown", "esito invio ignoto: controlla il gruppo; se non c'e', in Admin conferma e rimanda gli eventi rimasti"
     elif _claim_state == "sending":
@@ -31652,15 +31690,16 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
     elif _claim_state == "failed":
         _reason, _msg = "failed_retry", "invio fallito: riprendo dalle parti mancanti"
     elif _sc["events"] <= 0:
-        _reason, _msg = "no_events", "nessun evento diurno rimasto oggi"
+        _reason, _msg = "no_events", "nessun evento in programma per il giorno target"
     elif _now < _due:
         _reason, _msg = "scheduled", "programmato"
     elif (_now - _due).total_seconds() > 900:
         _reason, _msg = "due_recovery", "orario dovuto passato: recupero con gli eventi rimasti"
     else:
         _reason, _msg = "due", "orario dovuto raggiunto"
-    _summary = (f"Post eventi {_now.strftime('%d/%m')}: {_msg} · dovuto {_due.strftime('%H:%M')}"
-                + (f" · primo diurno {_first.strftime('%H:%M')}" if _first else "")
+    _summary = (f"Post eventi {__import__('datetime').date.fromisoformat(_today).strftime('%d/%m')}: {_msg} · dovuto {_due.strftime('%d/%m %H:%M')}"
+                + (f" · primo evento {_first.strftime('%H:%M')}" if _first else "")
+                + (" · sera prima (eventi notturni/presti inclusi)" if _sc.get("mode") == "evening_before" else "")
                 + f" · {_sc['events']} eventi · {_sc['parts']} parti"
                 + (f" · gruppo {_channel}" if _channel else "")
                 + (f" · claim {_claim_state} {int((claim or {}).get('parts_sent') or 0)}/{int((claim or {}).get('parts_total') or 0)}" if _claim_state else " · nessun claim")
@@ -31675,6 +31714,12 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
             "parts_total": int((claim or {}).get("parts_total") or 0),
             "attempts": int((claim or {}).get("attempts") or 0), "claimed_at": int((claim or {}).get("claimed_at") or 0),
             "last_date": str(st.get("daily_post_last_date") or ""),
+            "mode": _sc.get("mode") or "morning", "early": bool(_sc.get("early")),
+            "explanation": _sc.get("explanation") or "",
+            "schedule": [{"target_date": x["target_date"], "due": x["due"].isoformat(),
+                          "due_hm": x["due"].strftime("%d/%m %H:%M"), "first_hm": x["first"].strftime("%H:%M") if x["first"] else "",
+                          "events": x["events"], "parts": x["parts"], "mode": x.get("mode") or "morning",
+                          "explanation": x.get("explanation") or ""} for x in _sched],
             "checked_at": int(_now.timestamp())}
 
 def _daily_post_observe(status, admin_log=False):
@@ -31710,7 +31755,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
         st = get_settings(c)
         _current0, _tz0 = _daily_now(now)
         if str(st.get("daily_post_enabled") or "0") != "1" and not force:
-            _daily_post_observe(_daily_post_status(st, now=_current0), admin_log=_current0.hour >= _DAILY_POST_EARLIEST_HOUR)
+            _daily_post_observe(_daily_post_status(st, now=_current0), admin_log=True)
             return {"ok": False, "skipped": "off", "message": "Post automatico spento in Admin."}
         channel, _ch_err, _ch_source, _known = _daily_resolve_channel(st)
         if _ch_source == "known_adopted":
@@ -31728,11 +31773,9 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             return {"ok": False, "error": "channel_missing",
                     "message": "Inserisci prima il canale/gruppo (o scegli quello rilevato dal bot) e salva."}
         _current, _tz = _daily_now(now)
-        # gl: post sempre dello stesso giorno al mattino; target
-        # futuro riportato a oggi, mai sera prima/domani.
-        _today_iso = _current.date().isoformat()
-        today = str(target_date or _today_iso)
-        if today > _today_iso: today = _today_iso
+        # gu: target puo' essere domani (album sera prima per eventi
+        # notturni/presti); claim per target_date evita doppioni.
+        today = str(target_date or _daily_post_status(st, now=_current)["date"])
         # gn: daily_post_last_date NON blocca piu' da solo (poteva
         # restare oggi da no_events/prova e saltare il set in silenzio):
         # decide solo il claim atomico sent/unknown/sending/failed.
@@ -31755,7 +31798,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
                     and isinstance(_old_payload, dict) and _old_payload.get("events")):
                 print(f"DAILY POST SKIP no_events date={today}", flush=True)
                 return {"ok": False, "skipped": "no_events", "events": 0, "target_date": today,
-                        "message": "Nessun evento rimasto oggi: nessun post inviato nel gruppo."}
+                        "message": "Nessun evento nel giorno target: nessun post inviato nel gruppo."}
             _claim = _daily_claim(c, today, force=force, actor=actor, payload=_old_payload,
                                   parts_total=int(_old.get("parts_total") or 1))
             if not _claim:
@@ -31812,28 +31855,16 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             _daily_claim_progress(today, _claim, payload=_payload, parts_total=_parts_total)
             print(f"DAILY POST RECOVERY fresh snapshot date={today} events={n} parts={_parts_total}", flush=True)
         elif int(_claim.get("parts_sent") or 0) > 0:
-            _cut = int(_current.timestamp()) + 1
-            _before = sum(len(_part) for _part in _parts[int(_claim.get("parts_sent") or 0):])
-            _parts = [_part if _i < int(_claim.get("parts_sent") or 0)
-                      else [m for m in _part if int(m.get("ts") or 0) >= _cut]
-                      for _i, _part in enumerate(_parts)]
-            _after = sum(len(_part) for _part in _parts[int(_claim.get("parts_sent") or 0):])
-            if _after != _before:
-                print(f"DAILY POST RECOVERY filtered past events date={today} {_before}->{_after}", flush=True)
-            if _after <= 0:
-                _daily_claim_finish(today, _claim, "sent")
-                _log_event(actor, "daily_post_sent", f"eventi {today}: parti rimaste scadute, nessun evento futuro da inviare")
-                return {"ok": True, "skipped": "remaining_expired", "events": n, "channel": channel,
-                        "target_date": today, "parts": _parts_total,
-                        "parts_sent": int(_claim.get("parts_sent") or 0),
-                        "message": "Eventi rimasti gia' iniziati: nessun post tardivo inviato."}
+            # gu: parti rimaste inviate intere dallo snapshot, anche
+            # se un evento e' iniziato nel frattempo: tutti inclusi,
+            # parti confermate mai ripetute.
             _payload["events"] = [dict(m) for part in _parts for m in part]
             _payload["part_sizes"] = [len(part) for part in _parts]
             _daily_claim_progress(today, _claim, payload=_payload)
     _parts = _parts[:_parts_total]
     while len(_parts) < _parts_total:
         _parts.append([])
-    _captions = _daily_part_captions(text, today, _parts_total, _parts)
+    _captions = _daily_part_captions(text, today, _parts_total, _parts, now=_current)
     _style = str(_payload.get("style") or st.get("daily_post_style") or "neon")
     _detail = {}
     _pf_ok, _pf_err, _chat = _daily_preflight(channel)
@@ -31855,7 +31886,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             pass
     # Genera TUTTE le parti prima di inviare la prima: niente set
     # iniziato e poi scoperto non generabile a meta'.
-    _daily_job_phase("loghi"); _daily_logo_prefetch([m for _part in _parts for m in _part], budget_seconds=4); _daily_job_phase("locandine")
+    _daily_job_phase("loghi"); _daily_logo_prefetch([m for _part in _parts for m in _part], budget_seconds=10); _daily_job_phase("locandine")
     _pngs = []
     for _i, _part in enumerate(_parts):
         if not _part:
@@ -31896,7 +31927,10 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             _ok = False; _unknown = True
             _detail = {"code": None, "description": "progresso claim non salvato", "parameters": {}, "unknown": True}
         else:
-            _album_caps = [_captions[_remaining[0]]] + [_captions[_i] for _i in _remaining[1:]]
+            _album_caps = [_captions[_i] for _i in _remaining]
+            if _remaining[0] != 0:
+                _full_first = _daily_part_captions(text, today, _parts_total, _parts, now=_current)[0]
+                _album_caps[0] = _full_first.replace("Parte 1/", f"Parte {_remaining[0] + 1}/", 1)
             _detail = {}; _daily_job_phase("album")
             _sent = _send_daily_album(channel, [_pngs[_i] for _i in _remaining], _album_caps, _detail=_detail)
             _mig = ((_detail or {}).get("parameters") or {}).get("migrate_to_chat_id")
@@ -31913,7 +31947,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             if _sent:
                 # pulsanti: album non li supporta, messaggio breve sotto
                 _bdetail = {}
-                if not notify_telegram(channel, "👇 <b>Apri Shop o Eventi</b>", _DAILY_KB, _detail=_bdetail):
+                if not notify_telegram(channel, text + "\n\n👇 <b>Apri Shop o Eventi</b>", _DAILY_KB, _detail=_bdetail):
                     print(f"DAILY POST ALBUM buttons failed chat={channel} err={_bdetail}", flush=True)
                     _log_event(actor, "daily_post_buttons_failed", f"eventi {today}: album inviato, pulsanti non inviati")
                 if _daily_claim_progress(today, _claim, parts_sent=_parts_total, part_inflight=-1):
@@ -32008,7 +32042,7 @@ def _daily_post_reset_unknown(actor="proprietario", now=None, expected_claimed_a
     restano, cosi' le parti gia' confermate non si ripetono; solo la
     parte ignota torna inviabile e il recupero filtra il passato."""
     _now, _tz = _daily_now(now)
-    _today = _now.date().isoformat()
+    _today = _daily_post_status(now=_now)["date"]
     _actor = str(actor or "proprietario")[:80]
     c = db()
     try:
@@ -32028,13 +32062,13 @@ def _daily_post_reset_unknown(actor="proprietario", now=None, expected_claimed_a
             _old = _daily_claim_row(c, _today) or _old; _state = str(_old.get("state") or "")
         if _state == "sent":
             return {"ok": False, "error": "already_sent", "target_date": _today,
-                    "message": "Il set di oggi risulta gia' inviato: non lo rimando per evitare doppioni."}
+                    "message": "Il set target risulta gia' inviato: non lo rimando per evitare doppioni."}
         if _state == "sending":
             return {"ok": False, "error": "sending", "target_date": _today,
                     "message": "Invio ancora in corso o troppo recente: attendi e ricontrolla il gruppo."}
         if _state != "unknown":
             return {"ok": False, "error": "not_unknown", "target_date": _today, "claim_state": _state,
-                    "message": "Il post di oggi non e' in stato ignoto: nessun reset necessario."}
+                    "message": "Il post target non e' in stato ignoto: nessun reset necessario."}
         if expected_claimed_at is not None and int(expected_claimed_at or 0) != _claimed:
             return {"ok": False, "error": "claim_changed", "target_date": _today,
                     "message": "Lo stato del post e' cambiato: ricontrolla gruppo e anteprima prima di rimandare."}
@@ -32083,13 +32117,13 @@ def _daily_post_resend_unknown(actor="proprietario", now=None, expected_claimed_
         _status = _daily_post_status(st, now=_now)
         if _status["reason"] == "sent":
             return {"ok": False, "error": "already_sent", "status": _status,
-                    "message": "Il set di oggi risulta gia' inviato: non lo rimando per evitare doppioni."}
+                    "message": "Il set target risulta gia' inviato: non lo rimando per evitare doppioni."}
         if _status["reason"] == "sending":
             return {"ok": False, "error": "sending", "status": _status,
                     "message": "Invio ancora in corso o troppo recente: attendi e ricontrolla il gruppo."}
         if _status["reason"] != "unknown":
             return {"ok": False, "error": "not_unknown", "status": _status,
-                    "message": "Il post di oggi non e' in stato ignoto: nessun reset necessario."}
+                    "message": "Il post target non e' in stato ignoto: nessun reset necessario."}
         if not _status["enabled"]:
             return {"ok": False, "error": "off", "status": _status,
                     "message": "Post automatico spento in Admin: riattivalo prima di rimandare."}
@@ -32098,7 +32132,7 @@ def _daily_post_resend_unknown(actor="proprietario", now=None, expected_claimed_
                     "message": "Gruppo non configurato: sceglilo in Admin prima di rimandare."}
         if int(_status["events"] or 0) <= 0:
             return {"ok": False, "error": "no_events", "status": _status,
-                    "message": "Nessun evento futuro rimasto oggi: non rimando un post scaduto."}
+                    "message": "Nessun evento nel giorno target: non rimando."}
         _reset = _daily_post_reset_unknown(actor=actor, now=_now, expected_claimed_at=expected_claimed_at)
         if not _reset.get("ok"):
             _reset["status"] = _daily_post_status(now=_now)
@@ -32120,16 +32154,16 @@ def _daily_post_resend_unknown(actor="proprietario", now=None, expected_claimed_
 def _daily_post_resend_full(actor="proprietario", now=None, expected_claimed_at=None):
     """gs: proprietario conferma album cancellato/incompleto.
     Reset atomico parts_sent=0 e snapshot fresco di TUTTI gli eventi
-    futuri rimasti, divisi per sport e inviati in un unico album.
+    del giorno target, divisi per sport e inviati in un unico album.
     Mai ripresa parziale; invio recente in corso non viene toccato."""
     if not _daily_post_lock.acquire(blocking=False):
         return {"ok": False, "error": "already_sending",
                 "message": "Post giornaliero gia in invio: attendi qualche secondo."}
     try:
-        _now, _tz = _daily_now(now); _today = _now.date().isoformat()
+        _now, _tz = _daily_now(now)
         _actor = str(actor or "proprietario")[:80]
         c = db(); st = get_settings(c); c.close()
-        _status = _daily_post_status(st, now=_now)
+        _status = _daily_post_status(st, now=_now); _today = _status["date"]
         if not _status["enabled"]:
             return {"ok": False, "error": "off", "status": _status,
                     "message": "Post automatico spento in Admin: riattivalo prima di rimandare."}
@@ -32138,7 +32172,7 @@ def _daily_post_resend_full(actor="proprietario", now=None, expected_claimed_at=
                     "message": "Gruppo non configurato: sceglilo in Admin prima di rimandare."}
         if int(_status["events"] or 0) <= 0:
             return {"ok": False, "error": "no_events", "status": _status,
-                    "message": "Nessun evento futuro rimasto oggi: non rimando un post scaduto."}
+                    "message": "Nessun evento nel giorno target: non rimando."}
         c = db()
         try:
             _daily_claim_table(c); _old = _daily_claim_row(c, _today)
@@ -32231,13 +32265,13 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     _sched_raw = []
     try: _sched_raw = _daily_schedule(st, _now)
     except Exception: _sched_raw = []
-    # fg: anteprima sempre degli eventi di OGGI (invio stesso giorno,
-    # dicitura "per oggi"); domani si vedra' domani mattina.
-    _target = _today.isoformat()
+    # gu: anteprima del prossimo set reale (domani in serata se
+    # primo evento notturno/presto, altrimenti oggi).
+    _target = _daily_post_status(st, now=_now)["date"]
     text, n = _daily_post_text(st, template_override=tpl or None, target_date=_target, now=_now)
     _ms, _tdt, _tz2 = _daily_events(st, _target, now=_now)
     _parts, _extra = _daily_poster_parts(_ms)
-    _captions = _daily_part_captions(text, _target, len(_parts) or 1, _parts)
+    _captions = _daily_part_captions(text, _target, len(_parts) or 1, _parts, now=_now)
     # anteprima in testo semplice per Admin (niente tag)
     import re as _re
     plain = _re.sub(r"</?b>", "", text)
@@ -32248,7 +32282,7 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     if not _DAILY_PREVIEW_LOCK.acquire(timeout=40):
         raise HTTPException(503, "Anteprima gia in generazione: attendi qualche secondo e riprova")
     try:
-        _daily_logo_prefetch(_ms, budget_seconds=3.5)
+        _daily_logo_prefetch(_ms, budget_seconds=6)
         _list = []
         for _i, _part in enumerate(_parts):
             _png = _daily_collage_png(st, style=_style, target_date=_target, now=_now,
@@ -32266,7 +32300,8 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
         _DAILY_PREVIEW_LOCK.release()
     _sched = [{"target_date": _sc["target_date"], "due": _sc["due"].strftime("%d/%m %H:%M"),
                "first": _sc["first"].strftime("%H:%M") if _sc["first"] else "",
-               "events": _sc["events"], "parts": _sc.get("parts", 0),
+               "events": _sc["events"], "parts": _sc.get("parts", 0), "mode": _sc.get("mode") or "morning",
+               "explanation": _sc.get("explanation") or "",
                "part_sizes": _sc.get("part_sizes", []), "part_sports": _sc.get("part_sports", []), "lead_hours": _sc["lead_hours"]} for _sc in _sched_raw]
     _td = _dt.date.fromisoformat(_target)
     _status = _daily_post_status(st, now=_now)
@@ -32282,7 +32317,7 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
             "timing_ms": int((time.time() - _t0) * 1000),
             "style": _style, "other_style": "elegant" if _style == "neon" else "neon", "schedule": _sched,
             "target_date": _target, "target_date_it": _td.strftime("%d/%m/%Y"),
-            "day_label": "oggi",
+            "day_label": _daily_day_label(_td, _now), "explanation": _status.get("explanation") or "",
             "today": _today.isoformat(), "tomorrow": _tomorrow.isoformat()}
 
 # gr: invio Admin asincrono. La richiesta sincrona (preflight + 3
@@ -32392,10 +32427,10 @@ def _daily_prewarm_async(st,now=None):
     _DAILY_PREWARM.update({"at":_now,"running":True})
     def _run():
         try:
-            _cur,_tz=_daily_now(now);_today=_cur.date().isoformat()
+            _cur,_tz=_daily_now(now);_today=_daily_post_status(st,now=_cur)["date"]
             _ms,_td,_tz2=_daily_events(st,_today,now=_cur);_parts,_extra=_daily_poster_parts(_ms)
             if _parts:
-                _daily_logo_prefetch(_ms,budget_seconds=5)
+                _daily_logo_prefetch(_ms,budget_seconds=10)
                 _style="elegant" if str(st.get("daily_post_style") or "neon")=="elegant" else "neon"
                 for _i,_part in enumerate(_parts):
                     _daily_collage_png(st,style=_style,target_date=_today,now=_cur,events_override=_part,part_index=_i,part_total=len(_parts),extra=_extra if _i==len(_parts)-1 else 0,prewarmed=True)
@@ -32410,9 +32445,10 @@ def _daily_post_tick(now=None):
     in DAILY POST STATUS (dedotto) e, dopo il dovuto, nel Log Admin."""
     c = db(); st = get_settings(c); c.close()
     _now, _tz = _daily_now(now)
-    _today = _now.date().isoformat()
     _status = _daily_post_status(st, now=_now)
-    _due = _daily_schedule(st, _now)[0]["due"]
+    _today = _status["date"]
+    import datetime as _dt_tick
+    _due = _dt_tick.datetime.fromisoformat(_status["due"])
     _after_due = _now >= _due
     _daily_post_observe(_status, admin_log=_after_due and _status["reason"] not in ("sent",))
     if _status["reason"] not in ("off","sent","unknown","sending"): _daily_prewarm_async(st,_now)
@@ -32429,7 +32465,7 @@ def _daily_post_tick(now=None):
         _matches_official_refresh(reason="daily_post")
         c = db(); st = get_settings(c); c.close()
         _now, _tz = _daily_now(now)
-        _status = _daily_post_status(st, now=_now)
+        _status = _daily_post_status(st, now=_now); _today = _status["date"]
         _daily_post_observe(_status, admin_log=_status["reason"] not in ("sent", "scheduled"))
     if _status["reason"] in ("off", "channel_missing", "channel_invalid", "sent", "unknown", "sending"):
         return {"status": _status, "sleep": 300}
@@ -32444,7 +32480,7 @@ def _daily_post_tick(now=None):
     return {"status": _status, "sleep": 300}
 
 def _daily_post_loop():
-    print("DAILY POST LOOP START gt", flush=True)
+    print("DAILY POST LOOP START gu", flush=True)
     while True:
         _sleep = 300
         try:
@@ -32734,7 +32770,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gt): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gu): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -33641,7 +33677,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gt", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gu", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -33653,7 +33689,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gt"
+    out["version"] = "20261214gu"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -33798,7 +33834,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gt", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gu", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
