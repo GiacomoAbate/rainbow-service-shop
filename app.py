@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gr"
+_REF_CARD_VERSION = "20261214gs"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gr): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gs): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gr): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gs): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gr): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gs): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -9022,7 +9022,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gr", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gs", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -10946,7 +10946,7 @@ def _rome_tz():
 
 _DAILY_POST_EARLIEST_HOUR = 7
 _DAILY_POSTER_MAX_ROWS = 10
-_DAILY_POSTER_MAX_PARTS = 3
+_DAILY_POSTER_MAX_PARTS = 4
 
 def _daily_now(now=None):
     import datetime as _dt
@@ -10983,36 +10983,90 @@ def _daily_events(st, target_date=None, now=None):
     # datetime del giorno target (ora corrente) per data/giorno in foto
     return ms, _dt.datetime.combine(target, current.timetz()), tz
 
+def _daily_sport_key(m):
+    return str((m or {}).get("sport") or "calcio").strip().lower() or "calcio"
+
+def _daily_sport_label(m):
+    _k = _daily_sport_key(m)
+    return {"calcio":"Calcio","basket":"Basket","tennis":"Tennis","motori":"Motori",
+            "sci":"Sci","pallavolo":"Pallavolo","pallanuoto":"Pallanuoto",
+            "ciclismo":"Ciclismo","golf":"Golf","mma":"MMA",
+            "football":"Football","hockey":"Hockey"}.get(_k, _k.title())
+
+def _daily_part_sports(parts):
+    out=[]
+    for part in parts or []:
+        labels=[]
+        for m in part or []:
+            lab=_daily_sport_label(m)
+            if lab not in labels: labels.append(lab)
+        out.append(labels)
+    return out
+
 def _daily_poster_parts(ms):
-    """gl: parti leggibili e bilanciate (max 10 righe, max 3 post),
-    ordine cronologico. Oltre 30 eventi selezione bilanciata per
-    competizione (primo evento di ognuna, poi cronologico) e nota
-    degli extra sull'ultima parte: mai una locandina schiacciata."""
+    """gs: locandine divise per sport/categoria, cronologico dentro
+    ogni sport. Sport piccoli consecutivi possono stare nella stessa
+    foto (sezioni separate); uno sport viene spezzato solo se supera
+    10 righe o se serve per restare entro 4 foto album. Oltre 40
+    eventi selezione rappresentativa per sport/competizione."""
     rows = sorted(list(ms or []), key=lambda m: (int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
     cap = _DAILY_POSTER_MAX_ROWS * _DAILY_POSTER_MAX_PARTS
     extra = max(0, len(rows) - cap)
     if extra:
-        picked, picked_keys, seen_comp = [], set(), set()
-        for m in rows:
-            comp = str(m.get("comp") or m.get("sport") or "Eventi")
-            if comp not in seen_comp:
-                seen_comp.add(comp); picked.append(m); picked_keys.add((int(m.get("ts") or 0), str(m.get("teams") or "")))
-                if len(picked) >= cap: break
-        for m in rows:
-            if len(picked) >= cap: break
-            key = (int(m.get("ts") or 0), str(m.get("teams") or ""))
-            if key not in picked_keys:
+        picked=[]; picked_keys=set()
+        def _pick(m):
+            key=(int(m.get("ts") or 0), str(m.get("teams") or ""), str(m.get("comp") or ""))
+            if key not in picked_keys and len(picked)<cap:
                 picked.append(m); picked_keys.add(key)
-        rows = sorted(picked[:cap], key=lambda m: (int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
+        seen=set()
+        for m in rows:
+            k=_daily_sport_key(m)
+            if k not in seen: seen.add(k); _pick(m)
+        seen=set()
+        for m in rows:
+            k=str(m.get("comp") or _daily_sport_key(m))
+            if k not in seen: seen.add(k); _pick(m)
+        for m in rows: _pick(m)
+        rows=picked[:cap]
     if not rows:
         return [], extra
-    nparts = min(_DAILY_POSTER_MAX_PARTS, (len(rows) + _DAILY_POSTER_MAX_ROWS - 1) // _DAILY_POSTER_MAX_ROWS)
-    base, rem = divmod(len(rows), nparts)
-    parts, pos = [], 0
-    for i in range(nparts):
-        size = base + (1 if i < rem else 0)
-        parts.append(rows[pos:pos + size]); pos += size
-    return parts, extra
+    groups={}
+    for m in rows:
+        groups.setdefault(_daily_sport_key(m), []).append(m)
+    for vals in groups.values():
+        vals.sort(key=lambda m:(int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
+    sport_order=sorted(groups, key=lambda k:(int(groups[k][0].get("ts") or 0), _daily_sport_label(groups[k][0])))
+    seq=[m for k in sport_order for m in groups[k]]
+    if len(seq)<=_DAILY_POSTER_MAX_ROWS:
+        return [seq], extra
+    # DP sui confini: max 4 parti x10, penalita' forte se il confine
+    # spezza uno sport, poi parti bilanciate/leggibili.
+    from functools import lru_cache
+    n=len(seq); target=max(1,(n+_DAILY_POSTER_MAX_ROWS-1)//_DAILY_POSTER_MAX_ROWS)
+    @lru_cache(maxsize=None)
+    def best(pos,left):
+        if pos>=n: return (0,())
+        if left<=0: return None
+        ans=None
+        for end in range(pos+1,min(n,pos+_DAILY_POSTER_MAX_ROWS)+1):
+            rest=best(end,left-1)
+            if rest is None: continue
+            size=end-pos
+            split=1 if end<n and _daily_sport_key(seq[end-1])==_daily_sport_key(seq[end]) else 0
+            # preferisci numero parti minimo necessario, confini sport,
+            # poi dimensioni vicine alla media della soluzione.
+            cost=split*10000+abs(size-(n/target))*10+(0 if end<n else 0)+rest[0]
+            cand=(cost,(end,)+rest[1])
+            if ans is None or cand[0]<ans[0]: ans=cand
+        return ans
+    sol=best(0,target)
+    if sol is None:
+        # fallback deterministico (non dovrebbe accadere con cap=40)
+        return [seq[i:i+_DAILY_POSTER_MAX_ROWS] for i in range(0,n,_DAILY_POSTER_MAX_ROWS)],extra
+    parts=[]; pos=0
+    for end in sol[1]:
+        parts.append(seq[pos:end]); pos=end
+    return parts,extra
 
 def _daily_day_label(target, now):
     import datetime as _dt
@@ -11051,7 +11105,7 @@ def _daily_schedule(st, now=None):
         _parts, _extra = _daily_poster_parts(ms)
         out.append({"target_date": target.isoformat(), "due": due, "first": first,
                     "events": len(ms), "parts": len(_parts),
-                    "part_sizes": [len(_p) for _p in _parts], "extra": _extra,
+                    "part_sizes": [len(_p) for _p in _parts], "part_sports": _daily_part_sports(_parts), "extra": _extra,
                     "preferred": preferred, "lead_hours": lead})
     return out
 
@@ -31240,7 +31294,7 @@ def _send_daily_photo(channel, png, caption, reply_markup=None, _detail=None):
     return False
 
 def _send_daily_album(channel, pngs, captions, _detail=None):
-    """gr: album sendMediaGroup 2-3 locandine JPEG in UN post.
+    """gr: album sendMediaGroup 2-4 locandine JPEG in UN post.
     Telegram non accetta reply_markup sugli album: i pulsanti vanno
     in un messaggio breve subito sotto (caller). Retry solo sicuro
     (429/ConnectError); timeout/5xx = unknown, mai fallback doppione.
@@ -31383,7 +31437,7 @@ def _daily_claim_row(c, today):
         return dict(_r)
 
 def _daily_claim(c, today, force=False, actor="sistema", payload=None, parts_total=1):
-    """gl dedupe atomico di un SET giornaliero (1-3 parti).
+    """gl dedupe atomico di un SET giornaliero (1-4 parti).
     - nuovo: inserisce snapshot+totale parti;
     - automatico failed/stale senza parte in volo: riprende lo
       stesso snapshot da parts_sent (mai parti gia' confermate);
@@ -31496,17 +31550,20 @@ def _daily_claim_finish(today, claim, state):
     except Exception:
         return False
 
-def _daily_part_captions(text, target_date, parts_total):
+def _daily_part_captions(text, target_date, parts_total, parts=None):
     if parts_total <= 1:
         return [text]
     import datetime as _dt
     _d = _dt.date.fromisoformat(str(target_date)).strftime("%d/%m/%Y")
     out = []
+    _sports = _daily_part_sports(parts) if parts else []
     for i in range(parts_total):
+        _lab = " · ".join(_sports[i]) if i < len(_sports) and _sports[i] else ""
+        _suffix = f" — {_lab}" if _lab else ""
         if i == 0:
-            out.append((text + f"\n\n🧩 <b>Parte 1/{parts_total}</b>")[:1024])
+            out.append((text + f"\n\n🧩 <b>Parte 1/{parts_total}{_suffix}</b>")[:1024])
         else:
-            out.append(f"📅 <b>Eventi di oggi — {_d}</b>\n🧩 <b>Parte {i + 1}/{parts_total}</b>")
+            out.append(f"📅 <b>Eventi di oggi — {_d}</b>\n🧩 <b>Parte {i + 1}/{parts_total}{_suffix}</b>")
     return out
 
 
@@ -31614,7 +31671,7 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
             "channel_error": _ch_err or "", "known_chats": len(_known),
             "due": _due.isoformat(), "due_hm": _due.strftime("%H:%M"),
             "first": _first.isoformat() if _first else "", "first_hm": _first.strftime("%H:%M") if _first else "",
-            "events": int(_sc["events"]), "parts": int(_sc["parts"]), "part_sizes": _sc.get("part_sizes") or [],
+            "events": int(_sc["events"]), "parts": int(_sc["parts"]), "part_sizes": _sc.get("part_sizes") or [], "part_sports": _sc.get("part_sports") or [],
             "claim_state": _claim_state, "parts_sent": int((claim or {}).get("parts_sent") or 0),
             "parts_total": int((claim or {}).get("parts_total") or 0),
             "attempts": int((claim or {}).get("attempts") or 0), "claimed_at": int((claim or {}).get("claimed_at") or 0),
@@ -31648,7 +31705,7 @@ def _daily_post_observe(status, admin_log=False):
         _log_event("sistema", "daily_post_status", status.get("summary") or "")
     return status
 
-def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=None):
+def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=None, full_album=False):
     c = db()
     try:
         st = get_settings(c)
@@ -31722,6 +31779,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             return {"ok": False, "skipped": "already", "target_date": today,
                     "message": "Post per questo giorno gia inviato o in invio: nessun doppione mandato."}
     finally: c.close()
+    _fresh_text, _fresh_n, _fresh_ms = text, n, list(ms)
     # Da qui conta lo snapshot del claim (retry parziale coerente).
     _saved = _claim.get("payload") if isinstance(_claim.get("payload"), dict) else {}
     if _saved.get("events"):
@@ -31744,7 +31802,8 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
     # parziale -> parti non inviate filtrate al futuro, confini/totali
     # originali conservati (parte svuotata saltata senza doppioni).
     if int(_claim.get("attempts") or 1) > 1 and not force:
-        if int(_claim.get("parts_sent") or 0) == 0 and ms:
+        if int(_claim.get("parts_sent") or 0) == 0 and _fresh_ms:
+            ms, text, n = _fresh_ms, _fresh_text, _fresh_n
             _parts, _extra = _daily_poster_parts(ms)
             _parts_total = max(1, len(_parts))
             _payload = {"channel": channel, "style": _payload.get("style") or st.get("daily_post_style") or "neon",
@@ -31775,7 +31834,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
     _parts = _parts[:_parts_total]
     while len(_parts) < _parts_total:
         _parts.append([])
-    _captions = _daily_part_captions(text, today, _parts_total)
+    _captions = _daily_part_captions(text, today, _parts_total, _parts)
     _style = str(_payload.get("style") or st.get("daily_post_style") or "neon")
     _detail = {}
     _pf_ok, _pf_err, _chat = _daily_preflight(channel)
@@ -31807,6 +31866,11 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
                                         part_total=_parts_total,
                                         extra=_extra if _i == _parts_total - 1 else 0))
     if any(_part and not _png for _part, _png in zip(_parts, _pngs)):
+        if full_album:
+            _daily_claim_finish(today, _claim, "failed")
+            return {"ok": False, "skipped": "poster_retry", "events": n, "target_date": today,
+                    "parts": _parts_total, "parts_sent": 0,
+                    "message": "Album completo non generato: nessun post parziale inviato, riprova."}
         # Retry automatico limitato; poi un solo testo con pulsanti
         # (mai post perso, mai parti foto incomplete).
         if not force and int(_claim.get("attempts") or 1) < 3 and int(_claim.get("parts_sent") or 0) == 0:
@@ -31832,7 +31896,7 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
             _ok = False; _unknown = True
             _detail = {"code": None, "description": "progresso claim non salvato", "parameters": {}, "unknown": True}
         else:
-            _album_caps = [text] + [f"🧩 <b>Parte {_i + 1}/{_parts_total}</b>" for _i in _remaining[1:]]
+            _album_caps = [_captions[_remaining[0]]] + [_captions[_i] for _i in _remaining[1:]]
             _detail = {}
             _sent = _send_daily_album(channel, [_pngs[_i] for _i in _remaining], _album_caps, _detail=_detail)
             _mig = ((_detail or {}).get("parameters") or {}).get("migrate_to_chat_id")
@@ -31867,6 +31931,11 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=N
                 _detail = {"code": None, "description": "album inviato ma progresso non salvato", "parameters": {}, "unknown": True}
             elif (_detail or {}).get("unknown"):
                 _ok = False; _unknown = True
+            elif full_album:
+                # gs: reinvio completo = album unico o niente parziale.
+                print(f"DAILY POST FULL ALBUM rejected chat={channel} err={_detail}", flush=True)
+                _daily_claim_progress(today, _claim, part_inflight=-1)
+                _ok = False; _unknown = False
             else:
                 print(f"DAILY POST ALBUM fallback singoli chat={channel} err={_detail}", flush=True)
                 _daily_claim_progress(today, _claim, part_inflight=-1)
@@ -32049,6 +32118,80 @@ def _daily_post_resend_unknown(actor="proprietario", now=None, expected_claimed_
     finally:
         _daily_post_lock.release()
 
+def _daily_post_resend_full(actor="proprietario", now=None, expected_claimed_at=None):
+    """gs: proprietario conferma album cancellato/incompleto.
+    Reset atomico parts_sent=0 e snapshot fresco di TUTTI gli eventi
+    futuri rimasti, divisi per sport e inviati in un unico album.
+    Mai ripresa parziale; invio recente in corso non viene toccato."""
+    if not _daily_post_lock.acquire(blocking=False):
+        return {"ok": False, "error": "already_sending",
+                "message": "Post giornaliero gia in invio: attendi qualche secondo."}
+    try:
+        _now, _tz = _daily_now(now); _today = _now.date().isoformat()
+        _actor = str(actor or "proprietario")[:80]
+        c = db(); st = get_settings(c); c.close()
+        _status = _daily_post_status(st, now=_now)
+        if not _status["enabled"]:
+            return {"ok": False, "error": "off", "status": _status,
+                    "message": "Post automatico spento in Admin: riattivalo prima di rimandare."}
+        if not _status["channel"]:
+            return {"ok": False, "error": "channel_missing", "status": _status,
+                    "message": "Gruppo non configurato: sceglilo in Admin prima di rimandare."}
+        if int(_status["events"] or 0) <= 0:
+            return {"ok": False, "error": "no_events", "status": _status,
+                    "message": "Nessun evento futuro rimasto oggi: non rimando un post scaduto."}
+        c = db()
+        try:
+            _daily_claim_table(c); _old = _daily_claim_row(c, _today)
+            if _old:
+                _state=str(_old.get("state") or ""); _claimed=int(_old.get("claimed_at") or 0)
+                if expected_claimed_at is not None and int(expected_claimed_at or 0) != _claimed:
+                    return {"ok": False, "error": "claim_changed", "status": _status,
+                            "message": "Lo stato del post e' cambiato: ricontrolla il gruppo prima di rimandare tutto."}
+                if _state == "sending" and _claimed >= int(_now.timestamp()) - 900:
+                    return {"ok": False, "error": "sending", "status": _status,
+                            "message": "Invio ancora in corso o troppo recente: attendi e ricontrolla il gruppo."}
+                try: _payload=json.loads(_old.get("payload") or "{}")
+                except Exception: _payload={}
+                if not isinstance(_payload, dict): _payload={}
+                _payload["owner_full_resend"]={"actor":_actor,"at":int(_now.timestamp()),
+                    "previous_state":_state,"previous_claimed_at":_claimed,
+                    "previous_parts_sent":int(_old.get("parts_sent") or 0),
+                    "previous_parts_total":int(_old.get("parts_total") or 0)}
+                _row=c.execute(
+                    "UPDATE daily_post_claims SET state='failed', sent_at=0, parts_sent=0, part_inflight=-1, "
+                    "attempts=CASE WHEN attempts<2 THEN 2 ELSE attempts END, actor=?, payload=? "
+                    "WHERE target_date=? AND state=? AND claimed_at=? RETURNING target_date",
+                    (_actor,json.dumps(_payload,ensure_ascii=False,separators=(",",":")),_today,_state,_claimed)).fetchone()
+                if not _row:
+                    c.rollback()
+                    return {"ok": False, "error": "claim_changed", "status": _status,
+                            "message": "Lo stato del post e' cambiato: ricontrolla il gruppo prima di rimandare tutto."}
+                c.execute("UPDATE settings SET value='' WHERE key='daily_post_last_date' AND value=?",(_today,))
+                c.commit()
+            else:
+                _payload={"owner_full_resend":{"actor":_actor,"at":int(_now.timestamp()),"previous_state":"none"}}
+                c.execute("INSERT INTO daily_post_claims(target_date,state,claimed_at,sent_at,actor,parts_total,parts_sent,part_inflight,attempts,payload) "
+                          "VALUES(?,'failed',?,0,?,?,0,-1,2,?)",
+                          (_today,int(_now.timestamp()),_actor,max(1,int(_status["parts"] or 1)),
+                           json.dumps(_payload,ensure_ascii=False,separators=(",",":"))))
+                c.commit()
+        finally: c.close()
+        _cache_bust("settings")
+        print(f"DAILY POST FULL RESET date={_today} actor={_actor} events={_status['events']} parts={_status['parts']}", flush=True)
+        _log_event(_actor,"daily_post_full_reset",
+                   f"eventi {_today}: proprietario conferma album cancellato/incompleto; reinvio completo da zero")
+        _daily_post_observe(_daily_post_status(now=_now), admin_log=True)
+        _out=_send_daily_post_inner(force=False,target_date=_today,actor=_actor,now=_now,full_album=True)
+        _out["full_resend"]=True; _out["status"]=_daily_post_status(now=_now)
+        _out["status_summary"]=_out["status"]["summary"]
+        if _out.get("ok"):
+            _log_event(_actor,"daily_post_full_resent",
+                       f"eventi {_today}: album completo rimandato {_out.get('parts_sent')}/{_out.get('parts')} foto")
+        return _out
+    finally:
+        _daily_post_lock.release()
+
 def _send_daily_post(force=False, target_date=None, actor="sistema", now=None):
     # gl: stesso processo, un set alla volta. Tra istanze/riavvii
     # decide il claim atomico con progresso parti su DB.
@@ -32097,7 +32240,7 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     text, n = _daily_post_text(st, template_override=tpl or None, target_date=_target, now=_now)
     _ms, _tdt, _tz2 = _daily_events(st, _target, now=_now)
     _parts, _extra = _daily_poster_parts(_ms)
-    _captions = _daily_part_captions(text, _target, len(_parts) or 1)
+    _captions = _daily_part_captions(text, _target, len(_parts) or 1, _parts)
     # anteprima in testo semplice per Admin (niente tag)
     import re as _re
     plain = _re.sub(r"</?b>", "", text)
@@ -32126,13 +32269,13 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     _sched = [{"target_date": _sc["target_date"], "due": _sc["due"].strftime("%d/%m %H:%M"),
                "first": _sc["first"].strftime("%H:%M") if _sc["first"] else "",
                "events": _sc["events"], "parts": _sc.get("parts", 0),
-               "part_sizes": _sc.get("part_sizes", []), "lead_hours": _sc["lead_hours"]} for _sc in _sched_raw]
+               "part_sizes": _sc.get("part_sizes", []), "part_sports": _sc.get("part_sports", []), "lead_hours": _sc["lead_hours"]} for _sc in _sched_raw]
     _td = _dt.date.fromisoformat(_target)
     _status = _daily_post_status(st, now=_now)
     _daily_post_observe(_status)
     return {"ok": True, "events": n, "text": plain, "captions": _plain_captions,
             "status": _status, "status_summary": _status["summary"],
-            "parts": len(_parts), "part_sizes": [len(_p) for _p in _parts], "extra": _extra,
+            "parts": len(_parts), "part_sizes": [len(_p) for _p in _parts], "part_sports": _daily_part_sports(_parts), "extra": _extra,
             "photo": bool(_imgs), "images": _imgs, "image_parts": _img_parts,
             "missing_parts": _missing_parts, "send_bytes": _send_bytes,
             "send_format": "JPEG",
@@ -32227,6 +32370,20 @@ def admin_daily_post_resend_unknown(body: dict = None, authorization: Optional[s
     return {"ok": True, "accepted": True, "already_running": not _started, "job": _job,
             "message": "Reinvio avviato: segui il progresso qui sotto."}
 
+@app.post("/api/admin/daily-post/resend-full")
+def admin_daily_post_resend_full(body: dict = None, authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
+    admin = require_admin(authorization, x_telegram_init_data, owner_only=True)
+    _b = body or {}
+    if _b.get("confirm_deleted_or_incomplete") is not True and str(_b.get("confirm_deleted_or_incomplete") or "") != "1":
+        raise HTTPException(400, "Conferma prima che l'album di oggi e' stato cancellato o e' incompleto")
+    _expected = _b.get("expected_claimed_at")
+    print(f"DAILY POST FULL RESEND requested by {admin['username']}", flush=True)
+    _exp = int(_expected) if str(_expected or "").isdigit() else None
+    _job, _started = _daily_admin_job_start("resend_full",
+        lambda: _daily_post_resend_full(actor=admin["username"], expected_claimed_at=_exp))
+    return {"ok": True, "accepted": True, "already_running": not _started, "job": _job,
+            "message": "Reinvio album completo avviato: segui il progresso qui sotto."}
+
 def _daily_post_tick(now=None):
     """gn: un giro del trigger, testabile. Ritorna stato+sleep+esito.
     Nessun ramo muto: off/canale/no_events/claim/due/recupero finiscono
@@ -32266,7 +32423,7 @@ def _daily_post_tick(now=None):
     return {"status": _status, "sleep": 300}
 
 def _daily_post_loop():
-    print("DAILY POST LOOP START gr", flush=True)
+    print("DAILY POST LOOP START gs", flush=True)
     while True:
         _sleep = 300
         try:
@@ -32556,7 +32713,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gr): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gs): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -33463,7 +33620,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gr", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gs", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -33475,7 +33632,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gr"
+    out["version"] = "20261214gs"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -33620,7 +33777,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gr", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gs", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
