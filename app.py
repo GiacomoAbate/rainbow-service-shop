@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214ha"
+_REF_CARD_VERSION = "20261214hc"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214ha): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214hc): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214ha): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214hc): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214ha): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214hc): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5271,7 +5271,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "25"  # ha: loghi competizione diretti (NHL/Coppa volley/Six Kings) + raster leggeri
+_MATCHES_SCHEMA = "27"  # hc: loghi competizione Six Kings/Coppa/Supercoppa volley prima delle palline
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -7096,20 +7096,35 @@ _LOGO_DIRECT_RASTER = {
     "brighton": "https://thumb.wikimedia.org/wikipedia/en/thumb/d/d0/Brighton_and_Hove_Albion_FC_crest.svg/960px-Brighton_and_Hove_Albion_FC_crest.svg.png",
     "academico": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9f/A.C._Viseu.svg/960px-A.C._Viseu.svg.png",
     "academico de viseu": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9f/A.C._Viseu.svg/960px-A.C._Viseu.svg.png",
-    "new york islanders": "https://thumb.wikimedia.org/wikipedia/en/thumb/4/42/Logo_New_York_Islanders.svg/500px-Logo_New_York_Islanders.svg.png",
-    "washington capitals": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/Washington_Capitals.svg/250px-Washington_Capitals.svg.png",
+    "new york islanders": "https://r2.thesportsdb.com/images/media/team/badge/hqn8511619536714.png",
+    "washington capitals": "https://r2.thesportsdb.com/images/media/team/badge/99ca9a1638974052.png",
     "santa clara": "https://thumb.wikimedia.org/wikipedia/en/thumb/6/6e/CD_Santa_Clara_logo.svg/960px-CD_Santa_Clara_logo.svg.png",
+    # hb: badge verificati TheSportsDB (variante /medium automatica):
+    # in anteprima restavano AV/LF/IT/CF/NY/WC per fetch lenti/falliti.
+    "aston villa": "https://r2.thesportsdb.com/images/media/team/badge/uwzw561787679026.png",
+    "aston villa fc": "https://r2.thesportsdb.com/images/media/team/badge/uwzw561787679026.png",
+    "liverpool": "https://r2.thesportsdb.com/images/media/team/badge/kfaher1737969724.png",
+    "liverpool fc": "https://r2.thesportsdb.com/images/media/team/badge/kfaher1737969724.png",
+    "ipswich town": "https://r2.thesportsdb.com/images/media/team/badge/mdj1ey1634670785.png",
+    "ipswich town fc": "https://r2.thesportsdb.com/images/media/team/badge/mdj1ey1634670785.png",
+    "chelsea": "https://r2.thesportsdb.com/images/media/team/badge/pbf4ul1782638263.png",
+    "chelsea fc": "https://r2.thesportsdb.com/images/media/team/badge/pbf4ul1782638263.png",
+    "islanders": "https://r2.thesportsdb.com/images/media/team/badge/hqn8511619536714.png",
+    "capitals": "https://r2.thesportsdb.com/images/media/team/badge/99ca9a1638974052.png",
 }
-# ha: loghi competizione raster verificati. Le fonti ufficiali
-# (NHL, LegaVolley, Six Kings) non forniscono lb: senza mappa il
-# poster cadeva sulle iniziali N/CI/SK. Chiavi normalizzate _ev_norm,
-# suffissi turno ("· Finale") rimossi in _comp_logo_url.
+# hc: loghi competizione raster verificati, SEMPRE prima di
+# palline/icone/iniziali (ultima opzione solo se il fetch fallisce).
+# Six Kings: wordmark ufficiale nero su bianco -> white-key e
+# inversione a bianco nel decode. Coppa Italia volley: logo
+# Del Monte Coppa Italia (mai logo Serie A). Supercoppa volley:
+# logo Del Monte Supercoppa Volleyball World. Entrambi white-key.
+# Chiavi normalizzate _ev_norm, suffissi turno rimossi in _comp_logo_url.
 _COMP_LOGO_DIRECT_RASTER = {
+    "six kings slam": "https://s3.eu-south-1.amazonaws.com/cdn-eu-south-1.grintahub.com/storage/6148571/conversions/1790707176-sm.webp",
+    "coppa italia volley": "https://fano24.it/wp-content/uploads/2024/01/Del-Monte-520x245.jpg",
+    "supercoppa volley": "https://images.volleyballworld.com/image/upload/f_png/v1794321855/assets/del_monte_400x400_cropped",
     "nhl": "https://thumb.wikimedia.org/wikipedia/en/thumb/3/3a/05_NHL_Shield.svg/250px-05_NHL_Shield.svg.png",
-    "coppa italia volley": "https://thumb.wikimedia.org/wikipedia/it/thumb/1/1a/Logo_Lega_Pallavolo_Serie_A.png/250px-Logo_Lega_Pallavolo_Serie_A.png",
-    "supercoppa volley": "https://thumb.wikimedia.org/wikipedia/it/thumb/1/1a/Logo_Lega_Pallavolo_Serie_A.png/250px-Logo_Lega_Pallavolo_Serie_A.png",
     "superlega volley": "https://thumb.wikimedia.org/wikipedia/it/thumb/c/ce/Logo_superlega_2018.png/250px-Logo_superlega_2018.png",
-    "six kings slam": "https://images.me.cmscloud.ai/66248a4d-8b91-4491-989b-e748bbd2986f/14a6d270-7e8b-4e1b-ae10-9709d829e8de/72YATfdkpjXrZUBfZ0rsPA/7be76d71-24d9-467f-963d-2ab05396b618/1280x1280.jpg?fm=webp&w=128",
     "serie a basket": "https://thumb.wikimedia.org/wikipedia/en/thumb/9/9d/LegaBasket_Serie_A_Logo.png/250px-LegaBasket_Serie_A_Logo.png",
     "coppa italia": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d2/Logo_of_Coppa_Italia_Frecciarossa_%282024-2025%29.svg/250px-Logo_of_Coppa_Italia_Frecciarossa_%282024-2025%29.svg.png",
     "conference league": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4b/UEFA_Conference_League_full_logo_%282024_version%29.svg/250px-UEFA_Conference_League_full_logo_%282024_version%29.svg.png",
@@ -7681,12 +7696,14 @@ def _fill_event_logos(events, stats=None):
         if len(parts) == 2:
             for side, bk in zip(parts, ("hb", "ab")):
                 _cur = str(ev.get(bk) or "")
-                if _cur and not _cur.lower().split("?")[0].endswith(".svg"):
-                    continue
+                # hb: raster diretto verificato vince sempre: il badge
+                # esistente lento/fallito lasciava AV/LF/IT/CF/NY/WC.
                 _direct = _LOGO_DIRECT_RASTER.get(_ev_norm(side))
                 if _direct:
                     if _direct != _cur:
                         ev[bk] = _direct; filled += 1
+                    continue
+                if _cur and not _cur.lower().split("?")[0].endswith(".svg"):
                     continue
                 cands = by_exact.get((ev.get("sport"), _ev_norm(side))) or set()
                 # gl: raster noto stessa squadra batte SVG ufficiale
@@ -7709,7 +7726,9 @@ def _fill_event_logos(events, stats=None):
                     ev[bk] = next(iter(cands)); filled += 1
         _lb_cur = str(ev.get("lb") or "")
         _lb_direct = _comp_logo_url(ev.get("comp"))
-        if _lb_direct and (not _lb_cur or _lb_cur.lower().split("?")[0].endswith(".svg")):
+        # hc: logo competizione verificato vince sempre (anche sopra
+        # lb vecchio/SVG/errato): palline/icone solo ultima opzione.
+        if _lb_direct:
             if _lb_direct != _lb_cur:
                 ev["lb"] = _lb_direct; filled += 1
         elif not _lb_cur and ev.get("comp"):
@@ -9067,7 +9086,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ha", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214hc", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -11279,6 +11298,22 @@ def _daily_logo_fetch_once(url, trust_env=False, deadline=None):
         except Exception: pass
         _im.load(); _im.thumbnail((256, 256))
         out = _im.convert("RGBA"); _im.close()
+        # hc: loghi competizione su fondo bianco (Six Kings, Coppa/
+        # Supercoppa volley): white-key + trim, niente rettangolo
+        # bianco nel rail scuro. Six Kings nero -> bianco.
+        _white_key = {_COMP_LOGO_DIRECT_RASTER[k] for k in
+                      ("six kings slam", "coppa italia volley", "supercoppa volley")}
+        if url in _white_key:
+            _px = []
+            _invert = url == _COMP_LOGO_DIRECT_RASTER["six kings slam"]
+            for _r, _g, _b, _a in out.getdata():
+                _key = max(0, min(255, int((248 - min(_r, _g, _b)) * 255 / 38))) if min(_r, _g, _b) > 210 else 255
+                _na = min(_a, _key)
+                _px.append((255, 255, 255, _na) if _invert else (_r, _g, _b, _na))
+            out.putdata(_px)
+            _bb = out.getchannel("A").point(lambda p: 255 if p > 12 else 0).getbbox()
+            if _bb:
+                out = out.crop(_bb)
         return out, False, "ok"
     _timeout = 2.0
     if deadline is not None:
@@ -30689,7 +30724,7 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                 "Lega Basket Femminile": (255, 80, 180),
                 "Superlega volley": (255, 210, 0), "Coppa Italia volley": (255, 170, 0),
                 "Champions volley": (0, 220, 200), "ATP": (0, 220, 120),
-                "WTA": (120, 255, 60), "Six Kings Slam": (255, 210, 0),
+                "WTA": (120, 255, 60), "Six Kings Slam": (0, 230, 80),
                 "Formula 1": (255, 50, 50), "MotoGP": (0, 190, 255),
                 "NHL": (120, 220, 255), "Sci alpino": (160, 230, 255),
                 "Salto sci": (0, 200, 255), "Ciclocross Coppa del Mondo": (255, 140, 0)}
@@ -30806,6 +30841,67 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
         mask = mask.filter(ImageFilter.GaussianBlur(1))
         im.paste(patch, (x0, y0), mask)
 
+    def _homogeneous_patch(im, box):
+        """hb: sfondo omogeneo dietro loghi/nomi, niente patch sfocata.
+
+        Colore mediano dell'anello di fondo attorno al riquadro
+        (sopra/sotto), gradiente verticale morbido e maschera
+        sfumata ampia: nessuna cucitura rettangolare visibile."""
+        x0, y0, x1, y1 = [int(v) for v in box]
+        x0 = max(1, x0); y0 = max(1, y0)
+        x1 = min(im.width - 1, x1); y1 = min(im.height - 1, y1)
+        w, h = x1 - x0, y1 - y0
+        if w < 4 or h < 4:
+            return
+        def _med(box2):
+            strip = im.crop(box2).convert("RGB")
+            px = sorted(strip.getdata(), key=lambda c: c[0] + c[1] + c[2])
+            return px[len(px) // 2] if px else (6, 10, 36)
+        top = _med((x0, max(0, y0 - 6), x1, max(1, y0 - 1)))
+        bot = _med((x0, min(im.height - 1, y1 + 1), x1, min(im.height, y1 + 6)))
+        # scurisci leggermente: l'anello include il bagliore del bordo
+        top = tuple(int(c * 0.72) for c in top)
+        bot = tuple(int(c * 0.72) for c in bot)
+        patch = Image.new("RGB", (w, h))
+        _pd = ImageDraw.Draw(patch)
+        for yy in range(h):
+            t = yy / max(1, h - 1)
+            _pd.line([(0, yy), (w, yy)], fill=tuple(
+                int(top[i] + (bot[i] - top[i]) * t) for i in range(3)))
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            [3, 1, w - 4, h - 2], radius=12, fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(3.5))
+        im.paste(patch, (x0, y0), mask)
+
+    def _comp_ball(im, cx, cy, r, kind):
+        """hb: pallina fallback competizione (tennis/volley) disegnata
+        nitida, mai iniziali SK/CI quando il logo vero non c'e'."""
+        _d = ImageDraw.Draw(im, "RGBA")
+        _d.ellipse([cx - r, cy - r + 4, cx + r, cy + r + 4], fill=(0, 0, 16, 110))
+        if kind == "tennis":
+            _d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(196, 230, 40, 255),
+                       outline=(120, 160, 20, 255), width=2)
+            _d.arc([cx - r - 14, cy - r, cx + r - 18, cy + r], 300, 60,
+                   fill=(255, 255, 255, 255), width=5)
+            _d.arc([cx - r + 18, cy - r, cx + r + 14, cy + r], 120, 240,
+                   fill=(255, 255, 255, 255), width=5)
+            _d.ellipse([cx - r * 0.55, cy - r * 0.75, cx - r * 0.1, cy - r * 0.35],
+                       fill=(255, 255, 220, 120))
+        else:  # volley: bianco con pannelli blu/giallo
+            _d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(245, 248, 255, 255),
+                       outline=(30, 60, 160, 255), width=2)
+            _d.pieslice([cx - r, cy - r, cx + r, cy + r], 200, 320,
+                        fill=(20, 90, 220, 255))
+            _d.pieslice([cx - r, cy - r, cx + r, cy + r], 20, 130,
+                        fill=(255, 190, 0, 255))
+            _d.arc([cx - r, cy - r * 0.4, cx + r, cy + r * 0.9], 0, 180,
+                   fill=(30, 60, 160, 255), width=3)
+            _d.arc([cx - r * 0.5, cy - r, cx + r * 0.7, cy + r], 90, 270,
+                   fill=(30, 60, 160, 255), width=3)
+            _d.ellipse([cx - r, cy - r, cx + r, cy + r],
+                       outline=(30, 60, 160, 255), width=2)
+
     def _hue_shift(im, src_acc, dst_acc):
         _sh = _cs.rgb_to_hsv(src_acc[0] / 255, src_acc[1] / 255, src_acc[2] / 255)[0]
         _dh = _cs.rgb_to_hsv(dst_acc[0] / 255, dst_acc[1] / 255, dst_acc[2] / 255)[0]
@@ -30846,23 +30942,21 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                 nm = nm[len(_pre):]; break
         return nm
 
-    def _paste_logo(im, url, name, cx, cy, sz, accent):
+    def _paste_logo(im, url, name, cx, cy, sz, accent, fallback=True, max_w=None):
         _im = _daily_logo(url, _logo_stats, deadline=logo_deadline, max_attempts=1) if url else None
         if _im is not None:
-            _im = _im.copy(); _im.thumbnail((int(sz), int(sz)), Image.LANCZOS)
-            _px = _im.convert("RGBA").resize((24, 24))
-            _lum = [0.3 * r + 0.59 * g + 0.11 * b for r, g, b, a in _px.getdata() if a > 40]
-            _d = ImageDraw.Draw(im, "RGBA")
-            if _lum and sum(_lum) / len(_lum) < 62:
-                _d.rounded_rectangle([cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2],
-                                     radius=16, fill=(242, 245, 252, 235))
+            _im = _im.copy(); _im.thumbnail((int(max_w or sz), int(sz)), Image.LANCZOS)
+            # hb: niente riquadro chiaro ne' alone sfocato dietro il
+            # logo: fondo omogeneo della riga, ombra appena accennata.
             _sh = Image.new("RGBA", (_im.width + 16, _im.height + 16), (0, 0, 0, 0))
-            _alpha = _im.getchannel("A").point(lambda p: int(p * 0.55))
-            _sh.paste((0, 0, 10, 255), (8, 10), _alpha)
-            _sh = _sh.filter(ImageFilter.GaussianBlur(5))
+            _alpha = _im.getchannel("A").point(lambda p: int(p * 0.28))
+            _sh.paste((0, 0, 10, 255), (8, 9), _alpha)
+            _sh = _sh.filter(ImageFilter.GaussianBlur(3))
             im.paste(_sh, (int(cx - _im.width / 2 - 8), int(cy - _im.height / 2 - 8)), _sh)
             im.paste(_im, (int(cx - _im.width / 2), int(cy - _im.height / 2)), _im)
             return True
+        if not fallback:
+            return False
         _ini = "".join(w[0] for w in str(name or "?").split()[:2]).upper() or "?"
         _d = ImageDraw.Draw(im, "RGBA")
         _d.ellipse([cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2],
@@ -30941,8 +31035,21 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
     img.paste(base_img.crop((1166, 390, 1206, 1370)).resize((40, _side_h), Image.LANCZOS), (1166, 390))
     ImageDraw.Draw(img).rectangle([40, 390, 1166, 390 + _side_h], fill=(4, 6, 30))
     for _i, _m in enumerate(shown):
-        _comp = str(_m.get("comp") or _DAILY_SPORT_LABEL.get(
+        _comp_raw = str(_m.get("comp") or _DAILY_SPORT_LABEL.get(
             str(_m.get("sport") or "calcio"), "Eventi")).strip() or "Eventi"
+        # hb: turno separato (Six Kings Slam · Finale 3° posto): base
+        # per accento/logo, etichetta turno scritta nel rail.
+        _comp = _comp_raw.split("·")[0].strip() or _comp_raw
+        _stage = _comp_raw.split("·", 1)[1].strip() if "·" in _comp_raw else ""
+        # hb: la normalizzazione ASCII rimuove il "·": il turno resta
+        # nel nome ("Six Kings Slam Finale 3° posto"), va separato qui.
+        if _comp.startswith("Six Kings Slam"):
+            _low = _comp_raw.lower()
+            _comp = "Six Kings Slam"
+            if "3" in _low and "posto" in _low:
+                _stage = "Finale 3\u00b0 posto"
+            elif "final" in _low:
+                _stage = "Finale"
         _sport = str(_m.get("sport") or "").strip().lower()
         _tennis = _sport == "tennis" or _comp in ("ATP", "WTA", "Six Kings Slam")
         _motor = _comp in ("Formula 1", "MotoGP")
@@ -30963,11 +31070,11 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
         if _comp in ("ATP", "Formula 1", "MotoGP"):
             pass  # logo base largo + pallina/veicolo originali intatti
         elif _tennis:
-            _inpaint(_row, (58, 10, 252, _rh0 - 10), darken=0.58)
+            _homogeneous_patch(_row, (58, 10, 252, _rh0 - 10))
         elif _keep_logo:
             pass  # gz: logo+scritta competizione originali base, netti
         else:
-            _inpaint(_row, (58, 10, 368, _rh0 - 10), darken=0.58)
+            _homogeneous_patch(_row, (58, 10, 368, _rh0 - 10))
         _inpaint(_row, (420, _cy0 - 30, 590, _cy0 + 30), feather=4, darken=0.45)
         if _tennis:
             # gz: campo originale preservato; cancella solo bandiere,
@@ -30976,7 +31083,7 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                          (668, 58, 892, 110), (940, 58, 1152, 110),
                          (732, 98, 830, 126), (1008, 98, 1106, 126),
                          (870, 38, 956, 100)):
-                _gradient_patch(_row, _box, (8, 54, 36), (6, 26, 52), radius=0)
+                _homogeneous_patch(_row, _box)  # hb: niente rettangoli sul campo
             _d = ImageDraw.Draw(_row, "RGBA")
             for _pts in (((652, 108), (724, 20)), ((782, 108), (826, 20)),
                          ((912, 108), (912, 20)), ((1042, 108), (998, 20)),
@@ -30984,10 +31091,9 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                          ((668, 52), (1132, 52))):
                 _d.line(_pts, fill=(150, 255, 200, 92), width=2)
         elif _motor:
-            _inpaint(_row, (620, 10, 888, _rh0 - 10), darken=0.66)
+            _homogeneous_patch(_row, (620, 10, 888, _rh0 - 10))
         else:
-            _inpaint(_row, (608, 8, 892, _rh0 - 8), darken=0.68)
-            _inpaint(_row, (888, 8, 1138, _rh0 - 8), darken=0.68)
+            _homogeneous_patch(_row, (608, 8, 1138, _rh0 - 8))
         if _acc != _tacc and not _keep_logo:
             _ball = _row.crop((248, int(_cy0 - 52), 352, int(_cy0 + 52))) if _tennis else None
             _veh = _row.crop((888, 6, 1150, _rh0 - 6)) if _motor else None
@@ -31005,8 +31111,20 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
         # logo competizione: ritaglio base se noto, altrimenti lb vero
         if _keep_logo:
             _logo_stats["requested"] += 1; _logo_stats["ok"] += 1
-        elif _m.get("lb"):
-            _paste_logo(_row, _m.get("lb"), _comp, 122, _cy, 96, _acc)
+        elif _m.get("lb") or _comp in ("Six Kings Slam", "Coppa Italia volley", "Supercoppa volley"):
+            # hc: logo competizione SEMPRE prima; pallina solo se il
+            # logo vero non carica (ultima opzione, mai al suo posto).
+            _lb_url = _m.get("lb") or _comp_logo_url(_comp)
+            if not _paste_logo(_row, _lb_url, _comp, 116, _cy, 104, _acc, fallback=False, max_w=108):
+                if _comp == "Six Kings Slam" or _tennis:
+                    _comp_ball(_row, 122, _cy, 42, "tennis")
+                elif _comp in ("Coppa Italia volley", "Supercoppa volley") or _sport == "pallavolo":
+                    _comp_ball(_row, 122, _cy, 42, "volley")
+                else:
+                    _paste_logo(_row, "", _comp, 122, _cy, 96, _acc)
+                # fallback disegnato: poster completo, non "missing"
+                if _logo_stats.get("missing"):
+                    _logo_stats["missing"] -= 1; _logo_stats["ok"] += 1
         elif _comp not in ("Liga Portugal", "Serie B", "Bundesliga") and _DAILY_COMP_FLAG.get(_comp, "EU") in ("EU", "SA"):
             _d.ellipse([78, _cy - 44, 166, _cy + 44], fill=(8, 12, 42, 220),
                        outline=_acc + (235,), width=3)
@@ -31028,13 +31146,23 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
             if _cur:
                 _lines.append(_cur)
             _lines = _lines[:3]
+        if _comp == "Six Kings Slam" and _stage:
+            # hb: etichetta turno nel rail (Finale 3° posto / Finale)
+            _lines = (["Six Kings", "Finale", "3  posto"]
+                      if "3" in _stage else ["Six Kings", "Slam", "Finale"])
         if _keep_logo:
             _lines = []  # gz: scritta originale base gia' presente
         _lsp = 36 if len(_lines) >= 3 else 42
+        _deg_y = None
         for _li, _ln in enumerate(_lines):
             _sz = _fit_sz(_ln, 32 if len(_lines) >= 3 else 40, _name_max, 20)
-            _text(_row, (176 if _tennis else 190, _cy + (_li - (len(_lines) - 1) / 2) * _lsp * _sy),
-                  _ln, _sz, anchor="lm")
+            _ly = _cy + (_li - (len(_lines) - 1) / 2) * _lsp * _sy
+            _text(_row, (176 if _tennis else 190, _ly), _ln, _sz, anchor="lm")
+            if _ln.startswith("3  posto"):
+                _deg_y = _ly  # hb: grado disegnato, assente nel font
+        if _deg_y is not None:
+            _d.ellipse([190, _deg_y - 18, 199, _deg_y - 9],
+                       outline=(255, 255, 255, 255), width=2)
         # orario nella pillola originale
         _clock_cx, _clock_r = 448, 17
         _d.ellipse([_clock_cx - _clock_r, _cy - _clock_r, _clock_cx + _clock_r, _cy + _clock_r],
@@ -31148,8 +31276,8 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
         extra = int(extra or 0)
         import unicodedata as _ud
         shown = [dict(m, teams=_ud.normalize("NFKD", str(m.get("teams") or "")).encode("ascii", "ignore").decode(),
-                      comp=_ud.normalize("NFKD", str(m.get("comp") or "")).encode("ascii", "ignore").decode())
-                 for m in shown]
+                      comp=_ud.normalize("NFKD", str(m.get("comp") or "").replace("\u00b0", "GRADO")).encode("ascii", "ignore").decode().replace("GRADO", "\u00b0"))
+                 for m in shown]  # hb: 3° posto non perde il grado
         _fill_event_logos(shown)  # gx: SVG ufficiali NHL -> raster diretto nel poster
         sections = []
         for c in _DAILY_COMP_ORDER + sorted({comp_of(m) for m in shown} - set(_DAILY_COMP_ORDER)):
@@ -31599,7 +31727,8 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                                          radius=int(_X(16)), fill=(5, 8, 28, 88),
                                          outline=_acc_c + (130,), width=max(1, int(_X(2))))
                 _logo_sz = min(96, _rh * 0.78); _logo_cx = _x0 + 66; _logo_ok = False
-                _lb = _m.get("lb") or ""
+                # hc: logo competizione diretto prima di bandiera/icona
+                _lb = _m.get("lb") or _comp_logo_url(_comp)
                 if _lb:
                     _im = _daily_logo(_lb, _logo_stats, deadline=logo_deadline, max_attempts=1)
                     if _im is not None:
@@ -31609,7 +31738,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                             dr.rounded_rectangle([_X(_logo_cx - _logo_sz / 2), _X(_cy - _logo_sz / 2),
                                                   _X(_logo_cx + _logo_sz / 2), _X(_cy + _logo_sz / 2)],
                                                  radius=int(_X(16)), fill=(255, 255, 255))
-                        _im = _im.copy(); _im.thumbnail((int(_X(_logo_sz - 6)), int(_X(_logo_sz - 6))))
+                        _im = _im.copy(); _im.thumbnail((int(_X(108)), int(_X(_logo_sz - 6))))
                         img.paste(_im, (int(_X(_logo_cx) - _im.width / 2), int(_X(_cy) - _im.height / 2)), _im)
                         _logo_ok = True
                 if not _logo_ok:
@@ -33432,7 +33561,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214ha): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214hc): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -34339,7 +34468,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214ha", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214hc", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -34351,7 +34480,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ha"
+    out["version"] = "20261214hc"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -34496,7 +34625,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ha", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214hc", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
