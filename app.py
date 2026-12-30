@@ -4643,7 +4643,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gx"
+_REF_CARD_VERSION = "20261214gz"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4894,7 +4894,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gx): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gz): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4945,10 +4945,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gx): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gz): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gx): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gz): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -9038,7 +9038,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gx", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gz", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -30614,6 +30614,460 @@ def _daily_collage_png(st, style=None, target_date=None, now=None, events_overri
         _IMG_SEM.release()
         _malloc_trim()
 
+def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=None):
+    """gy: copia della base neon approvata, non ridisegno approssimato.
+
+    Header, banner, cornice pannello, footer, bordi/glow delle righe,
+    rail diagonale, pillola orario, campo/pallina tennis e veicoli
+    motori sono ritagli reali di base-neon-joytv.jpg. Da ogni riga
+    campione si rimuove solo il contenuto (logo/nome competizione,
+    orario, loghi/nomi squadre) interpolando i bordi del riquadro,
+    cosi' gradienti, texture e bagliori originali restano. Le righe
+    campione vengono ricolorate in HSV verso l'accento competizione
+    (saturazione/luminosita' originali intatte) e sopra vanno loghi
+    veri hb/ab/lb, nomi brevi e orario nelle coordinate della base.
+    Per le competizioni presenti nella base il logo competizione e'
+    il ritaglio originale stesso (Serie A, LaLiga, Premier League,
+    Ligue 1, NBA, ATP, Formula 1, MotoGP)."""
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
+    import io as _io, datetime as _dt, math as _math, colorsys as _cs
+    _logo_stats = {'requested': 0, 'ok': 0, 'missing': 0, 'missing_urls': []}
+    # righe campione nella base nativa 1206x1511: (top,bottom,accento)
+    _tpl = [(391, 520, (0, 220, 90)), (526, 651, (255, 45, 45)),
+            (657, 784, (215, 0, 255)), (790, 913, (0, 150, 255)),
+            (919, 1040, (255, 140, 0)), (1045, 1158, (0, 230, 80)),
+            (1159, 1266, (255, 35, 35)), (1267, 1368, (0, 190, 255))]
+    _known = {"Serie A": 0, "La Liga": 1, "LaLiga": 1, "Premier League": 2,
+              "Ligue 1": 3, "NBA": 4, "ATP": 5, "Formula 1": 6, "MotoGP": 7}
+    _accents = {"Serie A": (0, 230, 140), "Serie B": (0, 205, 170),
+                "Coppa Italia": (0, 255, 120), "Supercoppa Italiana": (120, 255, 60),
+                "Premier League": (190, 90, 255), "FA Cup": (255, 0, 200),
+                "La Liga": (255, 45, 110), "Copa del Rey": (255, 0, 90),
+                "Bundesliga": (255, 60, 60), "DFB-Pokal": (255, 100, 40),
+                "Ligue 1": (0, 170, 255), "Coupe de France": (80, 140, 255),
+                "Liga Portugal": (0, 220, 120), "Champions League": (70, 140, 255),
+                "Europa League": (255, 140, 0), "Conference League": (0, 220, 160),
+                "NBA": (255, 140, 0), "Eurolega": (190, 80, 255),
+                "EuroCup": (0, 200, 255), "Serie A basket": (255, 210, 0),
+                "Lega Basket Femminile": (255, 80, 180),
+                "Superlega volley": (255, 210, 0), "Coppa Italia volley": (255, 170, 0),
+                "Champions volley": (0, 220, 200), "ATP": (0, 220, 120),
+                "WTA": (120, 255, 60), "Six Kings Slam": (255, 210, 0),
+                "Formula 1": (255, 50, 50), "MotoGP": (0, 190, 255),
+                "NHL": (120, 220, 255), "Sci alpino": (160, 230, 255),
+                "Salto sci": (0, 200, 255), "Ciclocross Coppa del Mondo": (255, 140, 0)}
+    _sport_acc = {"calcio": (0, 230, 140), "basket": (255, 140, 0),
+                  "tennis": (120, 255, 60), "pallavolo": (255, 210, 0),
+                  "pallanuoto": (0, 200, 255), "motori": (255, 60, 60),
+                  "sci": (160, 230, 255), "ciclismo": (255, 210, 0),
+                  "golf": (0, 220, 120), "mma": (255, 40, 140),
+                  "football": (80, 140, 255), "hockey": (120, 220, 255)}
+
+    def _font(sz, bold=True):
+        try:
+            return _embedded_font(max(10, int(sz)), bold)
+        except Exception:
+            pass
+        for _p in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+            try:
+                return ImageFont.truetype(_p, int(sz))
+            except Exception:
+                pass
+        return ImageFont.load_default()
+
+    def _text(im, xy, text, sz, fill=(255, 255, 255), anchor="mm",
+              bold=True, italic=True, condense=0.86, shadow=True):
+        """Testo come base: bold, condensato, inclinato, ombra morbida.
+        Il server ha solo DejaVu incorporato: condensato/inclinazione
+        sono trasformazioni del layer, non un font diverso a caso."""
+        text = str(text or "")
+        if not text:
+            return 0
+        _ss = 3  # gz: supersampling 3x, bordi netti non sfocati
+        _f = _font(sz * _ss, bold)
+        _tmp = ImageDraw.Draw(Image.new("RGB", (4, 4)))
+        _w = int(_tmp.textlength(text, font=_f)) + 24 * _ss
+        _asc, _desc = _f.getmetrics(); _h = _asc + _desc + 24 * _ss
+        _layer = Image.new("RGBA", (_w, _h), (0, 0, 0, 0))
+        _ld = ImageDraw.Draw(_layer)
+        if shadow:
+            _ld.text((13 * _ss, 14 * _ss), text, font=_f, fill=(0, 0, 18, 190))
+        _ld.text((12 * _ss, 12 * _ss), text, font=_f, fill=fill + (255,))
+        _nw = max(1, int(_w * condense))
+        _layer = _layer.resize((_nw, _h), Image.LANCZOS)
+        if italic:
+            _shear = 0.16
+            _layer = _layer.transform((_nw + int(_h * _shear), _h), Image.AFFINE,
+                                      (1, _shear, -_h * _shear, 0, 1, 0),
+                                      resample=Image.BICUBIC)
+        _layer = _layer.resize((max(1, round(_layer.width / _ss)),
+                                max(1, round(_layer.height / _ss))), Image.LANCZOS)
+        _bb = _layer.getbbox()
+        if _bb:
+            _layer = _layer.crop(_bb)
+        _x, _y = xy
+        if anchor == "mm":
+            _x -= _layer.width / 2; _y -= _layer.height / 2
+        elif anchor == "lm":
+            _y -= _layer.height / 2
+        elif anchor == "ma":
+            _x -= _layer.width / 2
+        elif anchor == "rm":
+            _x -= _layer.width; _y -= _layer.height / 2
+        im.paste(_layer, (int(_x), int(_y)), _layer)
+        return _layer.width
+
+    def _fit_sz(text, sz, maxw, minsz=20):
+        _tmp = ImageDraw.Draw(Image.new("RGB", (4, 4)))
+        while sz > minsz and _tmp.textlength(str(text), font=_font(sz)) * 0.86 > maxw:
+            sz -= 2
+        return sz
+
+    def _inpaint(im, box, feather=7, darken=1.0):
+        """Rimuove il contenuto campione interpolando i quattro bordi
+        del riquadro: restano gradiente/texture/bagliori della base."""
+        x0, y0, x1, y1 = [int(v) for v in box]
+        x0 = max(1, x0); y0 = max(1, y0)
+        x1 = min(im.width - 1, x1); y1 = min(im.height - 1, y1)
+        w, h = x1 - x0, y1 - y0
+        if w < 4 or h < 4:
+            return
+        left = im.crop((max(0, x0 - 9), y0, x0 - 1, y1)).resize((w, h))
+        right = im.crop((x1 + 1, y0, min(im.width, x1 + 9), y1)).resize((w, h))
+        horiz = Image.new("RGB", (w, h))
+        for x in range(w):
+            horiz.paste(Image.blend(left.crop((x, 0, x + 1, h)),
+                                    right.crop((x, 0, x + 1, h)), x / max(1, w - 1)), (x, 0))
+        top = im.crop((x0, max(0, y0 - 7), x1, y0 - 1)).resize((w, h))
+        bot = im.crop((x0, y1 + 1, x1, min(im.height, y1 + 7))).resize((w, h))
+        vert = Image.new("RGB", (w, h))
+        for y in range(h):
+            vert.paste(Image.blend(top.crop((0, y, w, y + 1)),
+                                   bot.crop((0, y, w, y + 1)), y / max(1, h - 1)), (0, y))
+        patch = Image.blend(horiz, vert, 0.32).filter(ImageFilter.GaussianBlur(4))
+        if darken != 1.0:
+            patch = ImageEnhance.Brightness(patch).enhance(darken)
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=14, fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(feather))
+        im.paste(patch, (x0, y0), mask)
+
+    def _gradient_patch(im, box, left, right, radius=14):
+        """gz: riempie interno pillola/campo con gradiente base,
+        senza rettangoli neri dell'inpainting."""
+        x0, y0, x1, y1 = [int(v) for v in box]
+        w, h = x1 - x0, y1 - y0
+        patch = Image.new("RGB", (w, h))
+        _pd = ImageDraw.Draw(patch)
+        for x in range(w):
+            _t = x / max(1, w - 1)
+            _col = tuple(int(left[i] + (right[i] - left[i]) * _t) for i in range(3))
+            _pd.line([(x, 0), (x, h)], fill=_col)
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=radius, fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(1))
+        im.paste(patch, (x0, y0), mask)
+
+    def _hue_shift(im, src_acc, dst_acc):
+        _sh = _cs.rgb_to_hsv(src_acc[0] / 255, src_acc[1] / 255, src_acc[2] / 255)[0]
+        _dh = _cs.rgb_to_hsv(dst_acc[0] / 255, dst_acc[1] / 255, dst_acc[2] / 255)[0]
+        _delta = int(round((_dh - _sh) * 255)) % 256
+        if _delta in (0, 255, 1):
+            return im
+        _hsv = im.convert("HSV"); _h, _s, _v = _hsv.split()
+        _h = _h.point(lambda p: (p + _delta) % 256)
+        _shifted = Image.merge("HSV", (_h, _s, _v)).convert("RGB")
+        # solo pixel saturi: navy/neri/bianchi della base non si spostano
+        _mask = _s.point(lambda p: 255 if p > 70 else (120 if p > 40 else 0))
+        _mask = _mask.filter(ImageFilter.GaussianBlur(2))
+        return Image.composite(_shifted, im, _mask)
+
+    def _short(nm, comp):
+        nm = str(nm or "").strip()
+        _map = {"Tottenham Hotspur": "Tottenham", "Brighton and Hove Albion": "Brighton",
+                "Brighton & Hove Albion": "Brighton", "Manchester United": "Man United", "Manchester United FC": "Man United",
+                "Newcastle United": "Newcastle", "Wolverhampton Wanderers": "Wolves",
+                "Real Madrid Baloncesto": "Real Madrid"}
+        if nm in _map:
+            return _map[nm]
+        if comp in ("NBA", "NHL") and " " in nm:
+            _w = nm.split()
+            if comp == "NHL" and _w[-1] in ("Leafs", "Knights", "Wings", "Jackets"):
+                return " ".join(_w[-2:])
+            return _w[-1]
+        for _pass in range(3):
+            _stripped = False
+            for _suf in (" FC", " AFC", " CF", " SC", " Basketbol", " Basketball",
+                         " Baloncesto", " Basket", " BC", " United", " City", " Hotspur"):
+                if nm.endswith(_suf) and len(nm) > len(_suf) + 2:
+                    nm = nm[:-len(_suf)]; _stripped = True; break
+            if not _stripped:
+                break
+        for _pre in ("FC ", "AFC ", "KK ", "BC "):
+            if nm.startswith(_pre):
+                nm = nm[len(_pre):]; break
+        return nm
+
+    def _paste_logo(im, url, name, cx, cy, sz, accent):
+        _im = _daily_logo(url, _logo_stats, deadline=logo_deadline, max_attempts=1) if url else None
+        if _im is not None:
+            _im = _im.copy(); _im.thumbnail((int(sz), int(sz)), Image.LANCZOS)
+            _px = _im.convert("RGBA").resize((24, 24))
+            _lum = [0.3 * r + 0.59 * g + 0.11 * b for r, g, b, a in _px.getdata() if a > 40]
+            _d = ImageDraw.Draw(im, "RGBA")
+            if _lum and sum(_lum) / len(_lum) < 62:
+                _d.rounded_rectangle([cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2],
+                                     radius=16, fill=(242, 245, 252, 235))
+            _sh = Image.new("RGBA", (_im.width + 16, _im.height + 16), (0, 0, 0, 0))
+            _alpha = _im.getchannel("A").point(lambda p: int(p * 0.55))
+            _sh.paste((0, 0, 10, 255), (8, 10), _alpha)
+            _sh = _sh.filter(ImageFilter.GaussianBlur(5))
+            im.paste(_sh, (int(cx - _im.width / 2 - 8), int(cy - _im.height / 2 - 8)), _sh)
+            im.paste(_im, (int(cx - _im.width / 2), int(cy - _im.height / 2)), _im)
+            return True
+        _ini = "".join(w[0] for w in str(name or "?").split()[:2]).upper() or "?"
+        _d = ImageDraw.Draw(im, "RGBA")
+        _d.ellipse([cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2],
+                   fill=(8, 12, 42, 210), outline=accent + (220,), width=3)
+        _text(im, (cx, cy), _ini, 34)
+        return False
+
+    def _flag(im, code, cx, cy, w=88, h=54, exact=False):
+        x, y = int(cx - w / 2), int(cy - h / 2)
+        _d = ImageDraw.Draw(im, "RGBA")
+        if not exact:
+            _d.rounded_rectangle([x - 3, y - 3, x + w + 3, y + h + 3], radius=11,
+                                 fill=(0, 0, 16, 160))
+        _stripes = {"IT": (1, [(0, 146, 70), (255, 255, 255), (206, 43, 55)]),
+                    "FR": (1, [(0, 85, 164), (255, 255, 255), (239, 65, 53)]),
+                    "DE": (0, [(0, 0, 0), (221, 0, 0), (255, 206, 0)]),
+                    "ES": (0, [(170, 21, 27), (241, 191, 0), (170, 21, 27)]),
+                    "PT": (1, [(0, 102, 0), (218, 41, 28)]),
+                    "NL": (0, [(174, 28, 40), (255, 255, 255), (33, 70, 139)]),
+                    "BE": (1, [(0, 0, 0), (253, 218, 36), (237, 41, 57)]),
+                    "AT": (0, [(237, 41, 57), (255, 255, 255), (237, 41, 57)]),
+                    "PL": (0, [(255, 255, 255), (220, 20, 60)]),
+                    "UA": (0, [(0, 91, 187), (255, 213, 0)]),
+                    "RU": (0, [(255, 255, 255), (0, 57, 166), (213, 43, 30)]),
+                    "RS": (0, [(198, 54, 60), (12, 64, 118), (255, 255, 255)]),
+                    "HR": (0, [(255, 0, 0), (255, 255, 255), (0, 0, 205)]),
+                    "AR": (0, [(116, 172, 223), (255, 255, 255), (116, 172, 223)]),
+                    "SA": (0, [(0, 119, 73)])}
+        if code in _stripes:
+            _vert, _cols = _stripes[code]
+            for i, col in enumerate(_cols):
+                if _vert:
+                    _d.rectangle([x + i * w // len(_cols), y, x + (i + 1) * w // len(_cols), y + h], fill=col)
+                else:
+                    _d.rectangle([x, y + i * h // len(_cols), x + w, y + (i + 1) * h // len(_cols)], fill=col)
+        elif code == "EN":
+            _d.rectangle([x, y, x + w, y + h], fill=(255, 255, 255))
+            _d.rectangle([x + w // 2 - 7, y, x + w // 2 + 7, y + h], fill=(206, 17, 38))
+            _d.rectangle([x, y + h // 2 - 7, x + w, y + h // 2 + 7], fill=(206, 17, 38))
+        elif code == "US":
+            for i in range(7):
+                _d.rectangle([x, y + i * h // 7, x + w, y + (i + 1) * h // 7],
+                             fill=(179, 34, 52) if i % 2 == 0 else (255, 255, 255))
+            _d.rectangle([x, y, x + w * 2 // 5, y + h // 2], fill=(10, 49, 97))
+        else:
+            _d.rectangle([x, y, x + w, y + h], fill=(0, 51, 153))
+            for i in range(8):
+                _cx = x + w / 2 + 20 * _math.cos(i * _math.pi / 4)
+                _cy = y + h / 2 + 15 * _math.sin(i * _math.pi / 4)
+                _d.ellipse([_cx - 3, _cy - 3, _cx + 3, _cy + 3], fill=(255, 204, 0))
+        if code == "ES":  # stemma come base, lato asta
+            _d.rounded_rectangle([x + w * 0.22, y + h * 0.30, x + w * 0.42, y + h * 0.74],
+                                 radius=3, fill=(241, 191, 0, 255), outline=(170, 21, 27, 255), width=2)
+            _d.rectangle([x + w * 0.30, y + h * 0.40, x + w * 0.34, y + h * 0.64], fill=(170, 21, 27, 255))
+        _d.rounded_rectangle([x, y, x + w, y + h], radius=2 if exact else 9,
+                             outline=(0, 0, 20, 180) if exact else (255, 255, 255, 200), width=1 if exact else 2)
+
+    n = len(shown)
+    _row_h = max(96, min(128, int(round(980 / max(1, n)))))
+    _head = base_img.crop((0, 0, 1206, 390)).copy()
+    # data: solo cifre dentro la pillola originale, cornice intatta
+    _gradient_patch(_head, (736, 292, 1092, 360), (26, 18, 78), (8, 22, 72), radius=18)
+    _hd = ImageDraw.Draw(_head, "RGBA")
+    _hd.rounded_rectangle([716, 280, 1112, 368], radius=24, outline=(0, 210, 255, 230), width=3)
+    _hd.rounded_rectangle([724, 288, 1104, 360], radius=20, outline=(255, 0, 180, 150), width=2)
+    _text(_head, (928, 327), now.strftime("%d/%m/%Y"), 60, condense=0.74)
+    if label == "domani":
+        _inpaint(_head, (300, 322, 560, 382), feather=8, darken=0.5)
+        _text(_head, (430, 350), "per domani", 44, fill=(255, 214, 0), italic=True)
+    _foot = base_img.crop((0, 1368, 1206, 1511)).copy()
+    img = Image.new("RGB", (1206, 390 + _row_h * n + 16 + _foot.height), (4, 6, 26))
+    img.paste(_head, (0, 0))
+    # gy: fianchi stadio continui dalla base (niente bande per riga)
+    _side_h = _row_h * n + 16
+    img.paste(base_img.crop((0, 390, 40, 1370)).resize((40, _side_h), Image.LANCZOS), (0, 390))
+    img.paste(base_img.crop((1166, 390, 1206, 1370)).resize((40, _side_h), Image.LANCZOS), (1166, 390))
+    ImageDraw.Draw(img).rectangle([40, 390, 1166, 390 + _side_h], fill=(4, 6, 30))
+    for _i, _m in enumerate(shown):
+        _comp = str(_m.get("comp") or _DAILY_SPORT_LABEL.get(
+            str(_m.get("sport") or "calcio"), "Eventi")).strip() or "Eventi"
+        _sport = str(_m.get("sport") or "").strip().lower()
+        _tennis = _sport == "tennis" or _comp in ("ATP", "WTA", "Six Kings Slam")
+        _motor = _comp in ("Formula 1", "MotoGP")
+        _acc = _accents.get(_comp) or _sport_acc.get(_sport) or (0, 200, 255)
+        if _tennis:
+            _ti = 5
+        elif _comp in _known:
+            _ti = _known[_comp]
+        else:
+            _ti = min(range(8), key=lambda k: abs(
+                (_cs.rgb_to_hsv(*[c / 255 for c in _tpl[k][2]])[0] -
+                 _cs.rgb_to_hsv(*[c / 255 for c in _acc])[0] + 0.5) % 1 - 0.5))
+        _ty0, _ty1, _tacc = _tpl[_ti]
+        _row = base_img.crop((0, _ty0 - 4, 1206, _ty1 + 4)).copy()  # coordinate base
+        _rh0 = _row.height; _cy0 = _rh0 / 2
+        _keep_logo = _comp in _known
+        # rimuovi contenuto campione, preserva tutto il resto
+        if _comp in ("ATP", "Formula 1", "MotoGP"):
+            pass  # logo base largo + pallina/veicolo originali intatti
+        elif _tennis:
+            _inpaint(_row, (58, 10, 252, _rh0 - 10), darken=0.58)
+        elif _keep_logo:
+            pass  # gz: logo+scritta competizione originali base, netti
+        else:
+            _inpaint(_row, (58, 10, 368, _rh0 - 10), darken=0.58)
+        _inpaint(_row, (420, _cy0 - 30, 590, _cy0 + 30), feather=4, darken=0.45)
+        if _tennis:
+            # gz: campo originale preservato; cancella solo bandiere,
+            # nomi, codici e VS campione nelle coordinate base
+            for _box in ((696, 10, 856, 74), (968, 10, 1130, 74),
+                         (668, 58, 892, 110), (940, 58, 1152, 110),
+                         (732, 98, 830, 126), (1008, 98, 1106, 126),
+                         (870, 38, 956, 100)):
+                _gradient_patch(_row, _box, (8, 54, 36), (6, 26, 52), radius=0)
+            _d = ImageDraw.Draw(_row, "RGBA")
+            for _pts in (((652, 108), (724, 20)), ((782, 108), (826, 20)),
+                         ((912, 108), (912, 20)), ((1042, 108), (998, 20)),
+                         ((1142, 108), (1102, 20)), ((648, 82), (1144, 82)),
+                         ((668, 52), (1132, 52))):
+                _d.line(_pts, fill=(150, 255, 200, 92), width=2)
+        elif _motor:
+            _inpaint(_row, (620, 10, 888, _rh0 - 10), darken=0.66)
+        else:
+            _inpaint(_row, (608, 8, 892, _rh0 - 8), darken=0.68)
+            _inpaint(_row, (888, 8, 1138, _rh0 - 8), darken=0.68)
+        if _acc != _tacc and not _keep_logo:
+            _ball = _row.crop((248, int(_cy0 - 52), 352, int(_cy0 + 52))) if _tennis else None
+            _veh = _row.crop((888, 6, 1150, _rh0 - 6)) if _motor else None
+            _row = _hue_shift(_row, _tacc, _acc)
+            if _ball is not None:
+                _bm = Image.new("L", _ball.size, 0)
+                ImageDraw.Draw(_bm).ellipse([4, 2, _ball.width - 4, _ball.height - 2], fill=255)
+                _bm = _bm.filter(ImageFilter.GaussianBlur(3))
+                _row.paste(_ball, (248, int(_cy0 - 52)), _bm)
+            if _veh is not None:
+                _row.paste(_veh, (888, 6))
+        _row = _row.resize((1206, _row_h), Image.LANCZOS)
+        _sy = _row_h / _rh0; _cy = _row_h / 2
+        _d = ImageDraw.Draw(_row, "RGBA")
+        # logo competizione: ritaglio base se noto, altrimenti lb vero
+        if _keep_logo:
+            _logo_stats["requested"] += 1; _logo_stats["ok"] += 1
+        elif _m.get("lb"):
+            _paste_logo(_row, _m.get("lb"), _comp, 122, _cy, 96, _acc)
+        elif _comp not in ("Liga Portugal", "Serie B", "Bundesliga") and _DAILY_COMP_FLAG.get(_comp, "EU") in ("EU", "SA"):
+            _d.ellipse([78, _cy - 44, 166, _cy + 44], fill=(8, 12, 42, 220),
+                       outline=_acc + (235,), width=3)
+            _text(_row, (122, _cy), "".join(w[0] for w in _comp.split()[:2]).upper(), 34)
+        else:
+            _flag(_row, {"Liga Portugal": "PT", "Serie B": "IT", "Bundesliga": "DE"}.get(_comp, _DAILY_COMP_FLAG.get(_comp, "EU")), 122, _cy, 84, 56)
+        # nome competizione dentro il rail (pallina tennis preservata)
+        _name_max = 74 if _tennis else 168
+        _words = _comp.split(); _lines = [_comp]
+        _tmp = ImageDraw.Draw(Image.new("RGB", (4, 4)))
+        if _tmp.textlength(_comp, font=_font(40)) * 0.86 > _name_max and len(_words) > 1:
+            _lines = []; _cur = ""
+            for _w in _words:
+                _try = (_cur + " " + _w).strip()
+                if _cur and _tmp.textlength(_try, font=_font(36)) * 0.86 > _name_max:
+                    _lines.append(_cur); _cur = _w
+                else:
+                    _cur = _try
+            if _cur:
+                _lines.append(_cur)
+            _lines = _lines[:3]
+        if _keep_logo:
+            _lines = []  # gz: scritta originale base gia' presente
+        _lsp = 36 if len(_lines) >= 3 else 42
+        for _li, _ln in enumerate(_lines):
+            _sz = _fit_sz(_ln, 32 if len(_lines) >= 3 else 40, _name_max, 20)
+            _text(_row, (176 if _tennis else 190, _cy + (_li - (len(_lines) - 1) / 2) * _lsp * _sy),
+                  _ln, _sz, anchor="lm")
+        # orario nella pillola originale
+        _clock_cx, _clock_r = 448, 17
+        _d.ellipse([_clock_cx - _clock_r, _cy - _clock_r, _clock_cx + _clock_r, _cy + _clock_r],
+                   outline=(255, 255, 255), width=3)
+        _d.line([(_clock_cx, _cy), (_clock_cx, _cy - 11)], fill=(255, 255, 255), width=3)
+        _d.line([(_clock_cx, _cy), (_clock_cx + 9, _cy + 6)], fill=(255, 255, 255), width=3)
+        _d.ellipse([_clock_cx - 3, _cy - 3, _clock_cx + 3, _cy + 3], fill=(255, 255, 255))
+        _time_txt = _dt.datetime.fromtimestamp(int(_m["ts"]), tz).strftime("%H:%M")
+        _text(_row, (532, _cy), _time_txt, 42)
+        # squadre / titolo singolo
+        _teams = str(_m.get("teams") or "")
+        _single = _ev_is_single(_teams, _comp, _m.get("sport"))
+        _nat = None if _single else ((_m.get("hf"), _m.get("af"))
+                                     if _m.get("hf") and _m.get("af")
+                                     else _ev_national_codes(_teams))
+        if not _nat and not _single and _tennis and " - " in _teams:
+            _pc = {"sinner": "IT", "alcaraz": "ES", "djokovic": "RS", "medvedev": "RU",
+                   "zverev": "DE", "fritz": "US", "rublev": "RU", "musetti": "IT",
+                   "berrettini": "IT", "paolini": "IT", "swiatek": "PL",
+                   "sabalenka": "BY", "gauff": "US", "rybakina": "KZ", "nadal": "ES"}
+            _pp = [x.strip().lower().split()[-1] if x.strip() else ""
+                   for x in _teams.split(" - ", 1)]
+            if len(_pp) == 2 and all(x in _pc for x in _pp):
+                _nat = (_pc[_pp[0]], _pc[_pp[1]])
+        _parts = ([_ev_display_title(_teams, _comp, _m.get("sport"))]
+                  if _single else
+                  ([x.strip() for x in _teams.split(" - ", 1)]
+                   if " - " in _teams else [_teams]))
+        if len(_parts) == 2:
+            for _bi, (_cx, _nm, _url) in enumerate(
+                    ((772, _parts[0], _m.get("hb")), (1052, _parts[1], _m.get("ab")))):
+                if _nat and _tennis:
+                    _flag(_row, _nat[_bi], _cx, 44 * _sy, 78, 47, exact=True)
+                elif _nat:
+                    _flag(_row, _nat[_bi], _cx, _cy - 24 * _sy, 88, 54)
+                else:
+                    _paste_logo(_row, _url, _nm, _cx, _cy - 20 * _sy, max(70, 92 * _sy), _acc)
+                _disp = (_nm.split()[-1] if (_nat and _tennis) else _short(_nm, _comp))
+                _sz = _fit_sz(_disp, 40 if (_nat and _tennis) else 36, 252 if _bi == 0 else 208, 19)
+                _text(_row, (_cx, (min(88 * _sy, _row_h - 40) if (_nat and _tennis) else _row_h - 27 * _sy)), _disp, _sz)
+                if _nat and _tennis:
+                    _code = {"IT": "ITA", "ES": "ESP", "FR": "FRA", "DE": "GER",
+                             "RS": "SRB", "RU": "RUS", "US": "USA", "PL": "POL",
+                             "BY": "BLR", "KZ": "KAZ", "SA": "KSA"}.get(
+                                 str(_nat[_bi] or "").upper(), str(_nat[_bi] or "")[:3].upper())
+                    _code_cy = min(115 * _sy, _row_h - 11)
+                    _d.rounded_rectangle([_cx - 29, _code_cy - 11, _cx + 29, _code_cy + 11],
+                                         radius=6, fill=(10, 16, 62, 235),
+                                         outline=(90, 120, 220, 160), width=1)
+                    _text(_row, (_cx, _code_cy), _code, 18,
+                          fill=(225, 235, 255), shadow=False)
+            _text(_row, (912, (72 * _sy if _tennis else _cy - 18 * _sy)), "VS", 30, fill=(225, 232, 250))
+        else:
+            _title = _parts[0].replace(" · ", " • ")
+            _tx_max = 255 if _motor else 470
+            _sz = _fit_sz(_title, 44, _tx_max, 24)
+            _text(_row, (762 if _motor else 912, _cy - 16 * _sy), _title, _sz)
+            _sub = "Gara" if _motor else "LIVE"
+            _text(_row, (762 if _motor else 912, _cy + 30 * _sy), _sub, 30, fill=_acc)
+        _rmask = Image.new("L", (1132, _row_h), 0)
+        ImageDraw.Draw(_rmask).rounded_rectangle([0, 0, 1131, _row_h - 1], radius=22, fill=255)
+        img.paste(_row.crop((38, 0, 1170, _row_h)), (38, 390 + _i * _row_h), _rmask)
+    img.paste(_foot, (0, 390 + _row_h * n + 16))
+    _buf = _io.BytesIO(); img.save(_buf, "PNG", compress_level=6)
+    _data = _buf.getvalue()
+    globals()['_DAILY_LAST_LOGO_STATS'] = {k: v for k, v in _logo_stats.items() if k != '_seen'}
+    print('DAILY LOGOS ok %d/%d missing %d' % (
+        _logo_stats['ok'], _logo_stats['requested'], _logo_stats['missing']), flush=True)
+    return _data if 0 < len(_data) < 9 * 1024 * 1024 else None
+
 def _daily_collage_render(st, style=None, target_date=None, now=None, events_override=None, part_index=0, part_total=1, extra=0, logo_deadline=None):
     """PNG poster eventi di oggi o None (fallback testo).
 
@@ -30667,6 +31121,10 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 sections.append((c, rows))
         _logo_stats = {'requested': 0, 'ok': 0, 'missing': 0, 'missing_urls': []}
         _base_img = _daily_base_image("elegant" if elegant else "neon")
+        if _base_img is not None and not elegant:
+            # gy: neon = template ritagliato dalla base approvata
+            return _daily_neon_template_render(_base_img, shown, now, tz, _label,
+                                               logo_deadline=logo_deadline)
         if _base_img is not None:
             img = _base_img; W, H = img.size; HEAD = 0; ROW = 152; GAP = 14; FOOT = 0
         else:
@@ -31034,7 +31492,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
             def _short(_nm, _comp):
                 _nm = str(_nm or "").strip()
                 _map = {"Tottenham Hotspur": "Tottenham", "Brighton and Hove Albion": "Brighton",
-                        "Manchester United": "Man United", "Newcastle United": "Newcastle",
+                        "Manchester United": "Man United", "Manchester United FC": "Man United", "Newcastle United": "Newcastle",
                         "Wolverhampton Wanderers": "Wolves", "Real Madrid Baloncesto": "Real Madrid", "Manchester City": "Manchester City"}
                 if _nm in _map: return _map[_nm]
                 if _comp == "NBA" and " " in _nm: return _nm.split()[-1]
@@ -32379,13 +32837,13 @@ def _send_daily_post(force=False, target_date=None, actor="sistema", now=None):
         _daily_post_lock.release()
 
 def _daily_preview_data_url(png):
-    """go: anteprima leggera JPEG 720px invece di PNG 1206px in
+    """gz: anteprima nitida JPEG 960px invece di PNG 1206px in
     base64: stessa locandina leggibile, payload molto minore su 5G."""
     try:
         from PIL import Image as _Im
         import io as _io, base64 as _b64
-        _im = _daily_poster_canvas(png,720,900)
-        _buf = _io.BytesIO(); _im.convert("RGB").save(_buf, "JPEG", quality=80, optimize=True)
+        _im = _daily_poster_canvas(png,960,1200)
+        _buf = _io.BytesIO(); _im.convert("RGB").save(_buf, "JPEG", quality=88, optimize=True)
         return "data:image/jpeg;base64," + _b64.b64encode(_buf.getvalue()).decode()
     except Exception:
         import base64 as _b64
@@ -32937,7 +33395,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gx): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gz): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -33844,7 +34302,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gx", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gz", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -33856,7 +34314,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gx"
+    out["version"] = "20261214gz"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -34001,7 +34459,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gx", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gz", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
