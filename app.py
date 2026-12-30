@@ -4514,7 +4514,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214gk"
+_REF_CARD_VERSION = "20261214gl"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4765,7 +4765,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214gk): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214gl): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4816,10 +4816,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214gk): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214gl): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214gk): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214gl): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5038,7 +5038,7 @@ def _public_settings(st):
     out = dict(st or {})
     out.pop("matches_auto_json", None)
     out.pop("matches_auto_schema", None)
-    for _k in ("matches_official_at","matches_official_day","matches_official_schema","matches_official_version","matches_official_failed"): out.pop(_k, None)
+    for _k in ("matches_official_at","matches_official_day","matches_official_schema","matches_official_version","matches_official_failed","matches_audit_at","matches_audit_day","matches_audit_summary","matches_audit_json","matches_horizon_cursor"): out.pop(_k, None)
     out.pop("daily_post_channel", None); out.pop("daily_post_known_chats", None); out.pop("daily_post_last_date", None); out.pop("daily_post_template", None); out.pop("daily_post_style", None); out.pop("daily_post_lead_hours", None)
     return out
 
@@ -5123,13 +5123,13 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "19"  # gd: sync stati bot + priorita loghi volley
+_MATCHES_SCHEMA = "20"  # gl: copertura 7 giorni + audit giornaliero + loghi EuroCup
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
 _MATCHES_PACING = 2.5  # ey: ritmo piu gentile (crash dopo tempesta 429)
 _MATCHES_RETRY_PAUSE = 30
-_MATCHES_MAX_CALLS = 64  # fq: 38 next + 26 arricchimenti, pacing 2.5s invariato (24/min < limite free 30/min), sequenziale, breaker 429
+_MATCHES_MAX_CALLS = 88  # gl: 38 next + giornata corrente + round successivo entro 7 giorni, pacing 2.5s invariato (24/min < limite free 30/min), sequenziale, breaker 429
 _MATCHES_429_WAIT = 3600  # ey: circuit breaker dopo un 429
 _matches_refresh_lock = threading.Lock()
 
@@ -5281,7 +5281,7 @@ def _matches_fetch_league(lid, label, expected, get_json, sport="calcio", api_sp
     _MATCHES_INCOMPLETE[label] = depth == "full" and (not round_ok) and len(out) < 4
     return out
 
-def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_days=False):
+def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_days=False, round_offset=0, day_offset=None):
     """fp fase 2: una sola chiamata eventsround (giornata corrente)
     usando round/season gia noti dalla fase 1. Niente next ripetuta.
     fq: per sci/salto la giornata odierna via eventsday, perche il
@@ -5301,10 +5301,10 @@ def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_day
         out.sort(key=lambda x: x["ts"])
         if sport == "tennis": out = out[:16]  # fu: giornata tennis bounded
         return out
-    if day_today:
-        from datetime import datetime
+    if day_today or day_offset is not None:
+        from datetime import datetime, timedelta
         from zoneinfo import ZoneInfo
-        _day = datetime.now(ZoneInfo("Europe/Rome")).strftime("%Y-%m-%d")
+        _day = (datetime.now(ZoneInfo("Europe/Rome")) + timedelta(days=int(day_offset or 0))).strftime("%Y-%m-%d")
         out = _parse(get_json("https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=%s&l=%d" % (_day, lid)))
         return out, (None if out else "empty")
     try:
@@ -5314,7 +5314,7 @@ def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_day
     season = str((first or {}).get("strSeason") or "").strip()
     out, reason = [], "noround"
     if rnd and season:
-        out = _parse(get_json("https://www.thesportsdb.com/api/v1/json/123/eventsround.php?id=%d&r=%d&s=%s" % (lid, rnd, season)))
+        out = _parse(get_json("https://www.thesportsdb.com/api/v1/json/123/eventsround.php?id=%d&r=%d&s=%s" % (lid, rnd + int(round_offset or 0), season)))
         reason = None if out else "empty"
     if fallback_days and len(out) < 4:
         from datetime import datetime, timedelta
@@ -5344,7 +5344,7 @@ def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_day
 # gentile: poche richieste ogni refresh (6h), UA identificabile,
 # robots rispettati, tetto byte/timeout, 429 = stop host, niente
 # canali inventati (solo se la fonte ufficiale li dichiara).
-_OFFICIAL_MAX_CALLS = 84  # gd: loghi volley priorita + ridondanza Lega, pacing invariati
+_OFFICIAL_MAX_CALLS = 108  # gl: loghi 7 giorni + EuroCup raster, pacing invariato
 _OFFICIAL_PACING = 0.7
 _OFFICIAL_MAX_BYTES = 2560 * 1024  # fs: matchdaily puo superare 1,5MB
 _robots_cache = {}
@@ -6545,13 +6545,29 @@ def _euro_basketball_season(today=None):
     today = today or _d.today()
     return today.month >= 9 or today.month <= 6
 
+def _euroleague_crests(raw):
+    """gl: stemmi ufficiali dalla pagina EuroLeague/EuroCup:
+    img team-selection__crest + label squadra esatta. URL CDN
+    ufficiale (query firmata non necessaria, verificato), solo
+    https/lunghezza via _logo_url. Ritorna norm->url."""
+    out = {}
+    for _u, _label in re.findall(r'team-selection__crest[^>]*>\s*<img[^>]+src=["\']([^"\']+)["\'][^>]*>.*?<span[^>]*team-selection__label[^>]*>([^<]+)</span>', str(raw or ""), re.I | re.S):
+        _url = _logo_url(_u.replace("&amp;", "&").split("?")[0])
+        _name = _ev_clean(_label, 60)
+        if _url and _name and _ev_norm(_name) not in out:
+            out[_ev_norm(_name)] = _url
+    return out
+
 def _parse_euroleague_games(raw, comp):
-    """fw: calendario ufficiale EuroLeague Basketball (EuroCup/
-    Eurolega) da dati strutturati SportsEvent della pagina giochi
-    corrente. Ora UTC dichiarata, sede dichiarata, niente canali
-    inventati. Ufficiale vince in merge su TheSportsDB."""
+    """fw/gl: calendario ufficiale EuroLeague Basketball
+    (EuroCup/Eurolega) da dati strutturati SportsEvent della
+    pagina giochi corrente + stemmi ufficiali team-selection.
+    Ora UTC dichiarata, sede dichiarata, niente canali inventati.
+    Ufficiale vince in merge su TheSportsDB; logo raster noto
+    resta preferito a SVG ufficiale per il poster (merge/fill)."""
     from datetime import datetime, timezone
     out, seen = [], set()
+    _crests = _euroleague_crests(raw)
     def add(name, start, venue="", city=""):
         name = _ev_clean(name, 100)
         m = re.match(r"^(.+?)\s+(?:vs\.?|v\.?|versus)\s+(.+)$", name, re.I)
@@ -6562,7 +6578,8 @@ def _parse_euroleague_games(raw, comp):
             return
         if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
         ev = _ev_event(int(dt.timestamp()), _ev_clean(m.group(1), 60) + " - " + _ev_clean(m.group(2), 60),
-                       comp, "basket", venue=_ev_clean(venue, 60), city=_ev_clean(city, 40))
+                       comp, "basket", venue=_ev_clean(venue, 60), city=_ev_clean(city, 40),
+                       hb=_crests.get(_ev_norm(m.group(1)), ""), ab=_crests.get(_ev_norm(m.group(2)), ""))
         if ev and (ev["ts"], _ev_norm(ev["teams"])) not in seen:
             seen.add((ev["ts"], _ev_norm(ev["teams"]))); out.append(ev)
     def walk(x):
@@ -6789,6 +6806,22 @@ _LOGO_WIKI_ALIASES = {
     "bahcesehir college istanbul": [("en", "Bahçeşehir Koleji S.K."), ("tr", "Bahçeşehir Koleji (basketbol takımı)")],
     "famila wuber schio": [("it", "Pallacanestro Femminile Schio"), ("en", "Famila Schio")],
     "umana reyer venezia": [("it", "Reyer Venezia"), ("en", "Reyer Venezia")],
+    # gl: EuroCup screenshot Giacomo (iniziali Riga/Burgos/Cluj/
+    # Frankfurt/Bosna/Neptunas) + audit oggi/domani (Aris con
+    # logo PAOK, Napoli/Paris con logo Dubai per token generico
+    # basketball). Titoli canonici per logo raster poster; lo
+    # stemma ufficiale EuroLeague resta ridondanza lista/dettaglio.
+    "riga zelli": [("en", "Rīgas Zeļļi"), ("lv", "Rīgas Zeļļi")],
+    "recoletas salud san pablo burgos": [("en", "CB San Pablo Burgos"), ("es", "Club Baloncesto San Pablo Burgos")],
+    "san pablo burgos": [("en", "CB San Pablo Burgos"), ("es", "Club Baloncesto San Pablo Burgos")],
+    "u bt cluj napoca": [("en", "U-BT Cluj-Napoca"), ("ro", "U-Banca Transilvania Cluj-Napoca")],
+    "skyliners frankfurt": [("en", "Skyliners Frankfurt"), ("de", "Skyliners Frankfurt")],
+    "cedevita olimpija ljubljana": [("en", "KK Cedevita Olimpija"), ("sl", "KK Cedevita Olimpija")],
+    "bosna bh telecom sarajevo": [("en", "KK Bosna"), ("bs", "KK Bosna")],
+    "neptunas klaipeda": [("en", "BC Neptūnas"), ("lt", "BC Neptūnas")],
+    "aris thessaloniki": [("en", "Aris Thessaloniki B.C."), ("el", "ΚΑΕ Άρης")],
+    "napoli basketball": [("en", "Napoli Basketball"), ("it", "Napoli Basket (2016)")],
+    "paris basketball": [("en", "Paris Basketball"), ("fr", "Paris Basketball")],
 }
 # gb/gc: pagine ufficiali club/lega come ridondanza se Wikipedia
 # 404/robots/senza logo. Solo URL noti verificati, robots via grab.
@@ -6822,6 +6855,33 @@ _LOGO_OFFICIAL_PAGES = {
     "bahcesehir college istanbul": ["https://www.bahcesehirsporkulubu.org/"],
     "famila wuber schio": ["https://www.familabasket.it/"],
     "umana reyer venezia": ["https://www.reyer.it/"],
+    # gl: pagine squadra ufficiali EuroLeague Basketball (slug
+    # dalla pagina giochi ufficiale), stemma team-selection.
+    "riga zelli": ["https://www.euroleaguebasketball.com/en/teams/riga-zelli"],
+    "recoletas salud san pablo burgos": ["https://www.euroleaguebasketball.com/en/teams/recoletas-salud-san-pablo-burgos"],
+    "u bt cluj napoca": ["https://www.euroleaguebasketball.com/en/teams/u-bt-cluj-napoca"],
+    "skyliners frankfurt": ["https://www.euroleaguebasketball.com/en/teams/skyliners-frankfurt"],
+    "cedevita olimpija ljubljana": ["https://www.euroleaguebasketball.com/en/teams/cedevita-olimpija-ljubljana"],
+    "bosna bh telecom sarajevo": ["https://www.euroleaguebasketball.com/en/teams/bosna-bh-telecom-sarajevo"],
+    "neptunas klaipeda": ["https://www.euroleaguebasketball.com/en/teams/neptunas-klaipeda"],
+    "napoli basketball": ["https://www.euroleaguebasketball.com/en/teams/napoli-basketball"],
+    "paris basketball": ["https://www.euroleaguebasketball.com/en/teams/paris-basketball"],
+    "roma basketball": ["https://www.euroleaguebasketball.com/en/teams/roma-basketball"],
+}
+# gl: raster verificati dal vivo 2026-12-30 dalle pagine canoniche
+# sopra (stessi file restituiti da _wiki_team_badge): niente fetch
+# extra nel refresh, poster senza iniziali per EuroCup di oggi.
+_LOGO_DIRECT_RASTER = {
+    "riga zelli": "https://upload.wikimedia.org/wikipedia/en/c/cf/RigasZelli.png",
+    "recoletas salud san pablo burgos": "https://thumb.wikimedia.org/wikipedia/en/thumb/e/ee/San_Pablo_Burgos.svg/1280px-San_Pablo_Burgos.svg.png",
+    "u bt cluj napoca": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d0/Cfmuniversitateacluj.png/250px-Cfmuniversitateacluj.png",
+    "skyliners frankfurt": "https://upload.wikimedia.org/wikipedia/en/d/d5/Fraport_Skyliners_logo.png",
+    "cedevita olimpija ljubljana": "https://upload.wikimedia.org/wikipedia/en/d/d2/Cedevita_Olimpija_Ljubljana_logo.png",
+    "bosna bh telecom sarajevo": "https://thumb.wikimedia.org/wikipedia/en/thumb/4/4b/KK_Bosna_Royal_logo.svg/960px-KK_Bosna_Royal_logo.svg.png",
+    "neptunas klaipeda": "https://upload.wikimedia.org/wikipedia/en/2/22/BC_Nept%C5%ABnas_logo.png",
+    "aris thessaloniki": "https://upload.wikimedia.org/wikipedia/en/5/5e/Aris_BC_official_logo_2026.png",
+    "napoli basketball": "https://upload.wikimedia.org/wikipedia/en/1/16/Napoli_Basket_2026.png",
+    "paris basketball": "https://thumb.wikimedia.org/wikipedia/en/thumb/8/86/Logo_Paris_Basketball.svg/1280px-Logo_Paris_Basketball.svg.png",
 }
 _logo_page_cache = {}
 def _logo_candidates(raw):
@@ -6852,9 +6912,18 @@ def _badge_from_page(raw, side, title, page_url, wiki=True):
     from urllib.parse import urljoin, urlparse
     _toks = _ev_distinctive_tokens(title) | _ev_distinctive_tokens(side)
     _page_host = urlparse(page_url).netloc
+    if not wiki and _page_host.endswith("euroleaguebasketball.com"):
+        # gl: stemma ufficiale esatto per label squadra; il CDN
+        # Scoreplay e' la fonte dichiarata dalla pagina ufficiale.
+        _crest = _euroleague_crests(raw).get(_ev_norm(side))
+        if _crest:
+            return _crest
     for _u, _ctx in _logo_candidates(raw):
         _u = _logo_url(urljoin(page_url, str(_u).replace("&amp;", "&")).split("?")[0])
         if not _u: continue
+        _thumb_w = re.search(r"/(\d+)px-", _u)
+        if _thumb_w and int(_thumb_w.group(1)) < 80:
+            continue  # gl: pittogrammi/stemmi citta/federazione infobox
         _host = urlparse(_u).netloc
         _fn = _ev_norm(_u.rsplit("/", 1)[-1])
         _ctxn = _ev_norm(_ctx)
@@ -6887,6 +6956,8 @@ def _wiki_team_badge(side, sport, fetch_text):
     le fonti mancano davvero. Ritorna URL o \"\"."""
     from urllib.parse import quote
     norm = _ev_norm(side)
+    if norm in _LOGO_DIRECT_RASTER:
+        return _LOGO_DIRECT_RASTER[norm]
     _ck = (sport, norm)
     _hit = _logo_page_cache.get(_ck)
     if _hit and time.time() - _hit[0] < (7 * 86400 if _hit[1] else 3600):
@@ -7263,33 +7334,39 @@ def _matches_official_events(fetch_text, diag=None):
     _now_logo = int(time.time())
     for _ev in sorted(events, key=lambda x: int(x.get("ts") or 0)):
         if _ev.get("sport") not in ("calcio", "pallavolo", "basket"): continue
-        if int(_ev.get("ts") or 0) > _now_logo + 3 * 86400: continue
+        if int(_ev.get("ts") or 0) > _now_logo + 7 * 86400: continue
         _parts = [x.strip() for x in str(_ev.get("teams") or "").split(" - ")]
         if len(_parts) != 2: continue
         for _side, _bk in zip(_parts, ("hb", "ab")):
             _key = (_ev.get("sport"), _ev_norm(_side))
-            if not _ev.get(_bk) and _key not in _logo_seen2:
-                _logo_seen2.add(_key); _logo_need.append((_side, _ev.get("sport"), int(_ev.get("ts") or 0)))
+            _cur = str(_ev.get(_bk) or "")
+            # gl: anche SVG ufficiale va cercato in raster per il
+            # poster; se raster manca, SVG resta lista/dettaglio.
+            if (not _cur or _cur.lower().split("?")[0].endswith(".svg")) and _key not in _logo_seen2:
+                _logo_seen2.add(_key); _logo_need.append((_side, _ev.get("sport"), int(_ev.get("ts") or 0), bool(_cur)))
     _logo_missing = []
     # gd: pallavolo vicina prima (cap cronologico 18 veniva
     # consumato da calcio/basket di oggi e i quarti volley di
     # domani restavano con le iniziali pur con budget residuo:
     # refresh locale 46/72 chiamate, hb/ab volley assenti).
-    _logo_need.sort(key=lambda x: (0 if x[1] == "pallavolo" else 1, x[2]))
-    for _side, _sport, _lts in _logo_need[:28]:
+    # gl: mancanti veri prima degli upgrade SVG->raster; volley
+    # vicino resta prioritario, poi cronologico (oggi/domani).
+    _logo_need.sort(key=lambda x: (0 if x[2] <= _now_logo + 2 * 86400 else 1, x[2], 1 if x[3] else 0, 0 if x[1] == "pallavolo" else 1))
+    for _side, _sport, _lts, _svg_only in _logo_need[:36]:
         try:
             _badge = _wiki_team_badge(_side, _sport, lambda u: grab("LogoWiki" if "wikipedia.org" in u else "LogoOfficial", u))
         except Exception:
             _badge = ""
-        if _badge:
+        if _badge and not (_svg_only and str(_badge).lower().split("?")[0].endswith(".svg")):
             for _ev in events:
                 if _ev.get("sport") != _sport: continue
                 _parts = [x.strip() for x in str(_ev.get("teams") or "").split(" - ")]
                 if len(_parts) == 2:
                     for _ss, _bk in zip(_parts, ("hb", "ab")):
-                        if _ev_norm(_ss) == _ev_norm(_side) and not _ev.get(_bk):
+                        _cur = str(_ev.get(_bk) or "")
+                        if _ev_norm(_ss) == _ev_norm(_side) and (not _cur or _cur.lower().split("?")[0].endswith(".svg")):
                             _ev[_bk] = _badge
-        else:
+        elif not _svg_only:
             _logo_missing.append(_ev_norm(_side).replace(" ", "_")[:24])
     if _logo_missing:
         failed.setdefault("LogoMissing", ",".join(_logo_missing[:28]))
@@ -7306,7 +7383,7 @@ def _matches_official_events(fetch_text, diag=None):
     return _drop_six_kings_sessions(out), failed
 
 
-_EV_GENERIC_TOKENS = {"volley","basket","team","club","gas","sales","bluenergy","valsa","group","famila","wuber","umana","reyer","sir","susa","scai","cucine","lube","rana","vero","itas","individual","large","hill","mens","womens","men","women","gara","maschile","femminile","elite","donne","uomini","event","league","round","world","cup","tour","premier","champions","serie","coppa","italia","superlega","slam","final","finale"}
+_EV_GENERIC_TOKENS = {"volley","basket","basketball","team","club","gas","sales","bluenergy","valsa","group","famila","wuber","umana","reyer","sir","susa","scai","cucine","lube","rana","vero","itas","individual","large","hill","mens","womens","men","women","gara","maschile","femminile","elite","donne","uomini","event","league","round","world","cup","tour","premier","champions","serie","coppa","italia","superlega","slam","final","finale","telecom","salud","recoletas"}
 def _ev_distinctive_tokens(v):
     return {t for t in _ev_norm(v).split() if len(t) >= 4 and t not in _EV_GENERIC_TOKENS}
 def _fill_event_logos(events, stats=None):
@@ -7314,10 +7391,16 @@ def _fill_event_logos(events, stats=None):
     distintivo inequivocabile (Piacenza/Modena anche se sponsor/nome
     differiscono tra ufficiale e TheSportsDB). Mai ambiguo."""
     by_exact, by_token, lb_exact, lb_token = {}, {}, {}, {}
+    token_sides = {}
     for ev in events or []:
         parts = [x.strip() for x in str(ev.get("teams") or "").split(" - ")]
         if len(parts) == 2:
             for side, bk in zip(parts, ("hb", "ab")):
+                # gl: token condiviso da squadre diverse (es.
+                # Thessaloniki PAOK/Aris) non e' mai inequivocabile,
+                # anche se una sola delle due ha gia' il logo.
+                for t in _ev_distinctive_tokens(side):
+                    token_sides.setdefault((ev.get("sport"), t), set()).add(_ev_norm(side))
                 if ev.get(bk):
                     by_exact.setdefault((ev.get("sport"), _ev_norm(side)), set()).add(ev[bk])
                     for t in _ev_distinctive_tokens(side):
@@ -7331,17 +7414,32 @@ def _fill_event_logos(events, stats=None):
         parts = [x.strip() for x in str(ev.get("teams") or "").split(" - ")]
         if len(parts) == 2:
             for side, bk in zip(parts, ("hb", "ab")):
-                if ev.get(bk): continue
+                _cur = str(ev.get(bk) or "")
+                if _cur and not _cur.lower().split("?")[0].endswith(".svg"):
+                    continue
+                _direct = _LOGO_DIRECT_RASTER.get(_ev_norm(side))
+                if _direct:
+                    if _direct != _cur:
+                        ev[bk] = _direct; filled += 1
+                    continue
                 cands = by_exact.get((ev.get("sport"), _ev_norm(side))) or set()
-                if len(cands) != 1:
-                    cand_sets = [by_token.get((ev.get("sport"), t)) or set() for t in _ev_distinctive_tokens(side)]
+                # gl: raster noto stessa squadra batte SVG ufficiale
+                # (poster Pillow non rasterizza SVG); SVG resta in
+                # lista/dettaglio se raster non esiste.
+                _raster = {c for c in cands if not str(c).lower().split("?")[0].endswith(".svg") and _logo_filename_matches(side, c)}
+                if _raster:
+                    cands = _raster
+                if len(cands) != 1 and not _cur:
+                    cand_sets = [by_token.get((ev.get("sport"), t)) or set()
+                                 for t in _ev_distinctive_tokens(side)
+                                 if len(token_sides.get((ev.get("sport"), t)) or set()) == 1]
                     cand_sets = [c for c in cand_sets if len(c) == 1]
                     cands = set.intersection(*cand_sets) if cand_sets else set()
                     # token citta/squadra singolo inequivocabile basta
                     if len(cands) != 1:
                         singles = {next(iter(c)) for c in cand_sets}
                         cands = singles if len(singles) == 1 else set()
-                if len(cands) == 1:
+                if len(cands) == 1 and next(iter(cands)) != _cur:
                     ev[bk] = next(iter(cands)); filled += 1
         if not ev.get("lb") and ev.get("comp"):
             cands = lb_exact.get((ev.get("sport"), _ev_norm(ev["comp"]))) or set()
@@ -7374,7 +7472,102 @@ def _tsdb_team_badge(token, sport, get_json, query=None):
     uniq = sorted(set(cands))
     return uniq[0] if len(uniq) == 1 else ""
 
-def _matches_cap_cache(events, cap=400, now=None):
+def _matches_audit(events, now=None, failed=None, recon=None):
+    """gl audit giornaliero riconciliazione: copertura 7 giorni,
+    duplicati/stale/invalidi, loghi squadra mancanti (escluse
+    nazionali con bandiera e gare singole), canali garantiti dai
+    diritti ma assenti, giornate prioritarie incomplete e fonti
+    fallite. Non inventa nulla: segnala cio' che le fonti non
+    dichiarano (canale/loghi) e lascia retry alle refresh."""
+    import datetime as _dt
+    from zoneinfo import ZoneInfo as _ZI
+    now = int(now or time.time())
+    tz = _ZI("Europe/Rome")
+    today = _dt.datetime.fromtimestamp(now, tz).date()
+    evs = [m for m in (events or []) if isinstance(m, dict)]
+    by_day = {}
+    for off in range(7):
+        by_day[(today + _dt.timedelta(days=off)).isoformat()] = 0
+    seen = {}
+    dup = stale = invalid = missing_logos = missing_channels = 0
+    missing_logo_teams = []
+    comp_near = {}
+    for m in evs:
+        try:
+            ts = int(m.get("ts") or 0)
+        except Exception:
+            ts = 0
+        if not ts or not _ev_valid_event(m):
+            invalid += 1
+            continue
+        if ts < now - 3 * 3600:
+            stale += 1
+            continue
+        key = (ts, _ev_norm(m.get("teams")), _ev_norm(m.get("comp")))
+        if key in seen:
+            dup += 1
+        seen[key] = m
+        day = _dt.datetime.fromtimestamp(ts, tz).date()
+        if day.isoformat() in by_day:
+            by_day[day.isoformat()] += 1
+        if ts <= now + 7 * 86400:
+            comp_near.setdefault(str(m.get("comp") or ""), []).append(m)
+            parts = [x.strip() for x in str(m.get("teams") or "").split(" - ")]
+            if len(parts) == 2 and m.get("sport") in ("calcio", "basket", "pallavolo"):
+                codes = _ev_national_codes(m.get("teams"))
+                for _idx, (side, bk, fk) in enumerate(zip(parts, ("hb", "ab"), ("hf", "af"))):
+                    if not m.get(bk) and not m.get(fk) and not (codes and codes[_idx]):
+                        missing_logos += 1
+                        if side not in missing_logo_teams and len(missing_logo_teams) < 12:
+                            missing_logo_teams.append(side)
+            if _rights_channel(m) and not _event_channel(m):
+                missing_channels += 1
+    incomplete = []
+    # gl: un conteggio basso oggi/domani non prova incompletezza
+    # (giornata spalmata/round gia' iniziato): segnala solo cio'
+    # che una fonte/refresh ha dichiarato incompleto/fallito.
+    for comp in _MATCHES_ROUND_MIN:
+        if comp in (failed or {}) or (comp + ":7d") in (failed or {}):
+            incomplete.append(comp)
+    failed = failed or {}
+    recon = recon or {}
+    recon_total = sum(int(v or 0) for k, v in recon.items() if k != "examples")
+    summary = (
+        "Audit eventi %s: %d eventi nei prossimi 7 giorni (%s). "
+        "Duplicati %d, scaduti %d, invalidi %d, loghi mancanti %d%s, "
+        "canali garantiti mancanti %d, giornate da verificare: %s, "
+        "fonti fallite: %s, discrepanze fonti riconciliate %d."
+    ) % (
+        today.strftime("%d/%m/%Y"),
+        sum(by_day.values()),
+        ", ".join("%s:%d" % (d[5:], n) for d, n in by_day.items()),
+        dup, stale, invalid, missing_logos,
+        (" (" + ", ".join(missing_logo_teams) + ")") if missing_logo_teams else "",
+        missing_channels,
+        ", ".join(incomplete) or "nessuna",
+        ", ".join(sorted(failed)[:10]) or "nessuna",
+        recon_total,
+    )
+    return {"at": now, "day": today.isoformat(), "by_day": by_day,
+            "events_7d": sum(by_day.values()), "duplicates": dup,
+            "stale": stale, "invalid": invalid,
+            "missing_logos": missing_logos,
+            "missing_logo_teams": missing_logo_teams,
+            "missing_channels": missing_channels,
+            "incomplete": incomplete,
+            "failed": sorted(failed)[:20],
+            "recon": recon_total, "summary": summary[:1200]}
+
+def _matches_audit_save(c, audit):
+    try:
+        set_setting(c, "matches_audit_at", str(int(audit.get("at") or time.time())))
+        set_setting(c, "matches_audit_day", str(audit.get("day") or _rome_today()))
+        set_setting(c, "matches_audit_summary", str(audit.get("summary") or "")[:1200])
+        set_setting(c, "matches_audit_json", json.dumps(audit, ensure_ascii=False)[:4000])
+    except Exception:
+        pass
+
+def _matches_cap_cache(events, cap=700, now=None):
     """fv: cap cache senza perdere ufficiali oggi/domani, prossimi
     3 giorni e rappresentante per competizione."""
     now = now or int(time.time())
@@ -7385,7 +7578,7 @@ def _matches_cap_cache(events, cap=400, now=None):
         k = (m.get("ts"), m.get("teams"), m.get("comp"))
         if k not in seen: seen.add(k); keep.append(m)
     for m in evs:
-        if m.get("src") == "official" or (m.get("ts") or 0) <= now + 3 * 86400: add(m)
+        if m.get("src") == "official" or (m.get("ts") or 0) <= now + 7 * 86400: add(m)
     reps = set()
     for m in evs:
         k = (m.get("sport"), m.get("comp"))
@@ -7412,6 +7605,23 @@ def _matches_cap_cache(events, cap=400, now=None):
         if len(keep) >= cap: break
         add(m)
     return sorted(keep, key=lambda x: x.get("ts") or 0)
+
+def _logo_filename_matches(side, url):
+    """gl: raster cache puo' battere SVG ufficiale solo se il nome
+    file richiama la squadra/alias canonico (Dubai_Basketball non
+    deve sostituire Napoli/Paris, P.A.O.K. non deve sostituire
+    Aris). URL opachi TheSportsDB: nessuna prova contraria."""
+    from urllib.parse import urlparse
+    host = urlparse(str(url or "")).netloc
+    if host.endswith("thesportsdb.com"):
+        return True
+    fn = _ev_norm(str(url or "").rsplit("/", 1)[-1])
+    toks = set(_ev_distinctive_tokens(side))
+    for _lang, _title in (_LOGO_WIKI_ALIASES.get(_ev_norm(side)) or []):
+        toks |= _ev_distinctive_tokens(_title)
+    if not toks:
+        return True
+    return any(t in fn.split() or t in fn.replace(" ", "") for t in toks)
 
 def _matches_merge_events(groups, now=None, stats=None):
     """Riconciliazione multi-fonte fs.
@@ -7525,6 +7735,16 @@ def _matches_merge_events(groups, now=None, stats=None):
                     for k, v in ev.items():
                         if k not in found or not found[k]:
                             found[k] = v
+                        elif k in ("hb", "ab") and str(found.get(k) or "").lower().split("?")[0].endswith(".svg") \
+                                and v and not str(v).lower().split("?")[0].endswith(".svg"):
+                            # gl: stessa partita, raster minore batte
+                            # SVG ufficiale per poster solo se il file
+                            # richiama quella squadra (mai Dubai/PAOK
+                            # cache su Napoli/Paris/Aris).
+                            _parts_f = [x.strip() for x in str(found.get("teams") or "").split(" - ")]
+                            _side_f = _parts_f[0] if k == "hb" and _parts_f else (_parts_f[1] if len(_parts_f) > 1 else "")
+                            if _logo_filename_matches(_side_f, v):
+                                found[k] = v
                     # nome squadre piu completo dalla fonte minore
                     # solo se contiene gli stessi token distintivi
                     if len(ev["teams"]) > len(found["teams"]) and tokens(found) <= tokens(ev):
@@ -7644,9 +7864,12 @@ def _matches_official_refresh(force=False, reason="schedule"):
         except Exception:
             pass
         merged = _matches_cap_cache(merged, now=now)
+        _audit = _matches_audit(merged, now=now, failed=failed, recon=recon)
+        print("PARTITE AUDIT: " + _audit["summary"], flush=True)
         try:
             c = db()
             set_setting(c, "matches_auto_json", json.dumps(merged))
+            _matches_audit_save(c, _audit)
             # stato ufficiale salvato anche con fallimenti parziali di
             # host: il retry e' governato da official_at+TTL/retry del
             # loop, non da schema congelato. Solo se zero eventi e
@@ -7662,6 +7885,8 @@ def _matches_official_refresh(force=False, reason="schedule"):
             print("PARTITE UFFICIALI: salvataggio fallito (%s)" % reason, flush=True)
             return (-1, len(failed) or 1)
         _cache_bust("settings")
+        if str(st.get("matches_audit_day") or "") != _audit["day"]:
+            _log_event("sistema", "events_audit", _audit["summary"])
         return (len(official), len(failed))
     finally:
         _matches_refresh_lock.release()
@@ -7792,7 +8017,7 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
             continue
         time.sleep(_MATCHES_PACING)
         try:
-            got, reason = _matches_enrich_league(entry, _first_by_label.get(entry[1]) or {}, _get, day_today=entry[1] in ("Sci alpino", "Salto sci", "ATP", "WTA"), fallback_days=entry[1] in _MATCHES_ROUND_MIN and _near)
+            got, reason = _matches_enrich_league(entry, _first_by_label.get(entry[1]) or {}, _get, day_today=entry[1] in ("Sci alpino", "Salto sci", "ATP", "WTA", "NBA"), fallback_days=entry[1] in _MATCHES_ROUND_MIN and _near)
         except Exception as e:
             reason = _matches_fail_reason(e); got = []
             if reason == "http429": _throttled[0] = True
@@ -7805,6 +8030,71 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
                 failed.setdefault(entry[1], "incomplete")
         elif reason not in (None, "empty", "noround"):
             failed.setdefault(entry[1], reason)
+    # gl fase 3 orizzonte 7 giorni: oggi/domani gia' completati in
+    # fase 2; ora round successivo (leghe settimanali) e giorni
+    # successivi (NBA/NHL/tennis/sci) entro la settimana, priorita'
+    # alle competizioni principali/vicine e rotazione per le altre
+    # cosi' nessuna resta affamata tra un refresh e l'altro. Budget
+    # con riserva loghi, pacing e breaker 429 invariati; cache
+    # mai-perdere accumula la copertura completa.
+    _horizon_end = int(time.time()) + 7 * 86400
+    def _fresh_max(label):
+        vals = [int(m["ts"]) for m in fresh if m["comp"] == label]
+        return max(vals) if vals else 0
+    try:
+        _cursor = int(float(st.get("matches_horizon_cursor") or 0))
+    except Exception:
+        _cursor = 0
+    _horizon = []
+    for _idx, entry in enumerate(_ordered):
+        label = entry[1]
+        if label not in _first_by_label and label not in ("Sci alpino", "Salto sci", "ATP", "WTA"):
+            continue
+        if _nearest.get(label, 1 << 62) > _horizon_end:
+            continue
+        if _fresh_max(label) >= _horizon_end and label not in ("NBA", "NHL", "ATP", "WTA"):
+            continue
+        _tier = 0 if label in _MATCHES_PRIORITY else 1
+        _rot = ((_idx - _cursor) % max(1, len(_ordered))) if _tier else _rank.get(label, 99)
+        _horizon.append((_tier, _rot, _nearest.get(label, 1 << 62), entry))
+    _horizon.sort(key=lambda x: (x[0], x[1], x[2]))
+    _horizon_attempted = 0
+    for _tier, _rot, _near_ts, entry in _horizon:
+        label = entry[1]
+        if label in ("ATP", "WTA", "Sci alpino", "Salto sci"):
+            _jobs = [dict(day_offset=_off) for _off in (1, 2, 3, 4, 5, 6)]
+        elif label == "NBA":
+            # probe gl: NBA intRound=0, eventsround vuoto; giornata
+            # per giornata e' l'unica copertura completa 7 giorni.
+            _jobs = [dict(day_offset=_off) for _off in (0, 1, 2, 3, 4, 5, 6)]
+        elif label == "NHL":
+            _jobs = [dict(round_offset=1)]
+        else:
+            _jobs = [dict(round_offset=1), dict(round_offset=2)]
+        for _job in _jobs:
+            if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS - 6:
+                break
+            if _fresh_max(label) >= _horizon_end and label not in ("NBA", "NHL", "ATP", "WTA"):
+                break
+            time.sleep(_MATCHES_PACING)
+            _horizon_attempted += 1
+            try:
+                got, reason = _matches_enrich_league(entry, _first_by_label.get(label) or {}, _get, **_job)
+            except Exception as e:
+                reason = _matches_fail_reason(e); got = []
+                if reason == "http429":
+                    _throttled[0] = True
+            if got:
+                _seen_h = {(m["ts"], m["teams"]) for m in fresh if m["comp"] == label}
+                fresh.extend([m for m in got if (m["ts"], m["teams"]) not in _seen_h])
+            elif reason not in (None, "empty", "noround"):
+                failed.setdefault(label + ":7d", reason)
+            # round/giorno vuoto oltre la settimana: stop per questa lega
+            if not got and _job.get("round_offset", 0) >= 1:
+                break
+        if _throttled[0] or _calls[0] >= _MATCHES_MAX_CALLS - 6:
+            break
+    _next_cursor = (_cursor + max(1, _horizon_attempted)) % max(1, len(_ordered))
     # fr/ft: seconda fonte ufficiale (budget separato). Nel loop ft
     # gira prima e da sola; qui resta per chiamate dirette/force.
     if include_official:
@@ -7864,7 +8154,7 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
         _logo_queries = []; _logo_seen = set()
         for _m in sorted(merged, key=lambda x: int(x.get("ts") or 0)):
             if _m.get("sport") not in ("pallavolo", "calcio", "basket") or _m.get("src") != "official": continue
-            if int(_m.get("ts") or 0) > now + 3 * 86400: continue
+            if int(_m.get("ts") or 0) > now + 7 * 86400: continue
             _parts = [x.strip() for x in str(_m.get("teams") or "").split(" - ")]
             if len(_parts) != 2: continue
             for _side, _bk in zip(_parts, ("hb", "ab")):
@@ -7890,9 +8180,13 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
                             if _ev_norm(_ss) == _ev_norm(_side) and not _mm.get(_bb):
                                 _mm[_bb] = _badge
     merged = _matches_cap_cache(merged, now=now)
+    _audit = _matches_audit(merged, now=now, failed=failed, recon=_recon)
+    print("PARTITE AUDIT: " + _audit["summary"], flush=True)
     try:
         c = db()
         set_setting(c, "matches_auto_json", json.dumps(merged))
+        _matches_audit_save(c, _audit)
+        set_setting(c, "matches_horizon_cursor", str(_next_cursor))
         set_setting(c, "matches_auto_at", str(now))
         # fp: schema nuovo solo se fase 1 completa senza 429: un
         # parziale resta "stale" e viene riprovato con backoff,
@@ -8029,7 +8323,7 @@ def _matches_list(st):
             return _matches_balanced(out)
     return _matches_manual_list(st)
 
-def _matches_balanced(out, cap=120, per_sport=60, window_days=10):
+def _matches_balanced(out, cap=280, per_sport=120, window_days=10):
     """dw: payload boot bilanciato tra sport. Finestra 10 giorni,
     round-robin per sport (ordine temporale dentro ogni sport) cosi
     basket/tennis/motori non vengono schiacciati fuori dai primi N
@@ -8049,7 +8343,7 @@ def _matches_balanced(out, cap=120, per_sport=60, window_days=10):
     win = win + [m for m in _reps if (m["ts"], m["teams"]) not in _win_keys]
     # ea: completezza vicino prima: tutti gli eventi prossimi 3 giorni
     # entrano sempre, il bilanciamento vale solo per i successivi.
-    near = [m for m in win if m["ts"] <= now + 3*86400 or m.get("src") == "official"]
+    near = [m for m in win if m["ts"] <= now + 7*86400 or m.get("src") == "official"]
     if len(near) >= cap:
         near.sort(key=lambda x: x["ts"]); return near[:max(cap,len(near))]
     _near_keys = {(m["ts"], m["teams"]) for m in near}
@@ -8246,7 +8540,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214gk", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214gl", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -10159,25 +10453,75 @@ def _rome_tz():
     except Exception:
         return _dt.timezone.utc
 
-def _daily_events(st, target_date=None):
-    """Eventi del giorno target (Europe/Rome): tutti gli sport.
-    fe: target puo' essere domani quando il primo evento e' notturno/
-    mattutino e il post parte la sera prima."""
+_DAILY_POST_EARLIEST_HOUR = 7
+_DAILY_POSTER_MAX_ROWS = 10
+_DAILY_POSTER_MAX_PARTS = 3
+
+def _daily_now(now=None):
     import datetime as _dt
-    tz = _rome_tz(); now = _dt.datetime.now(tz)
+    tz = _rome_tz(); current = now or _dt.datetime.now(tz)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=tz)
+    return current.astimezone(tz), tz
+
+def _daily_events(st, target_date=None, now=None):
+    """gl: eventi poster del giorno target (Europe/Rome), tutti gli
+    sport ma solo quelli rimasti e diurni: un NBA alle 01:00 non fa
+    partire il post di notte e, se gia' iniziato, non entra nella
+    locandina del mattino. Per domani valgono gli stessi eventi
+    diurni, cosi' anteprima/programmazione coincidono con l'invio."""
+    import datetime as _dt
+    current, tz = _daily_now(now)
     if isinstance(target_date, str) and target_date:
         target = _dt.date.fromisoformat(target_date)
     elif isinstance(target_date, _dt.datetime):
-        target = target_date.date()
+        target = target_date.astimezone(tz).date() if target_date.tzinfo else target_date.date()
     elif isinstance(target_date, _dt.date):
         target = target_date
     else:
-        target = now.date()
+        target = current.date()
     start = _dt.datetime.combine(target, _dt.time.min, tzinfo=tz); end = start + _dt.timedelta(days=1)
-    ms = [m for m in _matches_list(st or {}) if start.timestamp() <= int(m.get("ts") or 0) < end.timestamp()]
-    ms.sort(key=lambda m: int(m.get("ts") or 0))
+    daytime_start = _dt.datetime.combine(target, _dt.time(_DAILY_POST_EARLIEST_HOUR, 0), tzinfo=tz)
+    lower = max(start.timestamp(), daytime_start.timestamp())
+    if target == current.date():
+        lower = max(lower, current.timestamp() + 1)  # gia' iniziato = fuori
+    elif target < current.date():
+        return [], _dt.datetime.combine(target, current.timetz()), tz
+    ms = [m for m in _matches_list(st or {}) if lower <= int(m.get("ts") or 0) < end.timestamp()]
+    ms.sort(key=lambda m: (int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
     # datetime del giorno target (ora corrente) per data/giorno in foto
-    return ms, _dt.datetime.combine(target, now.timetz()), tz
+    return ms, _dt.datetime.combine(target, current.timetz()), tz
+
+def _daily_poster_parts(ms):
+    """gl: parti leggibili e bilanciate (max 10 righe, max 3 post),
+    ordine cronologico. Oltre 30 eventi selezione bilanciata per
+    competizione (primo evento di ognuna, poi cronologico) e nota
+    degli extra sull'ultima parte: mai una locandina schiacciata."""
+    rows = sorted(list(ms or []), key=lambda m: (int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
+    cap = _DAILY_POSTER_MAX_ROWS * _DAILY_POSTER_MAX_PARTS
+    extra = max(0, len(rows) - cap)
+    if extra:
+        picked, picked_keys, seen_comp = [], set(), set()
+        for m in rows:
+            comp = str(m.get("comp") or m.get("sport") or "Eventi")
+            if comp not in seen_comp:
+                seen_comp.add(comp); picked.append(m); picked_keys.add((int(m.get("ts") or 0), str(m.get("teams") or "")))
+                if len(picked) >= cap: break
+        for m in rows:
+            if len(picked) >= cap: break
+            key = (int(m.get("ts") or 0), str(m.get("teams") or ""))
+            if key not in picked_keys:
+                picked.append(m); picked_keys.add(key)
+        rows = sorted(picked[:cap], key=lambda m: (int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
+    if not rows:
+        return [], extra
+    nparts = min(_DAILY_POSTER_MAX_PARTS, (len(rows) + _DAILY_POSTER_MAX_ROWS - 1) // _DAILY_POSTER_MAX_ROWS)
+    base, rem = divmod(len(rows), nparts)
+    parts, pos = [], 0
+    for i in range(nparts):
+        size = base + (1 if i < rem else 0)
+        parts.append(rows[pos:pos + size]); pos += size
+    return parts, extra
 
 def _daily_day_label(target, now):
     import datetime as _dt
@@ -10187,15 +10531,17 @@ def _daily_day_label(target, now):
     return target.strftime("%d/%m/%Y")
 
 def _daily_schedule(st, now=None):
-    """fg (Giacomo 21:42): post lo STESSO giorno, dicitura sempre
-    "oggi" (mai "domani"/sera prima). Ora abituale = tetto normale
-    (default 9); se il primo evento e' prima, si anticipa di lead ore
-    (default 2), ma mai prima delle 00:05 dello stesso giorno: primo
-    evento 01:30 -> post 00:05 di oggi, prima dell'evento e con
-    "Eventi in programma per oggi". Ritorna oggi+domani (domani solo
-    per mostrare il prossimo invio in Admin; parte domani mattina)."""
+    """gl: post lo STESSO giorno al mattino, mai di notte e mai la
+    sera prima. Gli eventi prima delle 07:00 (es. NBA 01:00) non
+    anticipano l'invio ne' entrano in locandina. Ora abituale =
+    tetto normale (default 9); se il primo evento diurno rimasto e'
+    prima, si anticipa di lead ore (default 2), senza scendere
+    sotto le 07:00 (eccezione solo evento 07:00-07:15: 15 minuti
+    prima, per restare prima dell'evento). Se il servizio riparte
+    dopo l'orario dovuto, due resta nel passato e il loop recupera
+    subito, con i soli eventi ancora futuri."""
     import datetime as _dt
-    tz = _rome_tz(); now = now or _dt.datetime.now(tz)
+    now, tz = _daily_now(now)
     try: hour = max(0, min(23, int((st or {}).get("daily_post_hour") or 9)))
     except Exception: hour = 9
     try: lead = max(1, min(6, int((st or {}).get("daily_post_lead_hours") or 2)))
@@ -10203,14 +10549,19 @@ def _daily_schedule(st, now=None):
     out = []
     for offset in (0, 1):
         target = now.date() + _dt.timedelta(days=offset)
-        ms, _td, _tz = _daily_events(st, target)
+        ms, _td, _tz = _daily_events(st, target, now=now)
         preferred = _dt.datetime.combine(target, _dt.time(hour, 0), tzinfo=tz)
         first = _dt.datetime.fromtimestamp(int(ms[0]["ts"]), tz) if ms else None
         due = min(preferred, first - _dt.timedelta(hours=lead)) if first else preferred
-        _floor = _dt.datetime.combine(target, _dt.time(0, 5), tzinfo=tz)
+        _floor = _dt.datetime.combine(target, _dt.time(_DAILY_POST_EARLIEST_HOUR, 0), tzinfo=tz)
         if due < _floor: due = _floor
+        if first and due >= first:
+            due = first - _dt.timedelta(minutes=15)
+        _parts, _extra = _daily_poster_parts(ms)
         out.append({"target_date": target.isoformat(), "due": due, "first": first,
-                    "events": len(ms), "preferred": preferred, "lead_hours": lead})
+                    "events": len(ms), "parts": len(_parts),
+                    "part_sizes": [len(_p) for _p in _parts], "extra": _extra,
+                    "preferred": preferred, "lead_hours": lead})
     return out
 
 def _daily_next_target(st, now=None):
@@ -10232,14 +10583,14 @@ def _clean_daily_template(tpl):
              and "t.me/RainbowServiceShopBot" not in ln]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(_keep)).strip()[:2000]
 
-def _daily_post_text(st, template_override=None, target_date=None):
+def _daily_post_text(st, template_override=None, target_date=None, now=None):
     """ff: didascalia CORTA. Gli eventi sono gia' nella foto: niente
     lista duplicata, niente link nel testo (due pulsanti Shop/Eventi).
     Modelli vecchi con {partite}/{link}: quelle righe vengono tolte e
     gli spazi collassati (niente buchi vuoti se non ci sono eventi)."""
     import datetime as _dt
-    ms, now, tz = _daily_events(st, target_date)
-    _label = _daily_day_label(now, _dt.datetime.now(tz))
+    ms, now, tz = _daily_events(st, target_date, now=now)
+    _label = _daily_day_label(now, _daily_now(now)[0])
     tpl = str(template_override if template_override is not None else ((st or {}).get("daily_post_template") or "")).strip()
     if not tpl:
         tpl = _DAILY_CAPTION_DEFAULT
@@ -10250,7 +10601,7 @@ def _daily_post_text(st, template_override=None, target_date=None):
     # fg: invio sempre lo stesso giorno -> dicitura sempre "oggi",
     # anche se il modello salvato diceva "domani" (vecchia sera prima)
     tpl = tpl.replace("Eventi di domani", "Eventi di oggi").replace("eventi di domani", "eventi di oggi")
-    text = tpl.replace("{data}", now.strftime("%d/%m/%Y")).replace("{ora}", _dt.datetime.now(tz).strftime("%H:%M"))
+    text = tpl.replace("{data}", now.strftime("%d/%m/%Y")).replace("{ora}", _daily_now(now)[0].strftime("%H:%M"))
     if not ms:
         # nessun evento: riga compatta subito sotto il titolo, senza
         # spazi vuoti doppi/tripli
@@ -10301,6 +10652,13 @@ def _daily_logo_variants(url):
                     base = base[: -len(suf)]
                     break
             return [base + "/medium", base, base + "/small"]
+        if host == "upload.wikimedia.org" and "/wikipedia/" in path:
+            # gl: upload puo' dare ConnectError mentre thumb risponde
+            _parts = path.split("/")
+            if len(_parts) >= 6:
+                _file = _parts[-1]
+                _thumb = "https://thumb.wikimedia.org/wikipedia/" + _parts[2] + "/thumb/" + "/".join(_parts[3:]) + "/250px-" + _file
+                return [url, _thumb]
     except Exception:
         pass
     return [url]
@@ -10310,6 +10668,19 @@ def _daily_logo_fetch_once(url, trust_env=False):
     Bounded: timeout 3s, max 768 KiB in streaming, content-type
     immagine, content-length verificata (troncato -> retry),
     tetto pixel prima della decodifica piena."""
+    def _decode(_buf):
+        from PIL import Image as _Im
+        import io as _io
+        _im = _Im.open(_io.BytesIO(_buf))
+        if str(_im.format or "").upper() not in ("PNG", "JPEG", "WEBP", "GIF"):
+            _im.close(); return None, False, "format:" + str(_im.format)
+        if _im.width < 8 or _im.height < 8 or _im.width > 2048 or _im.height > 2048 or _im.width * _im.height > 3000000:
+            _im.close(); return None, False, "pixels:%dx%d" % (_im.width, _im.height)
+        try: _im.draft("RGBA", (256, 256))
+        except Exception: pass
+        _im.load(); _im.thumbnail((256, 256))
+        out = _im.convert("RGBA"); _im.close()
+        return out, False, "ok"
     try:
         import httpx as _hx
         headers = {"User-Agent": "RainbowServiceShop/1.0",
@@ -10336,22 +10707,27 @@ def _daily_logo_fetch_once(url, trust_env=False):
                 return None, True, "empty"
             if _clen and len(_buf) < _clen:
                 return None, True, "truncated:%d/%d" % (len(_buf), _clen)
-        from PIL import Image as _Im
-        import io as _io
-        _im = _Im.open(_io.BytesIO(_buf))
-        if str(_im.format or "").upper() not in ("PNG", "JPEG", "WEBP", "GIF"):
-            _im.close(); return None, False, "format:" + str(_im.format)
-        if _im.width < 8 or _im.height < 8 or _im.width > 2048 or _im.height > 2048 or _im.width * _im.height > 1500000:
-            _im.close(); return None, False, "pixels:%dx%d" % (_im.width, _im.height)
-        try: _im.draft("RGBA", (256, 256))
-        except Exception: pass
-        _im.load(); _im.thumbnail((256, 256))
-        out = _im.convert("RGBA"); _im.close()
-        return out, False, "ok"
+        return _decode(_buf)
     except Exception as _e:
-        # rete/timeout/decodifica troncata o corrotta: un retry puo'
-        # riuscire (CDN che chiude a meta' risposta).
-        return None, True, type(_e).__name__
+        # gl: alcuni CDN ufficiali (Scoreplay) falliscono TLS con
+        # httpx trust_env=False ma rispondono a urllib: un fallback
+        # bounded identico, mai URL diverso da quello dichiarato.
+        try:
+            import urllib.request as _ur
+            _req = _ur.Request(url, headers={"User-Agent": "RainbowServiceShop/1.0",
+                                              "Accept": "image/png,image/jpeg,image/webp,image/gif"})
+            with _ur.urlopen(_req, timeout=3) as _r:
+                if int(getattr(_r, "status", 200) or 200) != 200:
+                    return None, True, type(_e).__name__
+                _ct = str(_r.headers.get("content-type") or "").split(";")[0].strip().lower()
+                if _ct and not (_ct.startswith("image/") or _ct == "application/octet-stream"):
+                    return None, False, "content-type:" + _ct
+                _buf = _r.read(_DAILY_LOGO_MAX_BYTES + 1)
+            if not _buf or len(_buf) > _DAILY_LOGO_MAX_BYTES:
+                return None, True, "oversized-or-empty"
+            return _decode(_buf)
+        except Exception:
+            return None, True, type(_e).__name__
 
 def _daily_logo(url, stats=None):
     """Logo originale con varianti + retry backoff + single-flight.
@@ -10381,14 +10757,14 @@ def _daily_logo(url, stats=None):
             return hit.copy()
         out = None
         for _vi, _variant in enumerate(variants):
-            for _attempt in range(2):
+            for _attempt in range(3):
                 out, _retryable, _reason = _daily_logo_fetch_once(_variant)
                 if out is not None:
                     break
                 print("DAILY LOGO FAIL %s %s" % (_variant.rsplit("/", 2)[-2] + "/" + _variant.rsplit("/", 1)[-1], _reason), flush=True)
-                if not _retryable or _attempt:
+                if not _retryable or _attempt >= 2:
                     break
-                time.sleep(0.35 if _vi == 0 else 0.8)
+                time.sleep(0.5 + _attempt * 0.7)
             if out is not None:
                 break
         if out is not None:
@@ -29551,22 +29927,35 @@ def _daily_base_image(style):
 
 _DAILY_COLLAGE_CACHE = {}
 
-def _daily_collage_png(st, style=None, target_date=None):
+def _daily_collage_png(st, style=None, target_date=None, now=None, events_override=None, part_index=0, part_total=1, extra=0):
     """ex: wrapper anti-crash. Una generazione alla volta (semaforo
     condiviso col referral) e cache per giorno/stile/eventi: anteprima
     Admin (due stili), invio di prova e post automatico riusano la
     stessa immagine invece di rigenerare poster 1080x~3100 in parallelo.
     Occupato oltre il timeout -> None, il post parte solo testo."""
     try:
-        ms, now, _tz = _daily_events(st, target_date)
+        if events_override is not None:
+            ms = list(events_override or [])
+            _current, _tz = _daily_now(now)
+            import datetime as _dt
+            _target = _dt.date.fromisoformat(str(target_date)) if isinstance(target_date, str) and target_date else _current.date()
+            now = _dt.datetime.combine(_target, _current.timetz())
+        else:
+            _parts, _extra_all = _daily_poster_parts(_daily_events(st, target_date, now=now)[0])
+            ms = _parts[part_index] if 0 <= part_index < len(_parts) else []
+            extra = _extra_all if part_index == len(_parts) - 1 else 0
+            _current, _tz = _daily_now(now)
+            import datetime as _dt
+            _target = _dt.date.fromisoformat(str(target_date)) if isinstance(target_date, str) and target_date else _current.date()
+            now = _dt.datetime.combine(_target, _current.timetz())
     except Exception:
         return None
     if not ms:
         return None
     _style = "elegant" if str(style or (st or {}).get("daily_post_style") or "neon") == "elegant" else "neon"
-    _key = (now.strftime("%Y-%m-%d"), _style,
+    _key = (now.strftime("%Y-%m-%d"), _style, int(part_index), int(part_total), int(extra or 0),
             tuple((int(m.get("ts") or 0), str(m.get("teams") or ""), str(m.get("comp") or ""),
-                   str(m.get("hb") or ""), str(m.get("ab") or ""), str(m.get("lb") or "")) for m in ms[:24]))
+                   str(m.get("hb") or ""), str(m.get("ab") or ""), str(m.get("lb") or "")) for m in ms))
     with _IMG_CACHE_LOCK:
         hit = _DAILY_COLLAGE_CACHE.get(_key)
     if hit:
@@ -29579,12 +29968,12 @@ def _daily_collage_png(st, style=None, target_date=None):
             hit = _DAILY_COLLAGE_CACHE.get(_key)
         if hit:
             return hit
-        png = _daily_collage_render(st, style=_style, target_date=target_date)
+        png = _daily_collage_render(st, style=_style, target_date=target_date, now=now, events_override=ms, part_index=part_index, part_total=part_total, extra=extra)
         # fk: mai cache di una locandina con loghi mancanti/iniziali:
         # il prossimo render riprova il download.
         if png and not int((_DAILY_LAST_LOGO_STATS or {}).get('missing') or 0):
             with _IMG_CACHE_LOCK:
-                while len(_DAILY_COLLAGE_CACHE) >= 4:
+                while len(_DAILY_COLLAGE_CACHE) >= 12:
                     _DAILY_COLLAGE_CACHE.pop(next(iter(_DAILY_COLLAGE_CACHE)), None)
                 _DAILY_COLLAGE_CACHE[_key] = png
         return png
@@ -29592,7 +29981,7 @@ def _daily_collage_png(st, style=None, target_date=None):
         _IMG_SEM.release()
         _malloc_trim()
 
-def _daily_collage_render(st, style=None, target_date=None):
+def _daily_collage_render(st, style=None, target_date=None, now=None, events_override=None, part_index=0, part_total=1, extra=0):
     """PNG poster eventi di oggi o None (fallback testo).
 
     fg: basi approvate esatte caricate da Giacomo come sfondo fisso,
@@ -29606,35 +29995,33 @@ def _daily_collage_render(st, style=None, target_date=None):
       arcobaleno, data in pillola, stesse righe sobrie.
     Footer entrambe: arcobaleno + «Rainbow Service Shop». Sezioni per competizione/sport solo con eventi quel giorno,
     logo competizione originale lb, loghi squadre hb/ab; mancanti ->
-    bandiera/iniziali. Nessun canale TV inventato. Max 16 righe."""
+    bandiera/iniziali. Nessun canale TV inventato. gl: una parte
+    alla volta, max 10 righe leggibili, ordine cronologico."""
     try:
         from PIL import Image, ImageDraw, ImageFont, ImageFilter
         Image.MAX_IMAGE_PIXELS = 4000000  # ey: tetto pixel anti decompression-bomb
         import io as _io, datetime as _dt, math as _math
-        ms, now, tz = _daily_events(st, target_date)
-        _label = _daily_day_label(now, _dt.datetime.now(tz))
+        if events_override is not None:
+            ms = list(events_override or [])
+            _current, tz = _daily_now(now)
+            _target = _dt.date.fromisoformat(str(target_date)) if isinstance(target_date, str) and target_date else _current.date()
+            now = _dt.datetime.combine(_target, _current.timetz())
+        else:
+            _all_ms, now, tz = _daily_events(st, target_date, now=now)
+            _parts, _extra_all = _daily_poster_parts(_all_ms)
+            ms = _parts[part_index] if 0 <= part_index < len(_parts) else []
+            extra = _extra_all if part_index == len(_parts) - 1 else 0
+        _label = _daily_day_label(now, _daily_now(now)[0])
         if not ms:
             return None
         elegant = (str(style or (st or {}).get("daily_post_style") or "neon") == "elegant")
         def comp_of(m):
             return str(m.get("comp") or _DAILY_SPORT_LABEL.get(str(m.get("sport") or "calcio"), "Eventi")).strip() or "Eventi"
-        def prio(m):
-            c = comp_of(m)
-            return (_DAILY_COMP_ORDER.index(c) if c in _DAILY_COMP_ORDER else 99, int(m.get("ts") or 0))
-        # fq: selezione bilanciata, prima il primo evento di ogni
-        # competizione poi riempimento cronologico: una competizione
-        # con tante gare non schiaccia fuori gli altri sport di oggi.
-        _by_ts = sorted(ms, key=lambda m: int(m.get("ts") or 0))
-        _picked, _picked_keys, _seen_comp = [], set(), set()
-        for m in _by_ts:
-            if comp_of(m) not in _seen_comp:
-                _seen_comp.add(comp_of(m)); _picked.append(m); _picked_keys.add((int(m.get("ts") or 0), str(m.get("teams") or "")))
-        for m in _by_ts:
-            if len(_picked) >= 16: break
-            _k = (int(m.get("ts") or 0), str(m.get("teams") or ""))
-            if _k not in _picked_keys:
-                _picked.append(m); _picked_keys.add(_k)
-        shown = sorted(_picked[:16], key=prio); extra = len(ms) - len(shown)
+        # gl: righe cronologiche nella parte; la selezione bilanciata
+        # oltre 30 eventi sta in _daily_poster_parts.
+        shown = sorted(ms[:_DAILY_POSTER_MAX_ROWS],
+                       key=lambda m: (int(m.get("ts") or 0), str(m.get("comp") or ""), str(m.get("teams") or "")))
+        extra = int(extra or 0)
         import unicodedata as _ud
         shown = [dict(m, teams=_ud.normalize("NFKD", str(m.get("teams") or "")).encode("ascii", "ignore").decode(),
                       comp=_ud.normalize("NFKD", str(m.get("comp") or "")).encode("ascii", "ignore").decode())
@@ -29889,7 +30276,7 @@ def _daily_collage_render(st, style=None, target_date=None):
                 while sz > 16 and dr.textlength(text, font=_F(sz, bold)) > _X(maxw):
                     sz -= 1
                 return text, _F(sz, bold)
-            _shown_b = shown[:12]; _extra_b = len(ms) - len(_shown_b)
+            _shown_b = shown[:_DAILY_POSTER_MAX_ROWS]; _extra_b = extra
             # fg fedelta base: con piu eventi delle righe campione la tela
             # si allunga (header/footer esatti, striscia centrale stirata
             # sotto il pannello) invece di schiacciare le righe.
@@ -30298,11 +30685,23 @@ _daily_post_lock = threading.Lock()
 _daily_claim_ready = [False]
 
 def _daily_claim_table(c):
-    # fg anti-doppione: DDL idempotente a ogni claim (mai flag in
+    # fg/gl anti-doppione: DDL idempotente a ogni claim (mai flag in
     # memoria che salta la creazione se il commit precedente e'
-    # fallito) + semina dal vecchio daily_post_last_date: un giorno
-    # gia' pubblicato da versioni senza claim non riparte mai.
-    c.execute("CREATE TABLE IF NOT EXISTS daily_post_claims(target_date TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'sending', claimed_at INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL DEFAULT 0, actor TEXT DEFAULT '')")
+    # fallito) + semina dal vecchio daily_post_last_date. gl aggiunge
+    # snapshot del set e progresso parti: un retry riprende solo le
+    # parti mancanti, con gli stessi eventi/confini della prima prova.
+    c.execute("CREATE TABLE IF NOT EXISTS daily_post_claims(target_date TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'sending', claimed_at INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL DEFAULT 0, actor TEXT DEFAULT '', parts_total INTEGER NOT NULL DEFAULT 1, parts_sent INTEGER NOT NULL DEFAULT 0, part_inflight INTEGER NOT NULL DEFAULT -1, attempts INTEGER NOT NULL DEFAULT 0, payload TEXT DEFAULT '')")
+    try:
+        _cols = {str(r["name"]) for r in c.execute("PRAGMA table_info(daily_post_claims)").fetchall()}
+        for _col, _ddl in (("parts_total", "INTEGER NOT NULL DEFAULT 1"),
+                           ("parts_sent", "INTEGER NOT NULL DEFAULT 0"),
+                           ("part_inflight", "INTEGER NOT NULL DEFAULT -1"),
+                           ("attempts", "INTEGER NOT NULL DEFAULT 0"),
+                           ("payload", "TEXT DEFAULT ''")):
+            if _col not in _cols:
+                c.execute(f"ALTER TABLE daily_post_claims ADD COLUMN {_col} {_ddl}")
+    except Exception:
+        pass
     try:
         _r = c.execute("SELECT value FROM settings WHERE key='daily_post_last_date'").fetchone()
         _last = str((_r[0] if _r else "") or "")[:10]
@@ -30313,51 +30712,135 @@ def _daily_claim_table(c):
         pass
     _daily_claim_ready[0] = True
 
-def _daily_claim(c, today, force=False, actor="sistema"):
-    """fg dedupe atomico: una sola riga per data eventi. Vince chi
-    inserisce (o riapre un claim fallito) con UPDATE...RETURNING;
-    gli altri vedono sending/sent/unknown e non inviano. La prova
-    Admin puo' reinviare solo dopo 60s da un invio riuscito (doppio
-    tocco bloccato) o dopo 15 minuti da un claim rimasto appeso."""
+def _daily_claim_row(c, today):
+    _r = c.execute("SELECT target_date,state,claimed_at,sent_at,actor,parts_total,parts_sent,part_inflight,attempts,payload "
+                   "FROM daily_post_claims WHERE target_date=?", (today,)).fetchone()
+    if not _r:
+        return None
+    try:
+        return {k: _r[k] for k in _r.keys()}
+    except Exception:
+        return dict(_r)
+
+def _daily_claim(c, today, force=False, actor="sistema", payload=None, parts_total=1):
+    """gl dedupe atomico di un SET giornaliero (1-3 parti).
+    - nuovo: inserisce snapshot+totale parti;
+    - automatico failed/stale senza parte in volo: riprende lo
+      stesso snapshot da parts_sent (mai parti gia' confermate);
+    - stale con parte in volo: esito ignoto, marca unknown e non
+      rimanda (Telegram potrebbe averla ricevuta);
+    - prova Admin: nuovo set solo dopo 60s da sent o 15m da appeso.
+    Ritorna dict claim oppure None."""
     _daily_claim_table(c)
-    _now = int(time.time())
+    _now = int(time.time()); _actor = str(actor or "sistema")[:80]
+    _payload = json.dumps(payload or {}, ensure_ascii=False, separators=(",", ":"))
+    _total = max(1, min(_DAILY_POSTER_MAX_PARTS, int(parts_total or 1)))
     _row = c.execute(
-        "INSERT INTO daily_post_claims(target_date,state,claimed_at,sent_at,actor) VALUES(?,'sending',?,0,?) "
-        "ON CONFLICT(target_date) DO NOTHING RETURNING claimed_at",
-        (today, _now, str(actor or "sistema")[:80])).fetchone()
+        "INSERT INTO daily_post_claims(target_date,state,claimed_at,sent_at,actor,parts_total,parts_sent,part_inflight,attempts,payload) "
+        "VALUES(?,'sending',?,0,?,?,0,-1,1,?) ON CONFLICT(target_date) DO NOTHING RETURNING claimed_at",
+        (today, _now, _actor, _total, _payload)).fetchone()
     if _row:
-        c.commit(); return _now
+        c.commit()
+        return {"claimed_at": _now, "parts_total": _total, "parts_sent": 0,
+                "part_inflight": -1, "attempts": 1, "payload": payload or {}}
+    _old = _daily_claim_row(c, today) or {}
     if force:
         _cond = ("state='failed' OR (state='sent' AND sent_at<?) "
                  "OR (state IN ('sending','unknown','no_events') AND claimed_at<?)")
-        _args = (_now, str(actor or "sistema")[:80], today, _now - 60, _now - 900)
-    else:
-        _cond = "state='failed'"
-        _args = (_now, str(actor or "sistema")[:80], today)
+        _row = c.execute(
+            f"UPDATE daily_post_claims SET state='sending', claimed_at=?, actor=?, parts_total=?, "
+            f"parts_sent=0, part_inflight=-1, attempts=1, payload=? WHERE target_date=? AND ({_cond}) RETURNING claimed_at",
+            (_now, _actor, _total, _payload, today, _now - 60, _now - 900)).fetchone()
+        c.commit()
+        if _row:
+            return {"claimed_at": _now, "parts_total": _total, "parts_sent": 0,
+                    "part_inflight": -1, "attempts": 1, "payload": payload or {}}
+        return None
+    # automatico: ripresa parziale sicura
     _row = c.execute(
-        f"UPDATE daily_post_claims SET state='sending', claimed_at=?, actor=? "
-        f"WHERE target_date=? AND ({_cond}) RETURNING claimed_at", _args).fetchone()
+        "UPDATE daily_post_claims SET state='sending', claimed_at=?, actor=?, attempts=attempts+1 "
+        "WHERE target_date=? AND (state='failed' OR (state='sending' AND claimed_at<? AND part_inflight<0)) "
+        "RETURNING claimed_at,parts_total,parts_sent,part_inflight,attempts,payload",
+        (_now, _actor, today, _now - 900)).fetchone()
+    if _row:
+        c.commit()
+        try:
+            _saved = json.loads(_row["payload"] or "{}")
+        except Exception:
+            _saved = {}
+        return {"claimed_at": _now, "parts_total": int(_row["parts_total"] or 1),
+                "parts_sent": int(_row["parts_sent"] or 0),
+                "part_inflight": int(_row["part_inflight"] if _row["part_inflight"] is not None else -1),
+                "attempts": int(_row["attempts"] or 1), "payload": _saved if isinstance(_saved, dict) else {}}
+    # crash dopo invio ma prima della conferma DB: mai rimandare alla cieca
+    c.execute("UPDATE daily_post_claims SET state='unknown' WHERE target_date=? AND state='sending' AND claimed_at<? AND part_inflight>=0",
+              (today, _now - 900))
     c.commit()
-    return _now if _row else None
+    return None
 
-def _daily_claim_finish(today, claim_ts, state):
-    """Chiude solo il proprio claim (claimed_at = token): un'istanza
-    lenta non puo' liberare/sovrascrivere il claim di un'altra."""
-    if not claim_ts:
-        return
+def _daily_claim_progress(today, claim, parts_sent=None, part_inflight=None, payload=None):
+    """Aggiorna progresso solo del proprio claim. claimed_at fa da
+    token e viene rinnovato a ogni parte (heartbeat anti-stale)."""
+    if not claim:
+        return False
+    _now = int(time.time())
     try:
         c = db(); _daily_claim_table(c)
-        c.execute("UPDATE daily_post_claims SET state=?, sent_at=? WHERE target_date=? AND claimed_at=? AND state='sending'",
-                  (state, int(time.time()) if state == "sent" else 0, today, int(claim_ts)))
-        if state in ("sent", "no_events"):
+        _sets = ["claimed_at=?"]; _args = [_now]
+        if parts_sent is not None:
+            _sets.append("parts_sent=?"); _args.append(int(parts_sent))
+        if part_inflight is not None:
+            _sets.append("part_inflight=?"); _args.append(int(part_inflight))
+        if payload is not None:
+            _sets.append("payload=?"); _args.append(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+            claim["payload"] = payload
+        _args += [today, int(claim["claimed_at"])]
+        _row = c.execute(f"UPDATE daily_post_claims SET {','.join(_sets)} WHERE target_date=? AND claimed_at=? AND state='sending' RETURNING claimed_at",
+                         tuple(_args)).fetchone()
+        c.commit(); c.close()
+        if not _row:
+            return False
+        claim["claimed_at"] = _now
+        if parts_sent is not None: claim["parts_sent"] = int(parts_sent)
+        if part_inflight is not None: claim["part_inflight"] = int(part_inflight)
+        return True
+    except Exception:
+        return False
+
+def _daily_claim_finish(today, claim, state):
+    """Chiude solo il proprio claim: un'istanza lenta non puo'
+    liberare/sovrascrivere il claim di un'altra. sent/no_events
+    aggiornano anche il vecchio daily_post_last_date."""
+    _ts = int((claim or {}).get("claimed_at") or 0) if isinstance(claim, dict) else int(claim or 0)
+    if not _ts:
+        return False
+    try:
+        c = db(); _daily_claim_table(c)
+        _row = c.execute("UPDATE daily_post_claims SET state=?, sent_at=?, part_inflight=-1 WHERE target_date=? AND claimed_at=? AND state='sending' RETURNING target_date",
+                         (state, int(time.time()) if state == "sent" else 0, today, _ts)).fetchone()
+        if _row and state in ("sent", "no_events"):
             c.execute("INSERT INTO settings(key,value) VALUES('daily_post_last_date',?) "
                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value "
                       "WHERE settings.value<excluded.value", (today,))
         c.commit(); c.close()
+        return bool(_row)
     except Exception:
-        pass
+        return False
 
-def _send_daily_post_inner(force=False, target_date=None, actor="sistema"):
+def _daily_part_captions(text, target_date, parts_total):
+    if parts_total <= 1:
+        return [text]
+    import datetime as _dt
+    _d = _dt.date.fromisoformat(str(target_date)).strftime("%d/%m/%Y")
+    out = []
+    for i in range(parts_total):
+        if i == 0:
+            out.append((text + f"\n\n🧩 <b>Parte 1/{parts_total}</b>")[:1024])
+        else:
+            out.append(f"📅 <b>Eventi di oggi — {_d}</b>\n🧩 <b>Parte {i + 1}/{parts_total}</b>")
+    return out
+
+def _send_daily_post_inner(force=False, target_date=None, actor="sistema", now=None):
     c = db()
     try:
         st = get_settings(c)
@@ -30366,94 +30849,172 @@ def _send_daily_post_inner(force=False, target_date=None, actor="sistema"):
         if _ch_err: return {"ok": False, "error": "channel_invalid", "message": _ch_err}
         if not channel: return {"ok": False, "error": "channel_missing",
                                  "message": "Inserisci prima il canale/gruppo (o scegli quello rilevato dal bot) e salva."}
-        import datetime as _dt
-        tz = _rome_tz()
-        # fg: post sempre dello stesso giorno (dicitura "oggi"): un
-        # target futuro viene riportato a oggi, mai sera prima/domani.
-        # Claim persistito per data: automatico mai due volte.
-        _today_iso = _dt.datetime.now(tz).date().isoformat()
+        _current, _tz = _daily_now(now)
+        # gl: post sempre dello stesso giorno al mattino; target
+        # futuro riportato a oggi, mai sera prima/domani.
+        _today_iso = _current.date().isoformat()
         today = str(target_date or _today_iso)
         if today > _today_iso: today = _today_iso
         if not force and str(st.get("daily_post_last_date") or "") >= today: return {"ok": False, "skipped": "already"}
-        text, n = _daily_post_text(st, target_date=today)
-        if n <= 0:
-            # giorno senza eventi: niente messaggio nel gruppo; claim
-            # automatico per non riprovare ogni 10 minuti
-            if not force:
-                _claim_ts = _daily_claim(c, today, force=False, actor=actor)
-                if _claim_ts:
-                    _daily_claim_finish(today, _claim_ts, "no_events")
-            return {"ok": False, "skipped": "no_events", "events": 0, "target_date": today,
-                    "message": "Nessun evento in quel giorno: nessun post inviato nel gruppo."}
-        # fg claim atomico per data eventi, anche per la prova Admin:
-        # doppio tocco, loop sovrapposto o due istanze = un solo invio.
-        _claim_ts = _daily_claim(c, today, force=force, actor=actor)
-        if not _claim_ts:
+        ms, _target_dt, _tz2 = _daily_events(st, today, now=_current)
+        text, n = _daily_post_text(st, target_date=today, now=_current)
+        _parts, _extra = _daily_poster_parts(ms)
+        if n <= 0 or not _parts:
+            # gl: niente claim no_events automatico: un refresh tardivo
+            # puo' ancora aggiungere eventi diurni rimasti e il loop
+            # riprova; nessun messaggio finche' resta vuoto. Eccezione:
+            # set parziale gia' claimato, si riprende dallo snapshot
+            # anche se la cache eventi nel frattempo si e' svuotata.
+            _daily_claim_table(c)
+            _old = _daily_claim_row(c, today) or {}
+            try:
+                _old_payload = json.loads(_old.get("payload") or "{}")
+            except Exception:
+                _old_payload = {}
+            if not (str(_old.get("state") or "") in ("failed", "sending")
+                    and isinstance(_old_payload, dict) and _old_payload.get("events")):
+                return {"ok": False, "skipped": "no_events", "events": 0, "target_date": today,
+                        "message": "Nessun evento rimasto oggi: nessun post inviato nel gruppo."}
+            _claim = _daily_claim(c, today, force=force, actor=actor, payload=_old_payload,
+                                  parts_total=int(_old.get("parts_total") or 1))
+            if not _claim:
+                return {"ok": False, "skipped": "already", "target_date": today,
+                        "message": "Post per questo giorno gia inviato o in invio: nessun doppione mandato."}
+            _payload = _old_payload; _parts = []; _extra = int(_payload.get("extra") or 0)
+            text = str(_payload.get("text") or text); n = int(_payload.get("total_events") or 0)
+        else:
+            _claim = None
+        if _claim is None:
+            _payload = {"channel": channel, "style": "elegant" if str(st.get("daily_post_style") or "neon") == "elegant" else "neon",
+                        "text": text, "events": [dict(m) for part in _parts for m in part],
+                        "part_sizes": [len(part) for part in _parts], "extra": int(_extra),
+                        "total_events": int(n)}
+        if _claim is None:
+            _claim = _daily_claim(c, today, force=force, actor=actor, payload=_payload, parts_total=len(_parts))
+        if not _claim:
             return {"ok": False, "skipped": "already", "target_date": today,
                     "message": "Post per questo giorno gia inviato o in invio: nessun doppione mandato."}
     finally: c.close()
-    _kb = _DAILY_KB
-    # foto collage tutti gli sport + didascalia modello esistente;
-    # qualsiasi problema foto -> post solo testo, mai perso
+    # Da qui conta lo snapshot del claim (retry parziale coerente).
+    _saved = _claim.get("payload") if isinstance(_claim.get("payload"), dict) else {}
+    if _saved.get("events"):
+        _payload = _saved
+        channel = str(_payload.get("channel") or channel)
+        text = str(_payload.get("text") or text)
+        _sizes = [int(x) for x in (_payload.get("part_sizes") or []) if int(x or 0) > 0]
+        _events = [dict(m) for m in (_payload.get("events") or []) if isinstance(m, dict)]
+        _parts, _pos = [], 0
+        for _size in _sizes:
+            _parts.append(_events[_pos:_pos + _size]); _pos += _size
+        if not _parts or _pos != len(_events):
+            _parts, _extra = _daily_poster_parts(_events)
+        else:
+            _extra = int(_payload.get("extra") or 0)
+        n = int(_payload.get("total_events") or len(_events))
+    _parts_total = max(1, min(_DAILY_POSTER_MAX_PARTS, int(_claim.get("parts_total") or len(_parts))))
+    _parts = _parts[:_parts_total]
+    _captions = _daily_part_captions(text, today, _parts_total)
+    _style = str(_payload.get("style") or st.get("daily_post_style") or "neon")
     _detail = {}
     _pf_ok, _pf_err, _chat = _daily_preflight(channel)
     if not _pf_ok:
         _detail = _pf_err
-        _ok = False
-    else:
-        # ID canonico dalla chat vera (username -> -100...): invio e
-        # salvataggio restano stabili anche se il gruppo cambia nome.
-        if _chat.get("id"):
-            channel = str(_chat["id"])
-        _png = _daily_collage_png(st, target_date=today)
-        _ok = _send_daily_photo(channel, _png, text, _kb, _detail=_detail) if _png else False
-        if not _ok and not (_detail or {}).get("unknown"):
-            _ok = notify_telegram(channel, text, _kb, _detail=_detail)
-    # gruppo migrato a supergruppo: Telegram da il nuovo ID, salvalo e
-    # riprova una volta da solo invece di fallire ogni giorno.
-    _mig = ((_detail or {}).get("parameters") or {}).get("migrate_to_chat_id")
-    if not _ok and _mig:
-        print(f"DAILY POST migrate {channel} -> {_mig}", flush=True)
-        channel = str(_mig)
+        _daily_claim_finish(today, _claim, "unknown" if (_detail or {}).get("unknown") else "failed")
+        _out = {"ok": False, "events": n, "channel": channel, "target_date": today,
+                "parts": _parts_total, "parts_sent": int(_claim.get("parts_sent") or 0),
+                "tg_error": _detail, "message": _daily_error_message(channel, _detail)}
+        print(f"DAILY POST FAIL chat={channel} err={_detail}", flush=True)
+        _log_event(actor, "daily_post_test_failed" if force else "daily_post_failed", f"eventi {today}: {_out['message']}")
+        return _out
+    if _chat.get("id") and str(_chat["id"]) != channel:
+        channel = str(_chat["id"]); _payload["channel"] = channel
+        _daily_claim_progress(today, _claim, payload=_payload)
         try:
-            c = db(); set_setting(c, "daily_post_channel", channel); c.commit(); c.close()
-            _cache_bust("settings")
+            c = db(); set_setting(c, "daily_post_channel", channel); c.commit(); c.close(); _cache_bust("settings")
         except Exception:
             pass
+    # Genera TUTTE le parti prima di inviare la prima: niente set
+    # iniziato e poi scoperto non generabile a meta'.
+    _pngs = []
+    for _i, _part in enumerate(_parts):
+        _pngs.append(_daily_collage_png(st, style=_style, target_date=today, now=_current,
+                                        events_override=_part, part_index=_i,
+                                        part_total=_parts_total,
+                                        extra=_extra if _i == _parts_total - 1 else 0))
+    if any(not _png for _png in _pngs):
+        # Retry automatico limitato; poi un solo testo con pulsanti
+        # (mai post perso, mai parti foto incomplete).
+        if not force and int(_claim.get("attempts") or 1) < 3 and int(_claim.get("parts_sent") or 0) == 0:
+            _daily_claim_finish(today, _claim, "failed")
+            return {"ok": False, "skipped": "poster_retry", "events": n, "target_date": today,
+                    "parts": _parts_total, "parts_sent": 0,
+                    "message": "Locandina non generata: riprovo automaticamente."}
+        if int(_claim.get("parts_sent") or 0) > 0:
+            _daily_claim_finish(today, _claim, "failed")
+            return {"ok": False, "skipped": "poster_retry", "events": n, "target_date": today,
+                    "parts": _parts_total, "parts_sent": int(_claim.get("parts_sent") or 0),
+                    "message": "Parte locandina non generata: riprendo dalle parti mancanti."}
+        _pngs = [None]; _parts_total = 1; _captions = [text]
+    _ok = True; _unknown = False
+    for _i in range(int(_claim.get("parts_sent") or 0), _parts_total):
+        if not _daily_claim_progress(today, _claim, part_inflight=_i):
+            _ok = False; _unknown = True
+            _detail = {"code": None, "description": "progresso claim non salvato", "parameters": {}, "unknown": True}
+            break
         _detail = {}
-        _png = _daily_collage_png(st, target_date=today)
-        _ok = _send_daily_photo(channel, _png, text, _kb, _detail=_detail) if _png else False
-        if not _ok and not (_detail or {}).get("unknown"):
-            _ok = notify_telegram(channel, text, _kb, _detail=_detail)
-    # fg chiusura claim: sent blocca i doppioni; failed certo si puo'
-    # riprovare al prossimo giro; unknown resta bloccato (Telegram
-    # potrebbe averlo ricevuto: mai rimandare alla cieca).
+        _sent = _send_daily_photo(channel, _pngs[_i], _captions[_i], _DAILY_KB, _detail=_detail) if _pngs[_i] else False
+        if not _sent and not _pngs[_i] and not (_detail or {}).get("unknown"):
+            _sent = notify_telegram(channel, _captions[_i], _DAILY_KB, _detail=_detail)
+        _mig = ((_detail or {}).get("parameters") or {}).get("migrate_to_chat_id")
+        if not _sent and _mig and not (_detail or {}).get("unknown"):
+            print(f"DAILY POST migrate {channel} -> {_mig}", flush=True)
+            channel = str(_mig); _payload["channel"] = channel
+            _daily_claim_progress(today, _claim, payload=_payload)
+            try:
+                c = db(); set_setting(c, "daily_post_channel", channel); c.commit(); c.close(); _cache_bust("settings")
+            except Exception:
+                pass
+            _detail = {}
+            _sent = _send_daily_photo(channel, _pngs[_i], _captions[_i], _DAILY_KB, _detail=_detail) if _pngs[_i] else False
+            if not _sent and not _pngs[_i] and not (_detail or {}).get("unknown"):
+                _sent = notify_telegram(channel, _captions[_i], _DAILY_KB, _detail=_detail)
+        if not _sent:
+            _ok = False; _unknown = bool((_detail or {}).get("unknown"))
+            break
+        if not _daily_claim_progress(today, _claim, parts_sent=_i + 1, part_inflight=-1):
+            _ok = False; _unknown = True
+            _detail = {"code": None, "description": "parte inviata ma progresso non salvato", "parameters": {}, "unknown": True}
+            break
     if _ok:
-        _daily_claim_finish(today, _claim_ts, "sent")
-    elif (_detail or {}).get("unknown"):
-        _daily_claim_finish(today, _claim_ts, "unknown")
+        _daily_claim_finish(today, _claim, "sent")
+    elif _unknown:
+        _daily_claim_finish(today, _claim, "unknown")
     else:
-        _daily_claim_finish(today, _claim_ts, "failed")
-    _out = {"ok": bool(_ok), "events": n, "channel": channel, "target_date": today}
+        # fallimento certo: parts_sent resta, il prossimo giro riprende
+        _daily_claim_progress(today, _claim, part_inflight=-1)
+        _daily_claim_finish(today, _claim, "failed")
+    _out = {"ok": bool(_ok), "events": n, "channel": channel, "target_date": today,
+            "parts": _parts_total, "parts_sent": int(_claim.get("parts_sent") or 0)}
     if not _ok:
         _out["tg_error"] = _detail
         _out["message"] = _daily_error_message(channel, _detail)
-        print(f"DAILY POST FAIL chat={channel} err={_detail}", flush=True)
+        print(f"DAILY POST FAIL chat={channel} parts={_out['parts_sent']}/{_parts_total} err={_detail}", flush=True)
         _log_event(actor, "daily_post_test_failed" if force else "daily_post_failed", f"eventi {today}: {_out['message']}")
     else:
-        print(f"DAILY POST OK chat={channel} events={n}", flush=True)
-        _log_event(actor, "daily_post_test" if force else "daily_post_sent", f"eventi {today} · {n} eventi · stile {st.get('daily_post_style') or 'neon'}")
+        print(f"DAILY POST OK chat={channel} events={n} parts={_parts_total}", flush=True)
+        _log_event(actor, "daily_post_test" if force else "daily_post_sent",
+                   f"eventi {today} · {n} eventi · {_parts_total} post · stile {_style}")
     return _out
 
 
-def _send_daily_post(force=False, target_date=None, actor="sistema"):
-    # fg: stesso processo, un invio alla volta (doppio tocco Admin o
-    # loop sovrapposto). Tra istanze decide il claim atomico su DB.
+def _send_daily_post(force=False, target_date=None, actor="sistema", now=None):
+    # gl: stesso processo, un set alla volta. Tra istanze/riavvii
+    # decide il claim atomico con progresso parti su DB.
     if not _daily_post_lock.acquire(blocking=False):
         return {"ok": False, "skipped": "already_sending",
                 "message": "Post giornaliero gia in invio: attendi qualche secondo."}
     try:
-        return _send_daily_post_inner(force=force, target_date=target_date, actor=actor)
+        return _send_daily_post_inner(force=force, target_date=target_date, actor=actor, now=now)
     finally:
         _daily_post_lock.release()
 
@@ -30471,20 +31032,34 @@ def admin_daily_post_preview(body: dict = None, authorization: Optional[str] = H
     # fg: anteprima sempre degli eventi di OGGI (invio stesso giorno,
     # dicitura "per oggi"); domani si vedra' domani mattina.
     _target = _today.isoformat()
-    text, n = _daily_post_text(st, template_override=tpl or None, target_date=_target)
+    text, n = _daily_post_text(st, template_override=tpl or None, target_date=_target, now=_now)
+    _ms, _tdt, _tz2 = _daily_events(st, _target, now=_now)
+    _parts, _extra = _daily_poster_parts(_ms)
+    _captions = _daily_part_captions(text, _target, len(_parts) or 1)
     # anteprima in testo semplice per Admin (niente tag)
     import re as _re
     plain = _re.sub(r"</?b>", "", text)
+    _plain_captions = [_re.sub(r"</?b>", "", _cap) for _cap in _captions]
     import base64 as _b64
-    _imgs = {}
+    _imgs = {}; _img_parts = {}
     for _sty in ("neon", "elegant"):
-        _png = _daily_collage_png(st, style=_sty, target_date=_target)
-        if _png: _imgs[_sty] = "data:image/png;base64," + _b64.b64encode(_png).decode()
+        _list = []
+        for _i, _part in enumerate(_parts):
+            _png = _daily_collage_png(st, style=_sty, target_date=_target, now=_now,
+                                      events_override=_part, part_index=_i,
+                                      part_total=len(_parts),
+                                      extra=_extra if _i == len(_parts) - 1 else 0)
+            if _png: _list.append("data:image/png;base64," + _b64.b64encode(_png).decode())
+        if _list:
+            _img_parts[_sty] = _list; _imgs[_sty] = _list[0]
     _sched = [{"target_date": _sc["target_date"], "due": _sc["due"].strftime("%d/%m %H:%M"),
                "first": _sc["first"].strftime("%H:%M") if _sc["first"] else "",
-               "events": _sc["events"], "lead_hours": _sc["lead_hours"]} for _sc in _sched_raw]
+               "events": _sc["events"], "parts": _sc.get("parts", 0),
+               "part_sizes": _sc.get("part_sizes", []), "lead_hours": _sc["lead_hours"]} for _sc in _sched_raw]
     _td = _dt.date.fromisoformat(_target)
-    return {"ok": True, "events": n, "text": plain, "photo": bool(_imgs), "images": _imgs,
+    return {"ok": True, "events": n, "text": plain, "captions": _plain_captions,
+            "parts": len(_parts), "part_sizes": [len(_p) for _p in _parts], "extra": _extra,
+            "photo": bool(_imgs), "images": _imgs, "image_parts": _img_parts,
             "style": str(st.get("daily_post_style") or "neon"), "schedule": _sched,
             "target_date": _target, "target_date_it": _td.strftime("%d/%m/%Y"),
             "day_label": "oggi",
@@ -30522,26 +31097,48 @@ def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Head
 
 def _daily_post_loop():
     while True:
+        _sleep = 600
         try:
             c = db(); st = get_settings(c); c.close()
             if str(st.get("daily_post_enabled") or "0") == "1" and str(st.get("daily_post_channel") or "").strip():
-                import datetime as _dt
-                tz = _rome_tz(); now = _dt.datetime.now(tz)
-                # fg: UN invio al giorno, stesso giorno, prima del
-                # primo evento; claim persistito blocca i doppioni
-                # anche tra riavvii/istanze. Mai target domani.
-                _due = [_sc for _sc in _daily_schedule(st, now)
-                        if now >= _sc["due"] and _sc["events"] > 0
-                        and _sc["target_date"] == now.date().isoformat()
-                        and str(st.get("daily_post_last_date") or "") < _sc["target_date"]]
-                if _due:
-                    # ft: poster mai con cache pre-ufficiali se dovuto
-                    if _matches_official_due(st):
-                        _matches_official_refresh(reason="daily_post")
-                    _send_daily_post(force=False, target_date=_due[0]["target_date"])
+                _now, _tz = _daily_now()
+                _today = _now.date().isoformat()
+                if str(st.get("daily_post_last_date") or "") < _today:
+                    _sc = _daily_schedule(st, _now)[0]
+                    # gl: sveglia puntuale al due (max 10m), cosi'
+                    # anche un primo evento alle 07:00 viene preceduto.
+                    _sleep = max(30, min(600, int((_sc["due"] - _now).total_seconds()) + 2)) if _now < _sc["due"] else 300
+                    # gl: prima delle 07:00/due niente invio notturno.
+                    # A due raggiunto, refresh ufficiali anche se la
+                    # cache e' vuota o ha solo eventi notturni passati:
+                    # un refresh tardivo puo' aggiungere gli eventi
+                    # diurni rimasti. Poi ricalcola da settings fresche.
+                    if _now >= _sc["due"]:
+                        if _matches_official_due(st):
+                            _matches_official_refresh(reason="daily_post")
+                            c = db(); st = get_settings(c); c.close()
+                            _now, _tz = _daily_now()
+                            _sc = _daily_schedule(st, _now)[0]
+                        # events=0: nessun claim, si riprova al prossimo
+                        # giro (refresh tardivo). events>0 e due passato
+                        # dopo restart/deploy: recupero immediato.
+                        # Claim failed/parziale: _send riprende lo
+                        # snapshot dalle parti mancanti, senza doppioni.
+                        if _now >= _sc["due"] and _sc["events"] > 0:
+                            _send_daily_post(force=False, target_date=_today, now=_now)
+                        elif _sc["events"] == 0:
+                            # set parziale gia' claimato ma eventi cache
+                            # spariti: lascia che il claim snapshot riprenda
+                            try:
+                                c = db(); _daily_claim_table(c)
+                                _row = _daily_claim_row(c, _today); c.close()
+                                if _row and str(_row.get("state") or "") == "failed" and int(_row.get("parts_sent") or 0) > 0:
+                                    _send_daily_post(force=False, target_date=_today, now=_now)
+                            except Exception:
+                                pass
         except Exception:
             pass
-        time.sleep(600)
+        time.sleep(_sleep)
 
 @app.get("/api/broadcast/segments")
 def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -30816,7 +31413,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214gk): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214gl): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -31723,7 +32320,7 @@ def _dash_empty():
             "revenue_30d": 0, "revenue_prev_30d": 0,
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
-            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gk", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0, "version": "20261214gl", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -31735,7 +32332,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214gk"
+    out["version"] = "20261214gl"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -31880,7 +32477,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214gk", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214gl", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
