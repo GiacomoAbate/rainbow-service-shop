@@ -4651,7 +4651,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214hh"
+_REF_CARD_VERSION = "20261214hi"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4902,7 +4902,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214hh): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214hi): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4953,10 +4953,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214hh): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214hi): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214hh): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214hi): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -11283,7 +11283,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214hh", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214hi", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -35780,7 +35780,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214hh): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214hi): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -35811,6 +35811,25 @@ def _customers_load(admin=None):
     # niente azioni che richiedono una scheda cliente vera.
     _people = _canonical_people(c)
     _counts = _people_counts(_people)
+    # hi: niente N+1. Prima get_settings (scan completo) e
+    # prev_identities giravano per ogni persona: con 50 utenti su Neon
+    # la lista fresca superava il timeout, i filtri sembravano morti e
+    # restava in vista la copia vecchia (Clienti 3 contro 2 Dashboard).
+    _st = get_settings(c)
+    _prev_map = {}
+    _tids = [str(x["telegram_id"]) for x in _people if x["telegram_id"]]
+    if _tids:
+        try:
+            for _r in c.execute(
+                    "SELECT telegram_id, field, old_value FROM identity_history "
+                    "WHERE telegram_id IN (%s) AND old_value IS NOT NULL AND old_value<>'' ORDER BY id DESC"
+                    % ",".join("?" * len(_tids)), tuple(_tids)).fetchall():
+                _lst = _prev_map.setdefault(str(_r["telegram_id"]), [])
+                _v = ("@" + _r["old_value"]) if _r["field"] == "username" else _r["old_value"]
+                if _v not in _lst and len(_lst) < 3:
+                    _lst.append(_v)
+        except Exception:
+            _prev_map = {}
     for person in _people:
         r = person["customer"]
         if r is None:
@@ -35839,16 +35858,17 @@ def _customers_load(admin=None):
             else:
                 d["tags"] = _parse_tags(d.get("tags"))
         # VIP dalla spesa canonica (duplicati inclusi), override invariato.
-        _st = get_settings(c)
         lvl = _canonical_vip_level({**person, "vip_override": d.get("vip_override")}, _st)
         pct = _vip_pct_for_level(lvl, _st)
         d["vip_level"] = lvl; d["vip_pct"] = pct
         d["spent_cents"] = person["spent_cents"]
         d["orders_count"] = person["orders_count"]
         d["last_order_at"] = person["last_order_at"]
-        d["username"] = person["username"]; d["prev_identities"] = []
-        if person["telegram_id"]:
-            d["prev_identities"] = prev_identities(c, person["telegram_id"])
+        d["username"] = person["username"]
+        d["prev_identities"] = _prev_map.get(str(person["telegram_id"] or ""), [])
+        # hi: il filtro Clienti usa questo flag canonico del server,
+        # mai una deduzione locale dagli ordini.
+        d["is_buyer"] = 1 if person["buyer"] else 0
         if not _own:
             # Saldi, note private, VIP, spesa e crediti pannello sono dati
             # del proprietario: non viaggiano verso gli aiutanti.
@@ -35887,7 +35907,7 @@ def _customers_load(admin=None):
                                "vip_override": None, "admin_note": "", "tags": [],
                                "created_at": 0, "bot_only": 1, "is_owner": 1,
                                "not_counted": 1, "vip_level": "Bronze", "vip_pct": 0,
-                               "spent_cents": 0, "orders_count": 0,
+                               "spent_cents": 0, "orders_count": 0, "is_buyer": 0,
                                "last_order_at": 0, "prev_identities": []})
         except Exception:
             pass
@@ -36696,7 +36716,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hh", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hi", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -36708,7 +36728,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214hh"
+    out["version"] = "20261214hi"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -36731,7 +36751,9 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
             _v = _dashboard_load(); _resp_cache["dashboard"] = (time.time(), _v)
             return _dash_fresh(_v)
         except Exception:
-            return _dash_fresh(_swr_last("dashboard", _dash_empty()))
+            _last = dict(_swr_last("dashboard", _dash_empty()) or {})
+            _last["stale"] = 1  # hi: mai numeri vecchi spacciati per veri
+            return _dash_fresh(_last)
     # La Dashboard risponde sempre entro pochi secondi: se il database si
     # inceppa, serve l'ultima copia nota (o zeri) invece di far aspettare.
     try:
@@ -36862,7 +36884,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214hh", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214hi", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
