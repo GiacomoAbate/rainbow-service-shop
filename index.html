@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214hm">
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214hn">
 <title>Rainbow Service Shop</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
@@ -563,7 +563,42 @@ body.light .minitials,body.light .evlogo-init{background:#f3eee1;color:#1d1a13}
 @media (max-width:390px){.grid{grid-template-columns:repeat(auto-fill,minmax(142px,1fr))}.evgrid{grid-template-columns:1fr 1fr}}
 /* gs: Oggi agganciato sotto header compatto reale, niente fascia abbassata/sovrapposizione. */
 #evList .mday{top:var(--ev-sticky-top,64px)!important;margin-top:0!important;padding:7px 6px 6px!important;scroll-margin-top:calc(var(--ev-sticky-top,64px) + 6px)!important}
-</style></head><body><script>try{var _t=localStorage.getItem('shop_theme'); if(!_t&&window.Telegram&&Telegram.WebApp)_t=Telegram.WebApp.colorScheme; if(_t==='light')document.body.classList.add('light');}catch(e){}</script>
+
+/* hn: audit grafica/dettagli entrambi i temi, controlli fermi.
+   Placeholder leggibili (prima contrasto 3.4 scuro / 2.7 chiaro),
+   focus tastiera visibile anche su input/ricerca (outline:none
+   vinceva per specificita), controlli nativi coerenti col tema,
+   toast/placeholder/avatar chiari in tema chiaro, target 44px
+   dove non sposta layout stabiliti, niente scroll fluido con
+   movimento ridotto, niente zoom testo iOS in orizzontale. */
+:root{color-scheme:dark}
+body.light{color-scheme:light}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scrollbar-width:thin;scrollbar-color:#3a3a4d transparent}
+html:has(body.light){scrollbar-color:#d8cdb0 transparent}
+body{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+input::placeholder,textarea::placeholder{color:#8f8fa8;opacity:1}
+body.light input::placeholder,body.light textarea::placeholder{color:#7a6f57;opacity:1}
+input:focus-visible,select:focus-visible,textarea:focus-visible,.searchwrap input:focus-visible{outline:3px solid var(--gold)!important;outline-offset:2px}
+input[type=checkbox],input[type=radio]{accent-color:var(--gold)}
+.chk input[type=checkbox]{width:20px;height:20px;flex:none}
+textarea{resize:vertical}
+button:disabled{cursor:not-allowed}
+button:disabled:active{transform:none;opacity:.5}
+.mchip:disabled{cursor:not-allowed}
+::selection{color:inherit}
+body.light #msg .toast-ok{background:#e2f6e9;color:#14532d;border-color:#2e9e5b}
+body.light #msg .toast-err{background:#fdecea;color:#7a1f1a;border-color:#d64541}
+body.light .ph,body.light .citem .phm{background:radial-gradient(220px 120px at 50% 30%,rgba(217,154,43,.20),transparent 70%),linear-gradient(160deg,#f6e7c3,#fbf7ec)}
+body.light .avc{background:linear-gradient(135deg,#f6e7c3,#efe3c2);color:#8a6414}
+.stepper button{width:44px;height:44px}
+.faq summary{min-height:44px}
+#themeBtn,.pill{min-height:44px}
+#themeBtn{display:inline-flex;align-items:center;justify-content:center}
+.logdet{min-height:40px}
+#msg .toast,.mbox p,.mbox h3{overflow-wrap:anywhere}
+#detailBox,.modal{overscroll-behavior:contain}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style></head><body><script>try{var _t=localStorage.getItem('shop_theme'); if(!_t&&window.Telegram&&Telegram.WebApp)_t=Telegram.WebApp.colorScheme; if(_t==='light'){document.body.classList.add('light');var _m=document.querySelector('meta[name="theme-color"]');if(_m)_m.setAttribute('content','#faf7f0');}}catch(e){}</script>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);color:#f5f5f8;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
  <h1 id="splashTitle" style="font-size:30px;margin:14px 0 6px;color:#f5f5f8">Benvenuto!</h1>
@@ -650,7 +685,7 @@ body.light .minitials,body.light .evlogo-init{background:#f3eee1;color:#1d1a13}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214hm';sc.src='/static/shop.js?v=20261214hm';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214hn';sc.src='/static/shop.js?v=20261214hn';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Dettagli" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="cmTitle" aria-describedby="cmText" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 <input type="file" id="proofFile" accept="image/*" style="display:none" onchange="if(this.files[0])uploadProof(this.files[0]); this.value='';">
 </body></html>
