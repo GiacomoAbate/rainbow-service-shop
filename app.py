@@ -136,6 +136,17 @@ def _cached(key, ttl, fn):
 _last_mutation = [0.0]
 _last_request = [0.0]
 _broadcast_wake = threading.Event()
+# hk: Neon free sospende dopo ~5 min senza query; ogni risveglio costa
+# quel tail. Niente poll continui: wake su evento + fallback orario
+# coalescente, scadenze reali precise.
+_order_bot_sync_wake = threading.Event()
+_event_reminder_wake = threading.Event()
+_daily_post_wake = threading.Event()
+_ORDER_BOT_SYNC_NEXT = [0]
+_EVENT_REMINDER_NEXT = [0]
+def _wake_later(event, delay=3.0):
+    try: threading.Timer(delay, event.set).start()
+    except Exception: event.set()
 def _note_activity():
     _last_request[0] = time.time()
 def _idle_seconds():
@@ -150,11 +161,11 @@ def _seconds_to_next_boundary(period=1800, offset=0, now=None):
     return max(5.0, period - _r)
 def _expiry_sleep_seconds(next_expiry=None, next_digest=None):
     """Cadenza expiry_job: 60s con traffico recente (prontezza ordini e
-    scadenze), da idle risveglio coalescente ogni ~30 min ma mai oltre
+    scadenze), da idle risveglio coalescente ogni ~60 min ma mai oltre
     la prossima scadenza servizio/prova ne oltre le 09:00 del digest."""
     if _idle_seconds() < 300:
         return 60
-    _sleep = _seconds_to_next_boundary(1800, 0)
+    _sleep = _seconds_to_next_boundary(3600, 0)
     _now = time.time()
     for _t in (next_expiry, next_digest):
         if _t and _t > _now:
@@ -1846,6 +1857,7 @@ def _queue_order_bot_sync(c, oid, old_status, new_status, actor):
         _order_bot_tables(c)
         cur = c.execute("INSERT INTO order_bot_sync(order_id,old_status,new_status,actor,created_at) VALUES(?,?,?,?,?)",
                         (int(oid), _canonical_order_status(old_status) if old_status else "", _canonical_order_status(new_status), str(actor or ""), int(time.time())))
+        _order_bot_sync_wake.set(); _wake_later(_order_bot_sync_wake)
         return cur.lastrowid
     except Exception:
         return None
@@ -1860,8 +1872,14 @@ def _process_order_bot_syncs(job_id=None, order_id=None, limit=20):
         if job_id: q += " AND id=?"; args.append(int(job_id))
         if order_id: q += " AND order_id=?"; args.append(int(order_id))
         jobs = c.execute(q + " ORDER BY id LIMIT ?", (*args, int(limit))).fetchall()
+        try:
+            _nx = c.execute("SELECT MIN(claim_until) m FROM order_bot_sync WHERE done_at=0").fetchone()
+            _ORDER_BOT_SYNC_NEXT[0] = int(_nx["m"] or 0) if _nx else 0
+        except Exception:
+            pass
         c.commit(); c.close()
     except Exception:
+        _ORDER_BOT_SYNC_NEXT[0] = int(time.time()) + 900
         return False
     for job in jobs:
         try:
@@ -1877,17 +1895,29 @@ def _process_order_bot_syncs(job_id=None, order_id=None, limit=20):
             else:
                 done_all = False
                 back = min(900, 60 * max(1, int(job["attempts"] or 0) + 1))
+                _ORDER_BOT_SYNC_NEXT[0] = int(time.time()) + back
                 c.execute("UPDATE order_bot_sync SET claim_until=? WHERE id=?", (int(time.time()) + back, int(job["id"])))
             c.commit(); c.close()
         except Exception:
             done_all = False
     return done_all
 
+def _order_bot_sync_sleep_seconds(now=None):
+    _now = time.time() if now is None else now
+    _next = int(_ORDER_BOT_SYNC_NEXT[0] or 0)
+    if _next > _now:
+        return max(5.0, min(3600.0, _next - _now + 2))
+    if _next:
+        return 5.0
+    if _idle_seconds() < 300:
+        return 45.0
+    return _seconds_to_next_boundary(3600, 10, now=_now)
 def _order_bot_sync_loop():
     while True:
         try: _process_order_bot_syncs(limit=20)
         except BaseException: pass
-        time.sleep(45)
+        _order_bot_sync_wake.wait(timeout=_order_bot_sync_sleep_seconds())
+        _order_bot_sync_wake.clear()
 
 def eur_fmt(cents):
     return f"€{cents/100:.2f}".replace(".", ",")
@@ -3400,14 +3430,14 @@ def broadcast_job():
             c.close()
         except Exception: pass
         # Neon: con traffico controllo ogni 60s; da idle dormo fino al
-        # prossimo invio programmato (preciso) o al confine dei 30 min.
+        # prossimo invio programmato (preciso) o al confine orario.
         # La creazione di un broadcast sveglia subito il job.
         if _idle_seconds() < 300:
             _sleep = 60
         elif _next_send:
-            _sleep = min(_seconds_to_next_boundary(1800, 20), max(20.0, _next_send - time.time()))
+            _sleep = min(_seconds_to_next_boundary(3600, 20), max(20.0, _next_send - time.time()))
         else:
-            _sleep = _seconds_to_next_boundary(1800, 20)
+            _sleep = _seconds_to_next_boundary(3600, 20)
         _broadcast_wake.wait(timeout=_sleep); _broadcast_wake.clear()
 
 def _is_buyer(c, customer_id):
@@ -3688,11 +3718,11 @@ def expiry_job():
 def health_watchdog():
     fails = 0; last_alert = 0; _last_check = 0.0
     while True:
-        # Controllo DB ogni 5 min con traffico, ogni ~30 min da idle
+        # Controllo DB ogni 5 min con traffico, ogni ~60 min da idle
         # (coalescente con gli altri job): un SELECT 1 ogni 5 min da solo
         # impedirebbe a Neon di sospendersi mai.
         time.sleep(30)
-        _due_in = 300 if _idle_seconds() < 300 else 1800
+        _due_in = 300 if _idle_seconds() < 300 else 3600
         if time.time() - _last_check < _due_in:
             continue
         _last_check = time.time()
@@ -3912,7 +3942,7 @@ def backup_job():
                 _sleep = min(6 * 3600, max(300, 86400 - (int(time.time()) - int(row["m"]))))
             c.close()
         except Exception:
-            _sleep = 1800
+            _sleep = _seconds_to_next_boundary(3600, 50)
         time.sleep(_sleep)
 
 @app.on_event("startup")
@@ -4651,7 +4681,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214hj"
+_REF_CARD_VERSION = "20261214hk"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4902,7 +4932,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214hj): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214hk): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4953,10 +4983,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214hj): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214hk): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214hj): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214hk): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5097,9 +5127,10 @@ def health():
     # Un singolo ping lento non dichiara il database giu: servono 2 fallimenti
     # consecutivi (ping fino a 4s), e un fallimento si ricontrolla dopo 5s
     # invece di restare in cache 30s.
-    # Da idle la cache health dura 10 min: un monitor esterno che chiama
+    # Da idle la cache health dura 60 min: un monitor esterno che chiama
     # /api/health ogni minuto non deve tenere sveglio Neon da solo.
-    _ttl = (30 if _idle_seconds() < 300 else 600) if _health_cache[1] else 5
+    # /api/ping resta il keepalive senza database.
+    _ttl = (30 if _idle_seconds() < 300 else 3600) if _health_cache[1] else 5
     if time.time() - _health_cache[0] > _ttl:
         ok = True
         try:
@@ -10556,7 +10587,7 @@ def _matches_horizon_refresh(force=False):
             c.commit(); c.close()
         except Exception:
             return (-1, remaining or 1)
-        _cache_bust("settings")
+        _cache_bust("settings"); _daily_post_wake.set()
         return (len(merged), remaining + (1000 if thr else 0))
     finally:
         _matches_refresh_lock.release()
@@ -10628,7 +10659,7 @@ def _matches_official_refresh(force=False, reason="schedule"):
         except Exception:
             print("PARTITE UFFICIALI: salvataggio fallito (%s)" % reason, flush=True)
             return (-1, len(failed) or 1)
-        _cache_bust("settings")
+        _cache_bust("settings"); _daily_post_wake.set()
         if str(st.get("matches_audit_day") or "") != _audit["day"]:
             _log_event("sistema", "events_audit", _audit["summary"])
         return (len(official), len(failed))
@@ -10928,7 +10959,7 @@ def _matches_auto_refresh_inner(force=False, include_official=True):
     except Exception:
         print("PARTITE AUTO: ok %d/%d eventi %d fallite: %s -> salvataggio fallito" % (ok_n, len(_MATCH_LEAGUES), len(fresh), fail_txt), flush=True)
         return (-1, len(failed))
-    _cache_bust("settings")
+    _cache_bust("settings"); _daily_post_wake.set()
     _counts={}
     for m in merged: _counts[m["comp"]]=_counts.get(m["comp"],0)+1
     print("PARTITE AUTO conteggi: " + ",".join("%s=%d"%(k,_counts[k]) for k in sorted(_counts)), flush=True)
@@ -10946,7 +10977,11 @@ def _matches_auto_loop():
     force = False; _backoff = 900; _off_backoff = _MATCHES_OFFICIAL_RETRY
     _tsdb_wait_until = 0
     while True:
-        wait = 1800
+        # hk: niente giro DB ogni 30 min se tutto e' a posto; finestra
+        # oraria coalescente. Orizzonte incompleto: 5 min con traffico,
+        # 15 min da idle (Neon si sospende tra un giro e l'altro).
+        wait = _seconds_to_next_boundary(3600, 25)
+        _hz_wait = 300 if _idle_seconds() < 300 else 900
         try:
             _off_saved, _off_failed = _matches_official_refresh(reason="loop")
             if _off_saved < 0 or _off_failed:
@@ -10962,7 +10997,7 @@ def _matches_auto_loop():
                     _tsdb_wait_until = max(_tsdb_wait_until, time.time() + _MATCHES_429_WAIT)
                     wait = min(wait, 900)  # gp: orizzonte riprova in 15m, auto resta in breaker 1h
                 elif _hz_left:
-                    wait = min(wait, _MATCHES_HORIZON_RETRY)
+                    wait = min(wait, _hz_wait)
             except BaseException:
                 pass
             if time.time() >= _tsdb_wait_until:
@@ -10980,7 +11015,7 @@ def _matches_auto_loop():
                         _c9 = db(); _st9 = get_settings(_c9); _c9.close()
                         _ev9 = json.loads(_st9.get("matches_auto_json") or "[]")
                         if _matches_coverage_state(_st9, _ev9 if isinstance(_ev9, list) else [])["remaining"]:
-                            wait = min(wait, _MATCHES_HORIZON_RETRY)
+                            wait = min(wait, _hz_wait)
                     except Exception:
                         pass
             else:
@@ -11283,7 +11318,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214hj", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214hk", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -11366,6 +11401,8 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
                "daily_post_lead_hours", "daily_post_style"):
         if _k in data and str(_st_saved.get(_k) or "") != str(data[_k] or ""):
             raise HTTPException(503, f"Salvataggio post giornaliero non confermato ({_k}): riprova")
+    if any(_k.startswith("daily_post_") or _k.startswith("matches_") for _k in data):
+        _daily_post_wake.set()
     if any(_k.startswith("daily_post_") for _k in data):
         try: _daily_post_observe(_daily_post_status(_st_saved))
         except Exception: pass
@@ -11799,6 +11836,7 @@ def event_reminder_toggle(body: EventReminderIn, x_telegram_init_data: Optional[
         ex = c.execute("SELECT id, sent FROM event_reminders WHERE telegram_id=? AND ts=? AND teams=?", (tid, ts, teams)).fetchone()
         if ex and not int(ex["sent"] or 0):
             c.execute("DELETE FROM event_reminders WHERE id=?", (ex["id"],)); c.commit()
+            _event_reminder_wake.set()
             return {"ok": True, "on": False}
         if ex:
             c.execute("DELETE FROM event_reminders WHERE id=?", (ex["id"],))
@@ -11809,6 +11847,7 @@ def event_reminder_toggle(body: EventReminderIn, x_telegram_init_data: Optional[
             c.commit(); raise HTTPException(400, "Hai già 20 promemoria attivi: rimuovine uno prima")
         c.execute("INSERT INTO event_reminders(telegram_id,ts,teams,comp,sport,created_at) VALUES(?,?,?,?,?,?)", (tid, ts, teams, comp, sport, now))
         c.commit()
+        _event_reminder_wake.set()
         return {"ok": True, "on": True}
     finally:
         c.close()
@@ -11817,11 +11856,13 @@ _SPORT_IC = dict(_SPORT_ICON)
 def _event_reminders_run(now=None):
     """Invia i promemoria evento 15 min prima dell'inizio. Claim atomico
     sent=0->1 prima dell'invio: nessun doppio invio tra riavvii."""
-    now = int(now or time.time()); sent_n = 0
+    now = int(now or time.time()); sent_n = 0; _retry_at = 0
     c = db()
     try:
         c.execute("DELETE FROM event_reminders WHERE ts<?", (now - 86400,))
         rows = c.execute("SELECT er.*, cu.lang clang, COALESCE(cu.blocked,0) blocked FROM event_reminders er LEFT JOIN customers cu ON cu.telegram_id=er.telegram_id WHERE er.sent=0 AND er.ts<=? AND er.ts>? ORDER BY er.ts LIMIT 100", (now + 900, now - 1800)).fetchall()
+        _nx = c.execute("SELECT MIN(ts) m FROM event_reminders WHERE sent=0 AND ts>?", (now - 1800,)).fetchone()
+        _EVENT_REMINDER_NEXT[0] = int(_nx["m"] or 0) if _nx else 0
         c.commit()
     finally:
         c.close()
@@ -11846,9 +11887,23 @@ def _event_reminders_run(now=None):
         if notify_telegram(r["telegram_id"], msg):
             sent_n += 1
         elif int(r["ts"]) > now + 120:
+            _retry_at = now + 60
             c = db(); c.execute("UPDATE event_reminders SET sent=0 WHERE id=?", (r["id"],)); c.commit(); c.close()
+    if _retry_at:
+        _EVENT_REMINDER_NEXT[0] = _retry_at
     if sent_n: _log_event("sistema", "event_reminders_sent", f"{sent_n} promemoria evento inviati")
     return sent_n
+
+def _event_reminder_sleep_seconds(now=None):
+    _now = time.time() if now is None else now
+    _next = int(_EVENT_REMINDER_NEXT[0] or 0)
+    if _next:
+        # _next e' l'inizio evento (o retry): sveglia 15 min prima.
+        _due = _next - 900 if _next > _now + 900 else _next
+        if _due > _now:
+            return max(5.0, min(3600.0, _due - _now + 2))
+        return 5.0
+    return _seconds_to_next_boundary(3600, 15, now=_now)
 
 def _event_reminder_loop():
     time.sleep(20)
@@ -11856,8 +11911,9 @@ def _event_reminder_loop():
         try:
             _event_reminders_run()
         except BaseException:
-            pass
-        time.sleep(60)
+            _EVENT_REMINDER_NEXT[0] = int(time.time()) + 960
+        _event_reminder_wake.wait(timeout=_event_reminder_sleep_seconds())
+        _event_reminder_wake.clear()
 
 class TrialIn(BaseModel):
     product_id: int
@@ -35380,7 +35436,7 @@ def admin_daily_post_test(body: dict = None, authorization: Optional[str] = Head
             for _k, _v in _upd.items():
                 set_setting(c, _k, _v)
             c.commit(); c.close()
-        _db_retry(_save_upd); _cache_bust("settings")
+        _db_retry(_save_upd); _cache_bust("settings"); _daily_post_wake.set()
     if _upd:
         _log_event(admin["username"], "daily_post_config", "configurazione post giornaliero aggiornata: " + ", ".join(sorted(_upd.keys())))
     print(f"DAILY POST TEST requested by {admin['username']}", flush=True)
@@ -35422,7 +35478,7 @@ def _daily_prewarm_async(st,now=None):
     """gt: loghi+locandine pronti prima del dovuto/Admin, single-flight 8m."""
     if str((st or {}).get("daily_post_enabled") or "0")!="1":return False
     _now=time.time()
-    if _DAILY_PREWARM["running"] or _now-_DAILY_PREWARM["at"]<240:return False  # gw 4m
+    if _DAILY_PREWARM["running"] or _now-_DAILY_PREWARM["at"]<600:return False  # hk 10m: niente render/DB a raffica
     _DAILY_PREWARM.update({"at":_now,"running":True})
     def _run():
         try:
@@ -35441,6 +35497,37 @@ def _daily_prewarm_async(st,now=None):
         finally:_DAILY_PREWARM["running"]=False
     threading.Thread(target=_run,daemon=True,name="daily-prewarm").start();return True
 
+def _daily_tick_sleep(status, now_dt):
+    """hk: prossimo tick senza svegliare Neon ogni 5-10 min tutto il
+    giorno. Prewarm a dovuto-15m, invio preciso al dovuto, fallback
+    orario; config/eventi nuovi svegliano subito (_daily_post_wake).
+    failed/sending restano a 5 min (recupero attivo)."""
+    import datetime as _dt
+    _reason = str((status or {}).get("reason") or "")
+    if _reason in ("failed_retry", "sending"):
+        return 300
+    try:
+        _due = _dt.datetime.fromisoformat(str(status.get("due") or ""))
+    except Exception:
+        return 3600
+    _sec = (_due - now_dt).total_seconds()
+    if _sec > 900:
+        return int(max(60, min(3600, _sec - 900)))
+    if _sec > 0:
+        return int(max(30, _sec + 2))
+    # Dopo il dovuto: prossimo target in schedule, altrimenti orario.
+    for _item in (status.get("schedule") or []):
+        try:
+            _nd = _dt.datetime.fromisoformat(str(_item.get("due") or ""))
+        except Exception:
+            continue
+        _nsec = (_nd - now_dt).total_seconds()
+        if _nsec > 900:
+            return int(max(300, min(3600, _nsec - 900)))
+        if _nsec > 0:
+            return int(max(30, _nsec + 2))
+    return 3600
+
 def _daily_post_tick(now=None):
     """gn: un giro del trigger, testabile. Ritorna stato+sleep+esito.
     Nessun ramo muto: off/canale/no_events/claim/due/recupero finiscono
@@ -35453,11 +35540,15 @@ def _daily_post_tick(now=None):
     _due = _dt_tick.datetime.fromisoformat(_status["due"])
     _after_due = _now >= _due
     _daily_post_observe(_status, admin_log=_after_due and _status["reason"] not in ("sent",))
-    if _status["reason"] not in ("off","unknown","sending"): _daily_prewarm_async(st,_now)  # gw anche sent: anteprima pronta
+    # hk: prewarm solo vicino al dovuto (o Admin attivo dopo invio):
+    # prima ogni tick (5-10 min) renderizzava e toccava settings/DB.
+    _due_in = (_due - _now).total_seconds()
+    if _status["reason"] not in ("off","unknown","sending") and (-900 <= _due_in <= 1800 or (_after_due and _idle_seconds() < 900)):
+        _daily_prewarm_async(st,_now)
     if _status["reason"] in ("off", "channel_missing", "channel_invalid", "sent", "unknown"):
-        return {"status": _status, "sleep": 300 if _after_due else max(30, min(600, int((_due - _now).total_seconds()) + 2))}
+        return {"status": _status, "sleep": _daily_tick_sleep(_status, _now)}
     if not _after_due:
-        return {"status": _status, "sleep": max(30, min(600, int((_due - _now).total_seconds()) + 2))}
+        return {"status": _status, "sleep": _daily_tick_sleep(_status, _now)}
     # Dovuto raggiunto/passato: refresh ufficiali, poi ricalcola.
     # Se il refresh sposta il primo evento, il dovuto gia' raggiunto
     # resta agganciato per oggi (niente rinvio silenzioso alle 09:00
@@ -35470,16 +35561,16 @@ def _daily_post_tick(now=None):
         _status = _daily_post_status(st, now=_now); _today = _status["date"]
         _daily_post_observe(_status, admin_log=_status["reason"] not in ("sent", "scheduled"))
     if _status["reason"] in ("off", "channel_missing", "channel_invalid", "sent", "unknown", "sending"):
-        return {"status": _status, "sleep": 300}
+        return {"status": _status, "sleep": _daily_tick_sleep(_status, _now)}
     if _status["events"] > 0 or _status["reason"] == "failed_retry":
         print(f"DAILY POST TRIGGER date={_today} reason={_status['reason']} events={_status['events']} parts={_status['parts']} channel={_status['channel']}", flush=True)
         _out = _send_daily_post(force=False, target_date=_today, now=_now)
         print(f"DAILY POST TICK RESULT date={_today} ok={_out.get('ok')} skipped={_out.get('skipped') or ''} error={_out.get('error') or ''} parts={_out.get('parts_sent')}/{_out.get('parts')}", flush=True)
         _status2 = _daily_post_status(now=_now)
         _daily_post_observe(_status2, admin_log=not _out.get("ok"))
-        return {"status": _status2, "sleep": 300, "result": _out}
-    # no_events dopo dovuto: nessun claim, riprova (refresh tardivo)
-    return {"status": _status, "sleep": 300}
+        return {"status": _status2, "sleep": _daily_tick_sleep(_status2, _now), "result": _out}
+    # no_events dopo dovuto: wake su nuovi eventi, fallback orario
+    return {"status": _status, "sleep": _daily_tick_sleep(_status, _now)}
 
 def _daily_post_loop():
     print("DAILY POST LOOP START gv", flush=True)
@@ -35487,7 +35578,7 @@ def _daily_post_loop():
         _sleep = 300
         try:
             _tick = _daily_post_tick()
-            _sleep = max(30, min(600, int(_tick.get("sleep") or 300)))
+            _sleep = max(30, min(3600, int(_tick.get("sleep") or 3600)))
         except Exception as _e:
             import traceback as _tb
             print(f"DAILY POST LOOP ERROR {_e!r}", flush=True)
@@ -35496,8 +35587,8 @@ def _daily_post_loop():
                 _log_event("sistema", "daily_post_loop_error", f"trigger post giornaliero: {_e!r}"[:300])
             except Exception:
                 pass
-            _sleep = 60
-        time.sleep(_sleep)
+            _sleep = 300
+        _daily_post_wake.wait(timeout=_sleep); _daily_post_wake.clear()
 
 @app.get("/api/broadcast/segments")
 def broadcast_segments(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None), x_fresh: Optional[str] = Header(None)):
@@ -35781,7 +35872,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214hj): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214hk): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -36717,7 +36808,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hj", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hk", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -36729,7 +36820,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214hj"
+    out["version"] = "20261214hk"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -36885,7 +36976,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214hj", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214hk", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
