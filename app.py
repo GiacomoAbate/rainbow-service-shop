@@ -4681,7 +4681,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214hk"
+_REF_CARD_VERSION = "20261214hl"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4932,7 +4932,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214hk): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214hl): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4983,10 +4983,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214hk): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214hl): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214hk): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214hl): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5310,7 +5310,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "29"  # hg: badge Vitoria SC diretto (ultimo logo mancante in audit)
+_MATCHES_SCHEMA = "30"  # hl: doppioni volley/Liga/salto + ledger orizzonte vuoto non completo
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -6900,7 +6900,7 @@ def _parse_espn_scoreboard(raw, comp, sport, now=None):
 
 def _liga_team_name(v):
     n=_ev_clean(v,60)
-    return {"SL Benfica":"Benfica","Sport Lisboa e Benfica":"Benfica","Sporting Clube de Portugal":"Sporting CP","Sporting Clube de Braga":"SC Braga","GD Estoril Praia":"Estoril Praia","CF Estrela da Amadora":"Estrela Amadora","Vitória Guimarães":"Vitória SC"}.get(n,n)
+    return {"SL Benfica":"Benfica","Sport Lisboa e Benfica":"Benfica","Sporting Clube de Portugal":"Sporting CP","Sporting Clube de Braga":"SC Braga","GD Estoril Praia":"Estoril Praia","CF Estrela da Amadora":"Estrela Amadora","Vitória Guimarães":"Vitória SC","Vitória de Guimarães":"Vitória SC"}.get(n,n)
 def _parse_liga_portugal_csv(raw, now=None):
     """fx: Open Matchday CSV gratuito/strutturato, indipendente da
     TheSportsDB. Orari gia Europe/Rome (verificato Benfica-Sporting
@@ -7193,6 +7193,9 @@ _LOGO_DIRECT_RASTER = {
     "vitoria sc": "https://r2.thesportsdb.com/images/media/team/badge/af52z61628855707.png",
     "vitoria guimaraes": "https://r2.thesportsdb.com/images/media/team/badge/af52z61628855707.png",
     "vitoria de guimaraes": "https://r2.thesportsdb.com/images/media/team/badge/af52z61628855707.png",
+    # hl: Monza era l'unico logo mancante dopo dedupe Coppa
+    # (logo Milano in conflitto scartato); ufficiale Vero Volley.
+    "vero volley monza": "https://cdn.verovolley.com/wp-content/uploads/2019/07/cropped-logo-vero-volley-png-quadrato-1-270x270.png",
 }
 # hc: loghi competizione raster verificati, SEMPRE prima di
 # palline/icone/iniziali (ultima opzione solo se il fetch fallisce).
@@ -9968,6 +9971,85 @@ def _tsdb_team_badge(token, sport, get_json, query=None):
     uniq = sorted(set(cands))
     return uniq[0] if len(uniq) == 1 else ""
 
+
+# hl: identita canonica evento. Audit live 31/12: Coppa Italia
+# volley ufficiale + Superlega TSDB stessa partita (round TSDB
+# etichettato Superlega ma sono i quarti Coppa, orari UTC->Roma)
+# restavano doppie perche competizione diversa e sponsor/nomi
+# diversi (You Energy=Piacenza, Volley Milano=Allianz Milano,
+# Monza/Prata contro Milano/Prata con casa in conflitto).
+# Stessa squadra non puo giocare due partite allo stesso orario.
+_EV_SIDE_ALIASES = {
+    "you energy volley": "piacenza", "you energy": "piacenza",
+    "gas sales bluenergy piacenza": "piacenza",
+    "gas sales bluenergy volley piacenza": "piacenza",
+    "powervolley milano": "milano", "allianz milano": "milano",
+    "volley milano": "milano", "vero volley monza": "monza",
+    "tinet prata di pordenone": "prata", "volley prata": "prata",
+    "cucine lube civitanova": "civitanova lube", "volley lube": "civitanova lube",
+    "acqua sant anna cuneo": "cuneo", "cuneo volley": "cuneo",
+    "itas trentino": "trentino", "trentino volley": "trentino",
+    "rana verona": "verona", "verona volley": "verona",
+    "valsa group modena": "modena", "modena volley": "modena",
+    "sir susa scai perugia": "perugia", "sir safety perugia": "perugia",
+    "volley perugia": "perugia", "pallavolo padova": "padova",
+    "cisterna volley": "cisterna",
+    "vitoria de guimaraes": "vitoria", "vitoria guimaraes": "vitoria",
+    "vitoria sc": "vitoria", "rio ave fc": "rio ave",
+}
+_EV_SIDE_GENERIC = {"fc", "sc", "ac", "afc", "club", "team", "volley",
+                    "basket", "basketball", "women", "men", "womens",
+                    "mens", "de", "di", "the", "sport", "pallavolo"}
+def _ev_side_identity(side):
+    n = _ev_norm(side)
+    n = _EV_SIDE_ALIASES.get(n, n)
+    return {t for t in n.split() if len(t) >= 3 and t not in _EV_SIDE_GENERIC}
+def _ev_sides(m):
+    parts = [x.strip() for x in str((m or {}).get("teams") or "").split(" - ")]
+    return parts if len(parts) == 2 else []
+def _ev_gender(m):
+    w = set(_ev_norm((m or {}).get("teams")).split())
+    if w & {"femminile", "donne", "women", "womens", "damen"}: return "f"
+    if w & {"maschile", "uomini", "men", "mens", "herren"}: return "m"
+    return ""
+def _event_dup_kind(a, b):
+    """True se a/b sono lo stesso evento reale (anche con
+    competizione/nomi sponsor diversi o orario fonte sbagliato)."""
+    if not isinstance(a, dict) or not isinstance(b, dict): return False
+    if a.get("sport") != b.get("sport"): return False
+    try: dt = abs(int(a.get("ts") or 0) - int(b.get("ts") or 0))
+    except Exception: return False
+    ga, gb = _ev_gender(a), _ev_gender(b)
+    if ga and gb and ga != gb: return False
+    # Salto sci: stessa tappa+genere stesso giorno Roma = una gara
+    # (TSDB 01:00 contro ufficiale pomeriggio Innsbruck/Bischofshofen).
+    if a.get("comp") == b.get("comp") == "Salto sci" and ga and ga == gb:
+        from datetime import datetime as _dtd
+        from zoneinfo import ZoneInfo as _zid
+        places = {"oberstdorf", "garmisch", "innsbruck", "bischofshofen"}
+        pa = places & set(_ev_norm(a.get("teams")).split())
+        pb = places & set(_ev_norm(b.get("teams")).split())
+        if pa and pa == pb:
+            da = _dtd.fromtimestamp(int(a["ts"]), _zid("Europe/Rome")).date()
+            db = _dtd.fromtimestamp(int(b["ts"]), _zid("Europe/Rome")).date()
+            return da == db
+    if dt > 12 * 3600: return False
+    sa, sb = _ev_sides(a), _ev_sides(b)
+    if len(sa) == 2 and len(sb) == 2:
+        ia = [_ev_side_identity(x) for x in sa]
+        ib = [_ev_side_identity(x) for x in sb]
+        if ia[0] & ib[0] and ia[1] & ib[1]: return True
+        if ia[0] & ib[1] and ia[1] & ib[0]: return True
+        # Conflitto casa/ospite allo stesso orario esatto in famiglia
+        # volley italiana: una delle due fonti ha la squadra sbagliata
+        # (Monza-Prata ufficiale contro Milano-Prata TSDB).
+        comps = {_ev_norm(a.get("comp")), _ev_norm(b.get("comp"))}
+        if dt == 0 and a.get("sport") == "pallavolo" and comps <= {
+                "coppa italia volley", "superlega volley", "supercoppa volley"}:
+            if (ia[0] & ib[0]) or (ia[1] & ib[1]): return True
+    return (_ev_norm(a.get("teams")) == _ev_norm(b.get("teams"))
+            and _ev_norm(a.get("comp")) == _ev_norm(b.get("comp")))
+
 def _matches_audit(events, now=None, failed=None, recon=None, coverage=None):
     """gl audit giornaliero riconciliazione: copertura 7 giorni,
     duplicati/stale/invalidi, loghi squadra mancanti (escluse
@@ -10000,8 +10082,6 @@ def _matches_audit(events, now=None, failed=None, recon=None, coverage=None):
             stale += 1
             continue
         key = (ts, _ev_norm(m.get("teams")), _ev_norm(m.get("comp")))
-        if key in seen:
-            dup += 1
         seen[key] = m
         day = _dt.datetime.fromtimestamp(ts, tz).date()
         if day.isoformat() in by_day:
@@ -10018,6 +10098,21 @@ def _matches_audit(events, now=None, failed=None, recon=None, coverage=None):
                             missing_logo_teams.append(side)
             if _rights_channel(m) and not _event_channel(m):
                 missing_channels += 1
+    # hl: doppioni reali, non solo chiave esatta: Coppa/Superlega
+    # stessa partita, alias Liga, salto sci orario fonte sbagliato.
+    # L'audit prima diceva duplicati=0 con 5 doppioni volley live.
+    _near = [m for m in evs if isinstance(m, dict)
+             and now - 3 * 3600 <= int(m.get("ts") or 0) <= now + 7 * 86400
+             and _ev_valid_event(m)]
+    dup_examples = []
+    for _i, _a in enumerate(_near):
+        for _b in _near[_i + 1:]:
+            if abs(int(_a["ts"]) - int(_b["ts"])) > 36 * 3600: continue
+            if _event_dup_kind(_a, _b):
+                dup += 1
+                if len(dup_examples) < 6:
+                    dup_examples.append("%s|%s" % (_a.get("teams", "")[:36], _b.get("comp", "")))
+                break
     incomplete = []
     # gl: un conteggio basso oggi/domani non prova incompletezza
     # (giornata spalmata/round gia' iniziato): segnala solo cio'
@@ -10052,6 +10147,7 @@ def _matches_audit(events, now=None, failed=None, recon=None, coverage=None):
     )
     return {"at": now, "day": today.isoformat(), "by_day": by_day,
             "events_7d": sum(by_day.values()), "duplicates": dup,
+            "duplicate_examples": dup_examples,
             "stale": stale, "invalid": invalid,
             "missing_logos": missing_logos,
             "missing_logo_teams": missing_logo_teams,
@@ -10189,7 +10285,11 @@ def _matches_merge_events(groups, now=None, stats=None):
             _chan = _event_channel(m)
             if _chan: ev["channel"] = _chan
             elif ev.get("channel"): ev.pop("channel", None)
-            if str(m.get("src") or "") == "official" or prio == 0 and groups and m in (groups[0] or []) and str(m.get("src") or "") != "open":
+            # hl: solo src dichiarato ufficiale e ufficiale. Prima
+            # tutto il gruppo 0 veniva marcato official: in boot da
+            # cache e in orizzonte TSDB diventava "ufficiale" e
+            # batteva l'orario vero (salto sci 01:00).
+            if str(m.get("src") or "") == "official":
                 ev["src"] = "official"
             elif str(m.get("src") or "") == "open":
                 ev["src"] = "open"
@@ -10206,7 +10306,12 @@ def _matches_merge_events(groups, now=None, stats=None):
                 _six_dup = (_six_kings_kind(old) == "individual"
                             and _six_kings_kind(ev) == "individual"
                             and _ev_norm(old["teams"]) == _ev_norm(teams))
-                if abs(old["ts"] - ts) > (10 * 86400 if _six_dup else 12 * 3600): continue
+                if abs(old["ts"] - ts) > (10 * 86400 if _six_dup else 36 * 3600): continue
+                # hl: identita canonica (Coppa/Superlega, alias,
+                # salto sci stesso giorno) prima dei token generici
+                if _event_dup_kind(old, ev):
+                    found, found_prio = old, old_prio; break
+                if abs(old["ts"] - ts) > 12 * 3600: continue
                 same_teams = _ev_norm(old["teams"]) == _ev_norm(teams)
                 # hf: gare singole M/F stesso luogo non sono lo
                 # stesso evento (ciclocross donne/uomini Zonhoven,
@@ -10235,16 +10340,41 @@ def _matches_merge_events(groups, now=None, stats=None):
                 if _ev_norm(found["teams"]) != _ev_norm(ev["teams"]): note("teams", found, ev)
                 if found.get("comp") and ev.get("comp") and _ev_norm(found["comp"]) != _ev_norm(ev["comp"]): note("comp", found, ev)
                 if found.get("channel") and ev.get("channel") and _channel_display(found["channel"]) != _channel_display(ev["channel"]): note("channel", found, ev)
-                if ev.get("src") == "official": found["src"] = "official"
+                _ev_off = ev.get("src") == "official"
+                _found_off = found.get("src") == "official"
+                if _ev_off: found["src"] = "official"
                 if ev.get("channel"):
                     found["channel"] = _merge_channel(found.get("channel") or "", ev["channel"])
-                if prio < found_prio:
-                    # non dovrebbe accadere (gruppi in ordine), ma
-                    # priorita maggiore vince sempre i conflitti
+                # hl: lati in conflitto (Monza ufficiale / Milano
+                # TSDB): logo e sede della fonte minore non devono
+                # finire sulla squadra sbagliata.
+                _sf, _se = _ev_sides(found), _ev_sides(ev)
+                _side_ok = {}
+                for _idx, _bk in enumerate(("hb", "ab")):
+                    _side_ok[_bk] = not (len(_sf) == 2 and len(_se) == 2) or bool(
+                        _ev_side_identity(_sf[_idx]) & _ev_side_identity(_se[_idx]))
+                _both_ok = all(_side_ok.values())
+                _salto_off = (found.get("comp") == ev.get("comp") == "Salto sci"
+                              and "gara " in _ev_norm(ev.get("teams"))
+                              and "individual" in _ev_norm(found.get("teams")))
+                if prio < found_prio or (_ev_off and not _found_off) or _salto_off:
+                    # priorita maggiore / ufficiale vince i conflitti
+                    # (anche in lista boot cronologica da cache vecchia:
+                    # salto sci TSDB 01:00 assorbito dall'ufficiale)
                     for k, v in ev.items():
-                        if v and k != "channel": found[k] = v
+                        if v and k != "channel" and (k not in ("hb", "ab") or _side_ok.get(k, True)):
+                            found[k] = v
+                    if not _both_ok:
+                        for _bk in ("hb", "ab"):
+                            if not _side_ok.get(_bk): found.pop(_bk, None)
                 else:
                     for k, v in ev.items():
+                        if k in ("hb", "ab") and not _side_ok.get(k, True):
+                            continue
+                        if k in ("venue", "city", "country") and not _both_ok:
+                            continue
+                        if k == "lb" and _found_off and not _ev_off:
+                            continue  # logo competizione ufficiale resta
                         if k not in found or not found[k]:
                             found[k] = v
                         elif k in ("hb", "ab") and str(found.get(k) or "").lower().split("?")[0].endswith(".svg") \
@@ -10259,7 +10389,9 @@ def _matches_merge_events(groups, now=None, stats=None):
                                 found[k] = v
                     # nome squadre piu completo dalla fonte minore
                     # solo se contiene gli stessi token distintivi
-                    if len(ev["teams"]) > len(found["teams"]) and tokens(found) <= tokens(ev):
+                    _alias_same = len(_sf) == 2 and len(_se) == 2 and all(
+                        _ev_side_identity(_sf[_i]) & _ev_side_identity(_se[_i]) for _i in (0, 1))
+                    if _both_ok and not _alias_same and len(ev["teams"]) > len(found["teams"]) and tokens(found) <= tokens(ev):
                         found["teams"] = ev["teams"]
     # fu: loghi squadra accanto ai nomi anche per eventi ufficiali
     # senza logo proprio (Coppa Italia volley): mappa squadra->logo
@@ -10282,6 +10414,9 @@ _MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","Euro
 # EuroCup/Liga/Premier a una partita per 6 ore.
 _MATCHES_ROUND_MIN = {"Premier League": 8, "Serie A": 8, "Serie B": 8,
                       "Eurolega": 8, "EuroCup": 8, "Liga Portugal": 8,
+                      "La Liga": 8, "Ligue 1": 8, "Bundesliga": 8,
+                      "Liga ACB": 8, "Champions volley": 8,
+                      "Serie A1 volley femminile": 6,
                       "NBA": 4, "Serie A basket": 6, "Superlega volley": 4}
 # eb: seme verificato dalla fonte 2026-12-25 (Serie B giornata 19,
 # eventsround id=4394 r=19): da Render la giornata intera viene
@@ -10345,6 +10480,11 @@ def _log_official(official, calls, failed, diag=None):
 _MATCHES_DAILY = {"NBA", "NHL", "ATP", "WTA", "Sci alpino", "Salto sci", "Biathlon"}
 
 def _matches_ledger_load(st):
+    # hl: ledger di schema precedente non prova completezza nuova:
+    # verifiche vuote vecchie (La Liga/Ligue1/ACB assenti live con
+    # audit "completa") non devono bloccare il nuovo orizzonte.
+    if str((st or {}).get("matches_auto_schema") or "") != _MATCHES_SCHEMA:
+        return {}
     try:
         d = json.loads((st or {}).get("matches_coverage_ledger_json") or "{}")
         return d if isinstance(d, dict) else {}
@@ -10412,18 +10552,27 @@ def _matches_horizon_jobs(ordered, meta, nearest, ledger, now=None, fresh_max=No
             # Superlega/ACB/NFL/CEV/A1F assenti live) e orizzonte
             # partiva da round+1: mai chiesta la giornata vera.
             _pass0 = int(max(0, min(6, (near - now) // 86400))) if near else 0
-            for off, passo in ((0, _pass0), (1, 1), (2, 4)):
+            # hl: round corrente PRIMA di +1/+2 (prima +1 pass=1
+            # batteva il round vero a 2 giorni e il budget/429
+            # finiva sulle giornate successive). Ledger round
+            # vuoto/corto non e completezza: retry dopo 2h.
+            for off, passo in ((0, _pass0), (1, min(6, _pass0 + 3)), (2, 6)):
                 if off == 2 and int(fresh_max.get(label) or 0) >= horizon_end:
                     continue
                 key = "%s|r%d" % (label, rnd + off)
                 done = (ledger or {}).get(key) or {}
-                if now - int(done.get("at") or 0) < 20 * 3600:
+                _age = now - int(done.get("at") or 0)
+                _need_n = _MATCHES_ROUND_MIN.get(label, 1)
+                if int(done.get("n") or 0) >= _need_n and _age < 20 * 3600:
+                    continue
+                if done and _age < 2 * 3600:
                     continue
                 jobs.append({"entry": entry, "label": label, "key": key,
                              "round_offset": off, "pass": passo,
                              "gap": "%s round+%d" % (label, off)})
     rank = {e[1]: i for i, e in enumerate(ordered)}
-    jobs.sort(key=lambda j: (j["pass"], 0 if j["label"] in _MATCHES_PRIORITY else 1,
+    jobs.sort(key=lambda j: (j["pass"], j.get("round_offset", 0),
+                             0 if j["label"] in _MATCHES_PRIORITY else 1,
                              rank.get(j["label"], 99)))
     return jobs
 
@@ -10460,6 +10609,11 @@ def _matches_run_horizon_jobs(jobs, first_by_label, get_json, calls, max_calls,
             fresh.extend([m for m in got if (m["ts"], m["teams"]) not in seen])
         if reason in (None, "empty", "noround"):
             ledger[job["key"]] = {"at": int(time.time()), "n": len(got)}
+            # hl: round vuoto/corto dichiarato incompleto, non
+            # "verifica fatta" (La Liga intera assente live).
+            if "round_offset" in job and len(got) < _MATCHES_ROUND_MIN.get(label, 1):
+                failed.setdefault(label + ":7d", "incomplete")
+                failed_gaps.append(job["gap"])
         else:
             failed.setdefault(label + ":7d", reason); failed_gaps.append(job["gap"])
     return attempted, len(failed_gaps), throttled, failed_gaps
@@ -11091,6 +11245,10 @@ def _matches_list(st):
             if str(m.get("src") or "") in ("official", "open"): ev["src"] = str(m.get("src"))
             out.append(ev)
         out = _drop_six_kings_sessions(out)  # fw: niente sessione+singole
+        # hl: cache vecchia con doppioni (Coppa/Superlega, alias,
+        # salto) ripulita in lettura: ufficiale vince, niente
+        # doppioni in lista/poster in attesa del prossimo refresh.
+        out = _matches_merge_events([out], now=now)
         out.sort(key=lambda x: x["ts"])
         for _ev in out:
             _chan = _event_channel(_ev)
@@ -11318,7 +11476,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214hk", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214hl", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -35872,7 +36030,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214hk): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214hl): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -36808,7 +36966,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hk", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hl", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -36820,7 +36978,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214hk"
+    out["version"] = "20261214hl"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -36976,7 +37134,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214hk", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214hl", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
