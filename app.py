@@ -4681,7 +4681,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214hn"
+_REF_CARD_VERSION = "20261214ho"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4932,7 +4932,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214hn): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214ho): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4983,10 +4983,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214hn): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214ho): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214hn): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214ho): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -11476,7 +11476,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214hn", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ho", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -13422,6 +13422,7 @@ def _rome_tz():
 _DAILY_POST_EARLIEST_HOUR = 7
 _DAILY_POST_EVENING_HOUR = 22
 _DAILY_POST_EVENING_MINUTE = 30
+_DAILY_POST_MIDNIGHT_ONCE_TARGET = "2027-01-01"  # ho: solo Capodanno a mezzanotte, poi torna 22:30
 _DAILY_POST_EARLY_HOUR = 8
 _DAILY_POSTER_MAX_ROWS = 10
 _DAILY_POSTER_MAX_PARTS = 10
@@ -13538,7 +13539,10 @@ def _daily_schedule(st, now=None):
     Altrimenti mattina all'ora abituale o lead ore prima del primo,
     mai prima delle 07:00 salvo 15m prima di un evento 07:00-07:15
     (ma <08:00 va gia' in sera prima). Claim per target_date: un
-    solo set per giorno, nessun doppione mattina/sera."""
+    solo set per giorno, nessun doppione mattina/sera.
+    ho: eccezione una tantum scelta da Giacomo per il target
+    2027-01-01: album a mezzanotte 01/01 00:00 Europe/Rome, non
+    31/12 22:30; dal target successivo torna la regola 22:30."""
     import datetime as _dt
     now, tz = _daily_now(now)
     try: hour = max(0, min(23, int((st or {}).get("daily_post_hour") or 9)))
@@ -13552,7 +13556,11 @@ def _daily_schedule(st, now=None):
         preferred = _dt.datetime.combine(target, _dt.time(hour, 0), tzinfo=tz)
         first = _dt.datetime.fromtimestamp(int(ms[0]["ts"]), tz) if ms else None
         early = bool(first and first.hour < _DAILY_POST_EARLY_HOUR)
-        if early:
+        midnight_once = target.isoformat() == _DAILY_POST_MIDNIGHT_ONCE_TARGET
+        if midnight_once:
+            due = _dt.datetime.combine(target, _dt.time.min, tzinfo=tz)
+            mode = "evening_before"
+        elif early:
             due = _dt.datetime.combine(target - _dt.timedelta(days=1), _dt.time(_DAILY_POST_EVENING_HOUR, _DAILY_POST_EVENING_MINUTE), tzinfo=tz)
             mode = "evening_before"
         else:
@@ -13564,10 +13572,14 @@ def _daily_schedule(st, now=None):
             mode = "morning"
         _parts, _extra = _daily_poster_parts(ms)
         explanation = (f"Tutti i {len(ms)} eventi del {target.strftime('%d/%m')} inclusi"
-                       + (f", primo alle {first.strftime('%H:%M')}: invio sera prima {due.strftime('%d/%m %H:%M')}" if early
+                       + (f", primo alle {first.strftime('%H:%M')}: invio eccezionale solo stanotte a mezzanotte {due.strftime('%d/%m %H:%M')}; poi torna 22:30" if midnight_once and first
+                          else f": invio eccezionale solo stanotte a mezzanotte {due.strftime('%d/%m %H:%M')}; poi torna 22:30" if midnight_once
+                          else f", primo alle {first.strftime('%H:%M')}: invio sera prima {due.strftime('%d/%m %H:%M')}" if early
                           else f": invio {due.strftime('%d/%m %H:%M')}") + ", album unico diviso per sport.")
         out.append({"target_date": target.isoformat(), "due": due, "first": first,
                     "events": len(ms), "parts": len(_parts), "mode": mode, "early": early,
+                    "midnight_once": midnight_once,
+                    "visible_from": due - _dt.timedelta(hours=3, minutes=30) if midnight_once else due - _dt.timedelta(hours=2),
                     "explanation": explanation,
                     "part_sizes": [len(_p) for _p in _parts], "part_sports": _daily_part_sports(_parts), "extra": _extra,
                     "preferred": preferred, "lead_hours": lead})
@@ -13580,7 +13592,7 @@ def _daily_next_target(st, now=None):
     now, tz = _daily_now(now)
     try:
         sched = _daily_schedule(st or {}, now)
-        if len(sched) > 1 and sched[1].get("mode") == "evening_before" and now >= sched[1]["due"] - _dt.timedelta(hours=2):
+        if len(sched) > 1 and sched[1].get("mode") == "evening_before" and now >= (sched[1].get("visible_from") or sched[1]["due"] - _dt.timedelta(hours=2)):
             return sched[1]["target_date"]
     except Exception:
         pass
@@ -34844,7 +34856,7 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
         import datetime as _dt3
         if _state(_sc) not in ("unknown", "sending", "failed") and (
                 _state(_tom) in ("unknown", "sending", "failed") or
-                (_tom.get("mode") == "evening_before" and _now >= _tom["due"] - _dt3.timedelta(hours=2)
+                (_tom.get("mode") == "evening_before" and _now >= (_tom.get("visible_from") or _tom["due"] - _dt3.timedelta(hours=2))
                  and (_state(_sc) == "sent" or _sc["events"] <= 0))):
             _sc = _tom
     _today = _sc["target_date"]
@@ -34893,7 +34905,7 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
         _reason, _msg = "due", "orario dovuto raggiunto"
     _summary = (f"Post eventi {__import__('datetime').date.fromisoformat(_today).strftime('%d/%m')}: {_msg} · dovuto {_due.strftime('%d/%m %H:%M')}"
                 + (f" · primo evento {_first.strftime('%H:%M')}" if _first else "")
-                + (" · sera prima (eventi notturni/presti inclusi)" if _sc.get("mode") == "evening_before" else "")
+                + (" · eccezione solo stanotte: mezzanotte, poi torna 22:30" if _sc.get("midnight_once") else " · sera prima (eventi notturni/presti inclusi)" if _sc.get("mode") == "evening_before" else "")
                 + f" · {_sc['events']} eventi · {_sc['parts']} parti"
                 + (f" · gruppo {_channel}" if _channel else "")
                 + (f" · claim {_claim_state} {int((claim or {}).get('parts_sent') or 0)}/{int((claim or {}).get('parts_total') or 0)}" if _claim_state else " · nessun claim")
@@ -34909,10 +34921,12 @@ def _daily_post_status(st=None, now=None, claim="__load__"):
             "attempts": int((claim or {}).get("attempts") or 0), "claimed_at": int((claim or {}).get("claimed_at") or 0),
             "last_date": str(st.get("daily_post_last_date") or ""),
             "mode": _sc.get("mode") or "morning", "early": bool(_sc.get("early")),
+            "midnight_once": bool(_sc.get("midnight_once")),
             "explanation": _sc.get("explanation") or "",
             "schedule": [{"target_date": x["target_date"], "due": x["due"].isoformat(),
                           "due_hm": x["due"].strftime("%d/%m %H:%M"), "first_hm": x["first"].strftime("%H:%M") if x["first"] else "",
                           "events": x["events"], "parts": x["parts"], "mode": x.get("mode") or "morning",
+                          "midnight_once": bool(x.get("midnight_once")),
                           "explanation": x.get("explanation") or ""} for x in _sched],
             "checked_at": int(_now.timestamp())}
 
@@ -36030,7 +36044,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214hn): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214ho): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -36966,7 +36980,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hn", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ho", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -36978,7 +36992,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214hn"
+    out["version"] = "20261214ho"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37134,7 +37148,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214hn", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ho", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
