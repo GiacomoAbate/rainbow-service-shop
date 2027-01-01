@@ -4681,7 +4681,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214ht"
+_REF_CARD_VERSION = "20261214hu"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4932,7 +4932,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214ht): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214hu): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4983,10 +4983,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214ht): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214hu): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214ht): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214hu): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -7050,16 +7050,44 @@ def _parse_volleyballtv(raw, comp, now=None):
     text = str(raw or "")
     pat = re.compile(r'dateTime="([^"]+)"[^>]*>.*?<b title="([^"]+)">.*?<b title="([^"]+)">', re.S)
     # ordine reale: squadra casa, time, squadra ospite: gestito sotto
-    pat2 = re.compile(r'<b title="([^"]+)">[^<]*</b></span><span class="ls__res"><time[^>]*dateTime="([^"]+)"[^>]*>.*?<b title="([^"]+)">', re.S)
+    # hu: loghi squadra gia nella pagina (img /media/...-256.webp
+    # accanto a ogni ls__side): il parser ht li ignorava e in
+    # lista/poster restavano le iniziali. ls__ctx e il girone
+    # (Pool B), non la sede: non va in venue.
+    pat2 = re.compile(
+        r'(?:<small class="ls__ctx">([^<]*)</small>)?</span>'
+        r'<span class="ls__side"[^>]*>(?:<span class="cm"[^>]*><img src="([^"]+)"[^>]*></span>)?'
+        r'<b title="([^"]+)">[^<]*</b></span>'
+        r'<span class="ls__res"><time[^>]*dateTime="([^"]+)"[^>]*>.*?</span>'
+        r'<span class="ls__side ls__side--a"[^>]*><b title="([^"]+)">[^<]*</b>'
+        r'(?:<span class="cm"[^>]*><img src="([^"]+)"[^>]*></span>)?', re.S)
+    def _vlogo(u):
+        u = str(u or "").strip()
+        if not u: return ""
+        if u.startswith("/"): u = "https://volleyballtv.net" + u
+        return u.replace("-128.webp", "-256.webp").replace("-64.webp", "-256.webp")
     for m in pat2.finditer(text):
         try:
-            dt = datetime.fromisoformat(m.group(2).replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(m.group(4).replace("Z", "+00:00"))
             if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
             ts = int(dt.timestamp())
         except Exception: continue
         if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
-        ev = _ev_event(ts, m.group(1) + " - " + m.group(3), comp, "pallavolo")
+        ev = _ev_event(ts, m.group(3) + " - " + m.group(5), comp, "pallavolo",
+                       hb=_vlogo(m.group(2)), ab=_vlogo(m.group(6)))
         if ev: ev["src"] = "open"; out.append(ev)
+    if not out:
+        # fallback struttura ht senza ls__when/img (mai perdere eventi)
+        pat_old = re.compile(r'<b title="([^"]+)">[^<]*</b></span><span class="ls__res"><time[^>]*dateTime="([^"]+)"[^>]*>.*?<b title="([^"]+)">', re.S)
+        for m in pat_old.finditer(text):
+            try:
+                dt = datetime.fromisoformat(m.group(2).replace("Z", "+00:00"))
+                if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+                ts = int(dt.timestamp())
+            except Exception: continue
+            if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+            ev = _ev_event(ts, m.group(1) + " - " + m.group(3), comp, "pallavolo")
+            if ev: ev["src"] = "open"; out.append(ev)
     return sorted(out, key=lambda x: x["ts"])
 
 def _parse_espn_tennis(raw, now=None):
@@ -7465,6 +7493,20 @@ _COMP_LOGO_DIRECT_RASTER = {
     "atp": "https://r2.thesportsdb.com/images/media/league/badge/q7aej51769857150.png",
     "wta": "https://r2.thesportsdb.com/images/media/league/badge/bddhun1768230678.png",
     "united cup": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/40/United_Cup_logo.jpg/250px-United_Cup_logo.jpg",
+    # hu: categorie entrate con ht senza logo competizione (audit
+    # live 01/01: 89 loghi mancanti). URL verificati 200 image/png
+    # il 2027-01-01: Wikimedia thumb, asset ufficiale FIBA (BCL),
+    # logo ufficiale LVF dal sito legavolleyfemminile.it.
+    "la liga": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0f/LaLiga_logo_2023.svg/250px-LaLiga_logo_2023.svg.png",
+    "copa del rey": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7b/Copa_del_Rey_logo_%282021%29.svg/250px-Copa_del_Rey_logo_%282021%29.svg.png",
+    "ligue 1": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7b/Logo_Ligue_1_McDonald%27s_2024.svg/250px-Logo_Ligue_1_McDonald%27s_2024.svg.png",
+    "bundesliga": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/15/Bundesliga_logo.svg/250px-Bundesliga_logo.svg.png",
+    "champions league": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0a/UEFA_Champions_League_logo.svg/250px-UEFA_Champions_League_logo.svg.png",
+    "liga acb": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e7/Liga_Endesa_2019_logo.svg/250px-Liga_Endesa_2019_logo.svg.png",
+    "champions basket": "https://assets.fiba.basketball/image/upload/w_400,h_128,c_fit/q_auto/f_auto/v1783675819/.asset_mainlogo--competition_209123",
+    "champions volley": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/86/CEV_Champions_League_2021_Logo.png/250px-CEV_Champions_League_2021_Logo.png",
+    "champions volley femminile": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/86/CEV_Champions_League_2021_Logo.png/250px-CEV_Champions_League_2021_Logo.png",
+    "serie a1 volley femminile": "https://www.legavolleyfemminile.it/wp-content/themes/lvf/img/logo-lvf-footer.png",
 }
 # hd: loghi incorporati (Ipswich/Chelsea/Islanders/Capitals/NHL/
 # Eurolega arancione precedente): in live il fetch falliva e
@@ -11781,7 +11823,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ht", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214hu", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -36355,7 +36397,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214ht): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214hu): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -37333,7 +37375,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ht", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hu", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37345,7 +37387,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ht"
+    out["version"] = "20261214hu"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37501,7 +37543,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ht", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214hu", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
