@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214ii") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214ik") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -498,12 +498,12 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     """
     if not _USERNAME_BACKFILL_LOCK.acquire(blocking=False):
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="already_running")
-        print(f"Username backfill fo (20261214ii): reason={reason} skipped_run=already_running", flush=True)
+        print(f"Username backfill fo (20261214ik): reason={reason} skipped_run=already_running", flush=True)
         return 0
     try:
         if not TOKEN:
             _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="no_token")
-            print(f"Username backfill fo (20261214ii): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
+            print(f"Username backfill fo (20261214ik): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
             return 0
         _chats = _backfill_chats()
         c = db()
@@ -684,7 +684,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
         _reason_txt = ",".join(f"{k}:{_reasons[k]}" for k in sorted(_reasons)) or "none"
         _USERNAME_BACKFILL_LAST.update(ok=True, candidates=len(_todo),
                                        checked_calls=_checked_calls, error="")
-        print(f"Username backfill fo (20261214ii): reason={reason} force={1 if force else 0} "
+        print(f"Username backfill fo (20261214ik): reason={reason} force={1 if force else 0} "
               f"candidates={len(_todo)} candidates_all={_candidates_all} chats={len(_chats)} "
               f"attempted={_attempted} checked_calls={_checked_calls} recovered={_found} "
               f"skipped={_skipped_candidates} remaining={_remaining} cleared_markers={_cleared} "
@@ -693,7 +693,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     except Exception as _e:
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0,
                                        error=type(_e).__name__)
-        print(f"Username backfill fo (20261214ii): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
+        print(f"Username backfill fo (20261214ik): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
         return 0
     finally:
         _USERNAME_BACKFILL_LOCK.release()
@@ -850,9 +850,9 @@ def profile_text(user):
     lvl, spent = vip_of(cust)
     _st = settings()
     _next = ""
-    if lvl == "Bronze": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_silver_cents',5000))-spent))} to Silver" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_silver_cents',5000))-spent))} per Silver"))
-    elif lvl == "Silver": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_gold_cents',15000))-spent))} to Gold" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_gold_cents',15000))-spent))} per Gold"))
-    elif lvl == "Gold": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_platinum_cents',50000))-spent))} to Platinum" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_platinum_cents',50000))-spent))} per Platinum"))
+    if lvl == "Bronze": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_silver_cents',5000))-spent), 'en')} to Silver" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_silver_cents',5000))-spent))} per Silver"))
+    elif lvl == "Silver": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_gold_cents',15000))-spent), 'en')} to Gold" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_gold_cents',15000))-spent))} per Gold"))
+    elif lvl == "Gold": _next = ("🎯 " + (f"{eur(max(0,int(_st.get('vip_platinum_cents',50000))-spent), 'en')} to Platinum" if en else f"Ti mancano {eur(max(0,int(_st.get('vip_platinum_cents',50000))-spent))} per Platinum"))
     _credits_line = (f"🪙 {'Reseller credits' if en else 'Crediti Reseller'}: <b>{cust['credits'] or 0}</b>\n" if (cust["credits"] or 0) > 0 else "")
     try:
         c = db()
@@ -863,24 +863,24 @@ def profile_text(user):
         subs, n_orders = [], 0
     sub_txt = "\n".join(f"📺 {html.escape(r['product_name'])} — {'expires' if en else 'scade'} {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))}" for r in subs) or ("No active services." if en else "Nessun servizio attivo.")
     if en:
-        return (f"👤 <b>Your profile</b>\n\n👑 VIP level: <b>{lvl}</b>\n{_next + chr(10) if _next else ''}💰 Balance: <b>{eur(cust['balance_cents'])}</b>\n{_credits_line}🛒 Total spent: {eur(spent)}\n📦 Orders: {n_orders}\n\n<b>Your services:</b>\n{sub_txt}")
+        return (f"👤 <b>Your profile</b>\n\n👑 VIP level: <b>{lvl}</b>\n{_next + chr(10) if _next else ''}💰 Balance: <b>{eur(cust['balance_cents'], "en")}</b>\n{_credits_line}🛒 Total spent: {eur(spent, "en")}\n📦 Orders: {n_orders}\n\n<b>Your services:</b>\n{sub_txt}")
     return (f"👤 <b>Il tuo profilo</b>\n\n👑 Livello VIP: <b>{lvl}</b>\n{_next + chr(10) if _next else ''}💰 Saldo: <b>{eur(cust['balance_cents'])}</b>\n{_credits_line}🛒 Totale speso: {eur(spent)}\n📦 Ordini: {n_orders}\n\n<b>I tuoi servizi:</b>\n{sub_txt}")
 
 def balance_text(user):
     en = lang_of(user) == "en"
     cust = customer_of(user.get("id"))
-    if not cust: return ("👑 <b>Balance</b>\n\nBalance: <b>€0.00</b>\nYour balance grows with bonuses and referrals." if en else "👑 <b>Saldo</b>\n\nSaldo: <b>€0,00</b>\nIl saldo si accumula con bonus e referral.")
+    if not cust: return ("👑 <b>Balance</b>\n\nBalance: <b>€0.00</b>\nYour balance grows with bonuses and referrals." if en else "👑 <b>Saldo</b>\n\nSaldo: <b>0,00€</b>\nIl saldo si accumula con bonus e referral.")
     try:
         c = db()
         moves = c.execute("SELECT * FROM balance_movements WHERE customer_id=? ORDER BY id DESC LIMIT 8", (cust["id"],)).fetchall()
         c.close()
     except Exception:
         moves = []
-    lines = "\n".join(f"{'➕' if m['delta_cents']>=0 else '➖'} {eur(abs(m['delta_cents']))} — {html.escape(m['reason'] or m['type'])} ({time.strftime('%d/%m', time.localtime(m['created_at']))})" for m in moves) or ("No movements." if en else "Nessun movimento.")
+    lines = "\n".join(f"{'➕' if m['delta_cents']>=0 else '➖'} {eur(abs(m['delta_cents']), 'en' if en else 'it')} — {html.escape(m['reason'] or m['type'])} ({time.strftime('%d/%m', time.localtime(m['created_at']))})" for m in moves) or ("No movements." if en else "Nessun movimento.")
     st = settings()
     pt = (st.get("payment_text_en") if en and (st.get("payment_text_en") or "").strip() else st.get("payment_text")) or ""
     if en:
-        return f"👑 <b>Your balance: {eur(cust['balance_cents'])}</b>\n\n<b>Latest movements:</b>\n{lines}\n\n💡 Your balance grows with bonuses and referrals and can pay for orders, even partially.\n\n💳 <b>Payments:</b>\n{_fmt_html(pt)}"
+        return f"👑 <b>Your balance: {eur(cust['balance_cents'], "en")}</b>\n\n<b>Latest movements:</b>\n{lines}\n\n💡 Your balance grows with bonuses and referrals and can pay for orders, even partially.\n\n💳 <b>Payments:</b>\n{_fmt_html(pt)}"
     return f"👑 <b>Il tuo saldo: {eur(cust['balance_cents'])}</b>\n\n<b>Ultimi movimenti:</b>\n{lines}\n\n💡 Il saldo si accumula con bonus e referral e puoi usarlo per pagare i tuoi ordini, anche in parte.\n\n💳 <b>Pagamenti:</b>\n{_fmt_html(pt)}"
 
 def services_text(user):
@@ -899,7 +899,7 @@ def services_text(user):
         days = max(0, (int(r["expires_at"]) - now) // 86400)
         state = ("✅ Active" if en else "✅ Attivo") if r["status"] == "active" and int(r["expires_at"]) > now else ("⏰ Expired" if en else "⏰ Scaduto")
         cred = "\n🔑 For credentials, message us in support" if en else "\n🔑 Per le credenziali scrivici in assistenza"
-        out.append(f"{state} <b>{html.escape(r['product_name'])}</b>\n{'Expires' if en else 'Scadenza'}: {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))} ({days} {'days' if en else 'giorni'}){cred}")
+        out.append(f"{state} <b>{html.escape(r['product_name'])}</b>\n{'Expires' if en else 'Scadenza'}: {time.strftime('%d/%m/%Y', time.localtime(r['expires_at']))} ({days} {('day' if days == 1 else 'days') if en else ('giorno' if days == 1 else 'giorni')}){cred}")
     return ("📺 <b>My services</b>\n\n" if en else "📺 <b>I miei servizi</b>\n\n") + "\n\n".join(out) + ("\n\nTo renew, open the catalog: remaining days are kept." if en else "\n\nPer rinnovare apri il catalogo: i giorni residui vengono conservati.")
 
 def referral_text(user):
@@ -910,7 +910,7 @@ def referral_text(user):
         stats = c.execute("SELECT COUNT(*) total, COALESCE(SUM(bonus_paid),0) valid FROM referrals WHERE referrer_telegram_id=?", (str(user.get("id")),)).fetchone()
         c.close()
         code = bu["referral_code"] if bu else ""
-        amount = eur(int(st.get("referral_amount_cents", 100)))
+        amount = eur(int(st.get("referral_amount_cents", 100)), "en" if lang_of(user) == "en" else "it")
         if lang_of(user) == "en":
             return (f"🎁 <b>Referral program</b>\n\nInvite your friends: on their first purchase you both get <b>{amount}</b> balance!\n\n🔗 Your link:\n<code>https://t.me/RainbowServiceShopBot?start=ref_{code}</code>\n\n👥 Invited: {stats['total']} · ✅ Valid: {stats['valid']}")
         return (f"🎁 <b>Programma referral</b>\n\nInvita i tuoi amici: al loro primo acquisto ricevete <b>{amount} a testa</b> di saldo!\n\n🔗 Il tuo link:\n<code>https://t.me/RainbowServiceShopBot?start=ref_{code}</code>\n\n👥 Invitati: {stats['total']} · ✅ Validi: {stats['valid']}")
@@ -1158,8 +1158,16 @@ def record_known_chat(chat, status=""):
     except Exception as _e:
         print("KNOWN CHAT errore:", _e, flush=True)
 
-def eur(cents):
-    return f"{cents/100:.2f}€".replace(".", ",")
+def eur(cents, lang="it"):
+    # ij (Giacomo 01/01): simbolo attaccato alla cifra, 10,00€ in
+    # italiano e €10.00 in inglese, migliaia separate, segno davanti.
+    try: cents = int(float(cents or 0))
+    except Exception: cents = 0
+    sign = "-" if cents < 0 else ""
+    whole, frac = divmod(abs(cents), 100)
+    if lang == "en":
+        return "%s€%s.%02d" % (sign, format(whole, ","), frac)
+    return "%s%s,%02d€" % (sign, format(whole, ",").replace(",", "."), frac)
 
 def _fmt_html(txt):
     try:
@@ -1203,10 +1211,13 @@ def _canon_status_bot(v):
 def _eur_text(cents, lang="it"):
     try: cents = int(float(cents or 0))
     except Exception: cents = 0
-    if cents % 100 == 0:
-        return ("€%d" % (cents // 100)) if lang == "en" else ("%d€" % (cents // 100))
-    v = "%.2f" % (cents / 100.0)
-    return ("€" + v) if lang == "en" else (v.replace(".", ",") + "€")
+    sign = "-" if cents < 0 else ""
+    whole, frac = divmod(abs(cents), 100)
+    if lang == "en":
+        w = format(whole, ",")
+        return "%s€%s" % (sign, w) if frac == 0 else "%s€%s.%02d" % (sign, w, frac)
+    w = format(whole, ",").replace(",", ".")
+    return "%s%s€" % (sign, w) if frac == 0 else "%s%s,%02d€" % (sign, w, frac)
 
 def _render_business_text(text, st, lang="it"):
     if not text: return text or ""
@@ -1238,6 +1249,17 @@ def _render_business_text(text, st, lang="it"):
                      lambda m: val + " sul primo ordine" + m.group(1) + code, out, flags=re.I)
     else:
         out = re.sub(r"[^.\n!]*" + re.escape(code) + r"[^.\n!]*[.!]\s*", "", out, flags=re.I)
+    # ij: simbolo attaccato alla cifra anche nei testi scritti in Admin
+    if lang == "en":
+        out = re.sub(r"(\d{1,3}(?:\.\d{3})*),(\d{2})\s*€",
+                     lambda m: "€" + m.group(1).replace(".", ",") + "." + m.group(2), out)
+        out = re.sub(r"€\s?(\d{1,3}(?:\.\d{3})*),(\d{2})",
+                     lambda m: "€" + m.group(1).replace(".", ",") + "." + m.group(2), out)
+        out = re.sub(r"(\d+(?:[.,]\d+)?)\s€", r"€\1", out)
+        out = re.sub(r"€\s(\d)", r"€\1", out)
+    else:
+        out = re.sub(r"(\d)\s€", r"\1€", out)
+        out = re.sub(r"€\s?(\d+(?:[.,]\d+)?)", r"\1€", out)
     return out
 
 def faq_blocks(user):
@@ -1298,7 +1320,7 @@ def settings_keyboard(role, perms=None):
     return {"inline_keyboard": rows}
 
 def welcome_caption(user):
-    bal = eur((customer_of(user.get('id')) or {'balance_cents':0})['balance_cents'])
+    bal = eur((customer_of(user.get('id')) or {'balance_cents':0})['balance_cents'], lang_of(user))
     _st = settings()
     maint = ""
     try:
@@ -1405,7 +1427,7 @@ def my_orders(telegram_id, lang="it"):
         rows = c.execute("SELECT o.id,o.public_code,o.total_cents,o.status FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? ORDER BY o.id DESC LIMIT 10", (str(telegram_id),)).fetchall()
         c.close()
         if not rows: return ("📦 You have no orders yet. Open the catalog to place your first order." if lang == "en" else "📦 Non hai ancora ordini. Apri il catalogo per fare il primo ordine.")
-        return ("📦 <b>Your orders</b>\n\n" if lang == "en" else "📦 <b>I tuoi ordini</b>\n\n") + "\n".join(f"{'Order' if lang=='en' else 'Ordine'} #{r['public_code'] or r['id']}: {eur(r['total_cents'])} — {html.escape(STATUS_EN.get(_canon_status_bot(r['status']), _canon_status_bot(r['status'])) if lang=='en' else _canon_status_bot(r['status']))}" for r in rows)
+        return ("📦 <b>Your orders</b>\n\n" if lang == "en" else "📦 <b>I tuoi ordini</b>\n\n") + "\n".join(f"{'Order' if lang=='en' else 'Ordine'} #{r['public_code'] or r['id']}: {eur(r['total_cents'], lang)} — {html.escape(STATUS_EN.get(_canon_status_bot(r['status']), _canon_status_bot(r['status'])) if lang=='en' else _canon_status_bot(r['status']))}" for r in rows)
     except Exception:
         return "Apri il negozio per vedere i tuoi ordini."
 
