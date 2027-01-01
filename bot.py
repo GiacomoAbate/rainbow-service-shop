@@ -5,7 +5,7 @@ import httpx
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-SHOP_URL = (PUBLIC_URL + "/?v=20261214hz") if PUBLIC_URL else ""
+SHOP_URL = (PUBLIC_URL + "/?v=20261214ic") if PUBLIC_URL else ""
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -498,12 +498,12 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     """
     if not _USERNAME_BACKFILL_LOCK.acquire(blocking=False):
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="already_running")
-        print(f"Username backfill fo (20261214hz): reason={reason} skipped_run=already_running", flush=True)
+        print(f"Username backfill fo (20261214ic): reason={reason} skipped_run=already_running", flush=True)
         return 0
     try:
         if not TOKEN:
             _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0, error="no_token")
-            print(f"Username backfill fo (20261214hz): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
+            print(f"Username backfill fo (20261214ic): reason={reason} candidates=0 checked_calls=0 recovered=0 skipped=0 remaining=0 reasons=no_token:1", flush=True)
             return 0
         _chats = _backfill_chats()
         c = db()
@@ -684,7 +684,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
         _reason_txt = ",".join(f"{k}:{_reasons[k]}" for k in sorted(_reasons)) or "none"
         _USERNAME_BACKFILL_LAST.update(ok=True, candidates=len(_todo),
                                        checked_calls=_checked_calls, error="")
-        print(f"Username backfill fo (20261214hz): reason={reason} force={1 if force else 0} "
+        print(f"Username backfill fo (20261214ic): reason={reason} force={1 if force else 0} "
               f"candidates={len(_todo)} candidates_all={_candidates_all} chats={len(_chats)} "
               f"attempted={_attempted} checked_calls={_checked_calls} recovered={_found} "
               f"skipped={_skipped_candidates} remaining={_remaining} cleared_markers={_cleared} "
@@ -693,7 +693,7 @@ def backfill_group_usernames(limit=None, force=False, reason="periodic"):
     except Exception as _e:
         _USERNAME_BACKFILL_LAST.update(ok=False, candidates=0, checked_calls=0,
                                        error=type(_e).__name__)
-        print(f"Username backfill fo (20261214hz): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
+        print(f"Username backfill fo (20261214ic): reason={reason} error={type(_e).__name__}: {str(_e)[:160]}", flush=True)
         return 0
     finally:
         _USERNAME_BACKFILL_LOCK.release()
@@ -721,7 +721,7 @@ def record_user(user, start_payload="", chat_type="private"):
         if not _rec_tables_ready["v"]:
             c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT)")
             c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
-            for _sc, _st2 in (("source_channel", "TEXT DEFAULT ''"), ("source_target", "TEXT DEFAULT ''"), ("source_at", "INTEGER DEFAULT 0"), ("last_source_channel", "TEXT DEFAULT ''"), ("last_source_target", "TEXT DEFAULT ''"), ("last_source_at", "INTEGER DEFAULT 0"), ("provenance_reset_at", "INTEGER DEFAULT 0")):
+            for _sc, _st2 in (("source_channel", "TEXT DEFAULT ''"), ("source_target", "TEXT DEFAULT ''"), ("source_at", "INTEGER DEFAULT 0"), ("last_source_channel", "TEXT DEFAULT ''"), ("last_source_target", "TEXT DEFAULT ''"), ("last_source_at", "INTEGER DEFAULT 0"), ("provenance_reset_at", "INTEGER DEFAULT 0"), ("created_at", "INTEGER DEFAULT 0")):
                 try: c.execute(f"ALTER TABLE bot_users ADD COLUMN {_sc} {_st2}")
                 except Exception: pass
             _rec_tables_ready["v"] = True
@@ -755,8 +755,8 @@ def record_user(user, start_payload="", chat_type="private"):
                 pass
         is_new = existing is None
         code = (existing["referral_code"] if existing else None) or ("r" + format(int(tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(tid) % 1296, "x").rjust(2, "0"))
-        c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=COALESCE(NULLIF(excluded.username,''),bot_users.username), first_name=COALESCE(NULLIF(excluded.first_name,''),bot_users.first_name), last_seen=excluded.last_seen",
-                  (tid, user.get("username"), user.get("first_name"), int(time.time()), code))
+        c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=COALESCE(NULLIF(excluded.username,''),bot_users.username), first_name=COALESCE(NULLIF(excluded.first_name,''),bot_users.first_name), last_seen=excluded.last_seen",
+                  (tid, user.get("username"), user.get("first_name"), int(time.time()), code, int(time.time())))
         try:
             if user.get("username"):
                 _full2 = " ".join(x for x in [(user.get("first_name") or "").strip(), (user.get("last_name") or "").strip()] if x)
