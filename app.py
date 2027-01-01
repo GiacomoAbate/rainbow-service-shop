@@ -630,7 +630,7 @@ def init_db():
         _alter_or_queue(c, "ALTER TABLE customers ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0")
     if "blocked" not in cols:
         _alter_or_queue(c, "ALTER TABLE customers ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
-    c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, source_channel TEXT DEFAULT '', source_target TEXT DEFAULT '', source_at INTEGER DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, source_channel TEXT DEFAULT '', source_target TEXT DEFAULT '', source_at INTEGER DEFAULT 0, created_at INTEGER DEFAULT 0)")
     _ocols = [r[1] for r in c.execute("PRAGMA table_info(orders)").fetchall()]
     for _gc, _gt in (("gift_customer_id", "INTEGER"), ("gift_tid", "TEXT DEFAULT ''"), ("gift_username", "TEXT DEFAULT ''"), ("gift_msg", "TEXT DEFAULT ''"), ("credits_applied", "INTEGER DEFAULT 0"), ("client_order_id", "TEXT DEFAULT ''")):
         if _gc not in _ocols: _alter_or_queue(c, f"ALTER TABLE orders ADD COLUMN {_gc} {_gt}")
@@ -798,10 +798,10 @@ def init_db():
         # telegram_id) ma non ha mai premuto /start: il conteggio Utenti
         # della Dashboard deve includerli.
         try:
-            for _cu in c.execute("SELECT telegram_id, name FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
+            for _cu in c.execute("SELECT telegram_id, name, COALESCE(created_at,0) created_at FROM customers WHERE telegram_id IS NOT NULL AND telegram_id<>''").fetchall():
                 _tid = str(_cu["telegram_id"])
                 _code = "r" + format(int(_tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(_tid) % 1296, "x").rjust(2, "0")
-                c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO NOTHING", (_tid, None, _cu["name"], int(time.time()), _code))
+                c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(telegram_id) DO NOTHING", (_tid, None, _cu["name"], int(time.time()), _code, int(_cu["created_at"] or 0)))
         except Exception:
             pass
         c.execute("INSERT INTO settings(key,value) VALUES('botusers_v1','1')")
@@ -1932,7 +1932,7 @@ def ensure_identity_tables(c):
     # lista provenienza restava in caricamento.
     if _identity_tables_done[0]:
         return
-    c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT, source_channel TEXT DEFAULT '', source_target TEXT DEFAULT '', source_at INTEGER DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS bot_users(telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER, referral_code TEXT, source_channel TEXT DEFAULT '', source_target TEXT DEFAULT '', source_at INTEGER DEFAULT 0, created_at INTEGER DEFAULT 0)")
     c.execute("CREATE TABLE IF NOT EXISTS identity_history(id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, field TEXT NOT NULL, old_value TEXT, new_value TEXT, changed_at INTEGER NOT NULL)")
     # fg: identita vista solo nel gruppo (username/nome): NON crea un
     # utente negozio e non entra nei conteggi; serve a completare la
@@ -1985,7 +1985,7 @@ def log_identity(c, tid, name, username):
         bu = c.execute("SELECT username, first_name, last_seen FROM bot_users WHERE telegram_id=?", (str(tid),)).fetchone()
         if not bu:
             _code = "r" + format(int(tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(tid) % 1296, "x").rjust(2, "0")
-            c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO NOTHING", (str(tid), username, name, now, _code))
+            c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(telegram_id) DO NOTHING", (str(tid), username, name, now, _code, now))
             wrote = True
             bu = c.execute("SELECT username, first_name, last_seen FROM bot_users WHERE telegram_id=?", (str(tid),)).fetchone()
         if bu:
@@ -2760,8 +2760,8 @@ def _record_provenance(tg_id, channel, target="", via="miniapp"):
             # link, cosi il primo link tracciato (es. gruppo-joytv del
             # proprietario) diventava Primo e cancellava la storia.
             _row = c.execute("SELECT COALESCE(source_channel,'') sc, COALESCE(provenance_reset_at,0) reset_at FROM bot_users WHERE telegram_id=?", (str(tg_id),)).fetchone()
-            c.execute("INSERT INTO bot_users(telegram_id,last_seen) VALUES(?,?) ON CONFLICT(telegram_id) DO NOTHING",
-                      (str(tg_id), now))
+            c.execute("INSERT INTO bot_users(telegram_id,last_seen,created_at) VALUES(?,?,?) ON CONFLICT(telegram_id) DO NOTHING",
+                      (str(tg_id), now, now))
             if ch == "diretto":
                 c.execute("UPDATE bot_users SET source_channel='diretto',source_target='diretto',source_at=?,provenance_reset_at=0 WHERE telegram_id=? AND COALESCE(source_channel,'')=''",
                           (now, str(tg_id)))
@@ -2915,7 +2915,7 @@ def claim_gift_placeholder(c, tid, username, name=""):
     if not ph: return None
     c.execute("UPDATE customers SET telegram_id=?, name=? WHERE id=?", (str(tid), (name or ph["name"]), ph["id"]))
     try:
-        c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen) VALUES(?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username", (str(tid), str(username).lstrip("@"), name or "", int(time.time())))
+        c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,created_at) VALUES(?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username", (str(tid), str(username).lstrip("@"), name or "", int(time.time()), int(time.time())))
     except Exception:
         pass
     _claimed = c.execute("SELECT * FROM customers WHERE id=?", (ph["id"],)).fetchone()
@@ -2942,10 +2942,10 @@ def ensure_customer_by_tid(c, tid, name="Cliente", lang="it", username=""):
     if tid and username:
         try:
             ensure_identity_tables(c)
-            c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen) VALUES(?,?,?,?) "
+            c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,created_at) VALUES(?,?,?,?,?) "
                       "ON CONFLICT(telegram_id) DO UPDATE SET username=COALESCE(NULLIF(excluded.username,''),bot_users.username), "
                       "first_name=COALESCE(NULLIF(excluded.first_name,''),bot_users.first_name)",
-                      (str(tid), username, name or "", int(time.time())))
+                      (str(tid), username, name or "", int(time.time()), int(time.time())))
         except Exception:
             pass
     r = c.execute("SELECT * FROM customers WHERE telegram_id=?", (str(tid),)).fetchone()
@@ -4681,7 +4681,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214hz"
+_REF_CARD_VERSION = "20261214ic"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4805,9 +4805,9 @@ def referral_send(body: dict = None, x_telegram_init_data: Optional[str] = Heade
             code = str(row["referral_code"] or "") if row else ""
             if not re.fullmatch(r"r[0-9a-f]{6,9}", code):
                 code = "r" + format(int(_tid) * 7919 % 1679616, "x").rjust(4, "0") + format(int(_tid) % 1296, "x").rjust(2, "0")
-                c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code) VALUES(?,?,?,?,?) "
+                c.execute("INSERT INTO bot_users(telegram_id,username,first_name,last_seen,referral_code,created_at) VALUES(?,?,?,?,?,?) "
                           "ON CONFLICT(telegram_id) DO UPDATE SET referral_code=excluded.referral_code",
-                          (_tid, tg.get("username"), tg.get("first_name") or "Cliente", int(time.time()), code))
+                          (_tid, tg.get("username"), tg.get("first_name") or "Cliente", int(time.time()), code, int(time.time())))
             c.commit()
         try: _amt = int(st.get("referral_amount_cents") or 100)
         except Exception: _amt = 100
@@ -4932,7 +4932,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214hz): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214ic): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4983,10 +4983,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214hz): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214ic): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214hz): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214ic): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -11823,7 +11823,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214hz", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ic", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -36397,7 +36397,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214hz): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214ic): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -36830,7 +36830,50 @@ def _profile_load(cust):
     _cust_pub = dict(cust)
     for _k in ("admin_note", "vip_override", "seller_admin_id"):
         _cust_pub.pop(_k, None)
-    _result = {"customer": _cust_pub, "vip_level": lvl, "vip_pct": pct, "spent_cents": spent,
+    # ib: "Iscritto dal" mancava per i clienti vecchi (customers.created_at
+    # aggiunto dopo, default 0: screenshot Giacomo 01/01 17:06, casella
+    # vuota). Data vera = prima attivita' nota tra scheda, bot, ordini,
+    # servizi, movimenti, referral, storico identita'; mai last_seen (e'
+    # l'ultimo accesso, cambierebbe) e mai inventata. Se ricavata, viene
+    # salvata sulla scheda cosi' resta uguale ovunque (Admin compreso).
+    _member_since = int(_cust_pub.get("created_at") or 0)
+    _orders_total = len(orders)
+    try:
+        _cands = []
+        for _sql, _args in (
+            ("SELECT MIN(created_at) m FROM customers WHERE telegram_id=? AND COALESCE(created_at,0)>0", (_tid,)),
+            ("SELECT MIN(created_at) m FROM bot_users WHERE telegram_id=? AND COALESCE(created_at,0)>0", (_tid,)),
+            ("SELECT MIN(source_at) m FROM bot_users WHERE telegram_id=? AND COALESCE(source_at,0)>0", (_tid,)),
+            ("SELECT MIN(o.created_at) m FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=? AND COALESCE(o.created_at,0)>0", (_tid,)),
+            ("SELECT MIN(s.created_at) m FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE cu.telegram_id=? AND COALESCE(s.created_at,0)>0", (_tid,)),
+            ("SELECT MIN(b.created_at) m FROM balance_movements b JOIN customers cu ON cu.id=b.customer_id WHERE cu.telegram_id=? AND COALESCE(b.created_at,0)>0", (_tid,)),
+            ("SELECT MIN(created_at) m FROM referrals WHERE (referred_telegram_id=? OR referrer_telegram_id=?) AND COALESCE(created_at,0)>0", (_tid, _tid)),
+            ("SELECT MIN(changed_at) m FROM identity_history WHERE telegram_id=? AND COALESCE(changed_at,0)>0", (_tid,)),
+        ):
+            try:
+                _r = c.execute(_sql, _args).fetchone()
+                if _r and int(_r["m"] or 0) > 0:
+                    _cands.append(int(_r["m"]))
+            except Exception:
+                pass
+        if _cands:
+            _member_since = min(_cands + ([_member_since] if _member_since else []))
+        _ot = c.execute("SELECT COUNT(*) n FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE cu.telegram_id=?", (_tid,)).fetchone()
+        if _ot:
+            _orders_total = int(_ot["n"] or 0)
+        if _member_since and not int(_cust_pub.get("created_at") or 0):
+            c.execute("UPDATE customers SET created_at=? WHERE id=? AND COALESCE(created_at,0)=0", (_member_since, _cid))
+            c.commit()
+            _cust_pub["created_at"] = _member_since
+    except Exception:
+        pass
+    # ic: quarta casella Profilo = Prossima scadenza (servizio attivo che
+    # scade prima, prova inclusa); se nessuna scadenza il frontend mette
+    # Iscritto dal (member_since: prima data vera, primo avvio bot incluso).
+    _next_subs = [r for r in subs if r["status"] == "active" and int(r["expires_at"]) > now]
+    _next_expiry = min((int(r["expires_at"]) for r in _next_subs), default=0)
+    _next_expiry_name = next((r["product_name"] for r in _next_subs if int(r["expires_at"]) == _next_expiry), "") if _next_expiry else ""
+    _result = {"customer": _cust_pub, "member_since": _member_since, "orders_total": _orders_total, "next_expiry": _next_expiry, "next_expiry_name": _next_expiry_name, "vip_level": lvl, "vip_pct": pct, "spent_cents": spent,
             "suggestions": suggestions[:4], "recommended": recommended,
             "subscriptions": [dict(r) | {"days_left": max(0, (int(r["expires_at"]) - now) // 86400), "plan_days": _sub_plan_days(r)} for r in subs],
             "orders": [dict(r) | {"items": [dict(i) for i in c.execute("SELECT product_id, name, qty, price_cents, duration_days, plan_days, plan_label FROM order_items WHERE order_id=?", (r["id"],)).fetchall()]} for r in orders], "movements": [dict(r) for r in moves],
@@ -37375,7 +37418,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hz", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ic", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37387,7 +37430,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214hz"
+    out["version"] = "20261214ic"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37558,7 +37601,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(agg["aov_n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214hz", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ic", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int(agg["last_backup_at"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
@@ -37684,7 +37727,7 @@ def admin_sources_reset(body: SourceResetIn, authorization: Optional[str] = Head
                 raise HTTPException(400, "Il tuo account non ha un ID Telegram collegato")
         if not tid.isdigit():
             raise HTTPException(400, "ID Telegram non valido")
-        c.execute("INSERT INTO bot_users(telegram_id,last_seen) VALUES(?,?) ON CONFLICT(telegram_id) DO NOTHING", (tid, int(time.time())))
+        c.execute("INSERT INTO bot_users(telegram_id,last_seen,created_at) VALUES(?,?,?) ON CONFLICT(telegram_id) DO NOTHING", (tid, int(time.time()), int(time.time())))
         c.execute("UPDATE bot_users SET source_channel='',source_target='',source_at=0,last_source_channel='',last_source_target='',last_source_at=0,provenance_reset_at=? WHERE telegram_id=?", (int(time.time()), tid))
         c.execute("DELETE FROM source_touches WHERE telegram_id=?", (tid,))
         log_admin(c, admin["username"], "sources_reset", f"provenienza azzerata per ID {tid}" + (" (propria)" if body.mine or not str(body.telegram_id or "").strip() else ""))
