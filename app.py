@@ -4681,7 +4681,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214hr"
+_REF_CARD_VERSION = "20261214ht"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4932,7 +4932,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214hr): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214ht): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4983,10 +4983,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214hr): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214ht): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214hr): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214ht): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5310,7 +5310,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "30"  # hl: doppioni volley/Liga/salto + ledger orizzonte vuoto non completo
+_MATCHES_SCHEMA = "32"  # ht: categorie mancanti (ESPN calcio, ACB/BCL/LVF/CEV ufficiali), refresh forzato
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -5534,9 +5534,9 @@ def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_day
 # gentile: poche richieste ogni refresh (6h), UA identificabile,
 # robots rispettati, tetto byte/timeout, 429 = stop host, niente
 # canali inventati (solo se la fonte ufficiale li dichiara).
-_OFFICIAL_MAX_CALLS = 132  # hf: +16 ESPN NBA/NFL 7 giorni, pacing invariato
+_OFFICIAL_MAX_CALLS = 150  # ht: +8 ESPN soccer/all + ACB/BCL/LVF/CEV M/F, pacing invariato
 _OFFICIAL_PACING = 0.7
-_OFFICIAL_MAX_BYTES = 2560 * 1024  # fs: matchdaily puo superare 1,5MB
+_OFFICIAL_MAX_BYTES = 3584 * 1024  # ht: calendario ACB ufficiale ~2,3MB incorporato
 _robots_cache = {}
 _CX_KNOWN_PAGES = [
     ("2026-12-29", "https://www.ucicyclocrossworldcup.com/en/calendar/2026-2027/besancon-2"),
@@ -5735,7 +5735,7 @@ _EV_BAD_SIDE = re.compile(
     r"perche|perché|quindi|inoltre|tuttavia|ha\s+segnato|realizza\w*|"
     r"top\s+scorer|mvp|record|carriera|stagione\s+scorsa|articolo|"
     r"leggi|continua|scopri|guarda|video|foto|gallery)\b|"
-    r"[;:!?]{1}|\.\.\.|…|(?<!\d)\.(?!\d)", re.I)  # hf: 7.5km biathlon valido
+    r"[;!?]{1}|\.\.\.|…|(?<![\dA-Z])\.(?![\dA-Z])", re.I)  # ht: Le Mans, m:tel, e.V./J.P. veri
 def _ev_side_ok(side):
     side = _ev_clean(side, 60)
     if len(side) < 3 or len(side) > 48: return False
@@ -5744,7 +5744,10 @@ def _ev_side_ok(side):
     # nomi squadra/giocatore/nazione o descrittore sessione: niente
     # frasi (verbi/articoli iniziali, minuscole iniziali)
     if re.match(r"^(il|la|le|gli|lo|un|una|con|per|che|del|della|dei|delle|e|a|in|su|da)\b", side, re.I):
-        return False
+        # ht: Le Mans / Le Havre AC sono squadre vere (<=4 parole,
+        # parole con maiuscola), non frasi di articolo
+        if not (len(side.split()) <= 4 and all(w[:1].isupper() for w in side.split())):
+            return False
     if side[0].islower(): return False
     return True
 def _ev_valid_event(m):
@@ -6899,6 +6902,243 @@ def _parse_espn_scoreboard(raw, comp, sport, now=None):
         if ev: ev["src"] = "open"; out.append(ev)
     return sorted(out, key=lambda x: x["ts"])
 
+
+# ht: categorie intere assenti live 01/01/2027 (La Liga, Copa del
+# Rey, Ligue 1 parziale, Liga ACB, Champions volley, A1 volley
+# femminile, Champions basket) mentre le partite reali c'erano:
+# TSDB/orizzonte non le caricava. Fonti gratuite gia in uso o
+# ufficiali, orari solo dichiarati, niente canali inventati.
+_ESPN_SOCCER_SLUGS = (
+    ("english-premier-league", "Premier League"), ("italian-serie-a", "Serie A"),
+    ("laliga", "La Liga"), ("ligue-1", "Ligue 1"),
+    ("portuguese-primeira-liga", "Liga Portugal"), ("bundesliga", "Bundesliga"),
+    ("uefa-champions-league", "Champions League"), ("champions-league", "Champions League"),
+    ("uefa-europa-league", "Europa League"), ("europa-league", "Europa League"),
+    ("conference-league", "Conference League"), ("fa-cup", "FA Cup"),
+    ("copa-del-rey", "Copa del Rey"), ("coppa-italia", "Coppa Italia"),
+    ("coupe-de-france", "Coupe de France"), ("dfb-pokal", "DFB-Pokal"))
+
+def _parse_espn_soccer_all(raw, now=None):
+    """ht: ESPN soccer/all, una chiamata al giorno per tutto il
+    calcio configurato (slug stagione + uid lega Copa del Rey
+    l:3951 verificato contro la fonte dedicata esp.copa_del_rey).
+    src=open: ufficiali/TSDB vincono in riconciliazione."""
+    from datetime import datetime, timezone
+    now = int(now or time.time()); out = []
+    try: evs = (json.loads(str(raw or "{}")) or {}).get("events") or []
+    except Exception: return []
+    for e in evs:
+        if not isinstance(e, dict): continue
+        slug = str((e.get("season") or {}).get("slug") or "")
+        comp = ""
+        if "~l:3951~" in str(e.get("uid") or ""): comp = "Copa del Rey"
+        else:
+            for suf, label in _ESPN_SOCCER_SLUGS:
+                if slug.endswith(suf): comp = label; break
+        if not comp: continue
+        try:
+            dt = datetime.fromisoformat(str(e.get("date") or "").replace("Z", "+00:00"))
+            if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+            ts = int(dt.timestamp())
+        except Exception: continue
+        if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+        comps = e.get("competitions") or []
+        comp0 = comps[0] if comps and isinstance(comps[0], dict) else {}
+        home = away = None
+        for c in comp0.get("competitors") or []:
+            if not isinstance(c, dict): continue
+            if c.get("homeAway") == "home": home = c
+            elif c.get("homeAway") == "away": away = c
+        if not home or not away: continue
+        def _nm(c): return str((c.get("team") or {}).get("displayName") or "")
+        def _lg(c): return str((c.get("team") or {}).get("logo") or "")
+        venue = comp0.get("venue") or {}
+        ev = _ev_event(ts, _nm(home) + " - " + _nm(away), comp, "calcio",
+                       venue=str(venue.get("fullName") or "") if isinstance(venue, dict) else "",
+                       city=str((venue.get("address") or {}).get("city") or "") if isinstance(venue, dict) else "",
+                       hb=_lg(home), ab=_lg(away))
+        if ev: ev["src"] = "open"; out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
+def _parse_acb(raw, now=None):
+    """ht: calendario ufficiale acb.com (JSON incorporato RSC:
+    chunk con teams[] propri, riferimenti $chunk:props:data:teams:N,
+    startDateTime UTC, canale primario dichiarato, loghi)."""
+    from datetime import datetime, timezone
+    now = int(now or time.time()); out = []
+    text = str(raw or "").replace('\\"', '"')
+    def _teams_of(chunk):
+        ti = -1
+        for cm in re.finditer(re.escape(chunk) + r":\[", text):
+            cand = text.find('"teams":[{', cm.start(), cm.start() + 300000)
+            if cand >= 0: ti = cand; break
+        if ti < 0: return []
+        teams = []
+        for m in re.finditer(r'\{"id":\d+,"competitionId":[^}]*?"fullName":"([^"]+)"[^}]*?"logo":"([^"]*)"', text[ti:ti+200000]):
+            name = m.group(1).encode("utf-8", "ignore").decode("unicode_escape", "ignore") if "\\u" in m.group(1) else m.group(1)
+            if len(name) > 1 and name[0].islower() and name[1].isupper(): name = name[0].upper() + name[1:]  # iLERNA
+            teams.append((name, m.group(2)))
+            if len(teams) >= 24: break
+        return teams
+    cache = {}
+    for m in re.finditer(r'"homeTeam":"\$([^:"]+):props:data:teams:(\d+)","awayTeam":"\$[^:"]+:props:data:teams:(\d+)"[^}]*?"startDateTime":"([^"]+)"[^}]*?"broadcastChannels":\{"primary":\[\{"name":"([^"]*)"', text):
+        chunk = m.group(1)
+        if chunk not in cache: cache[chunk] = _teams_of(chunk)
+        teams = cache[chunk]
+        hi, ai = int(m.group(2)), int(m.group(3))
+        if hi >= len(teams) or ai >= len(teams): continue
+        try:
+            dt = datetime.fromisoformat(m.group(4).replace("Z", "+00:00"))
+            if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+            ts = int(dt.timestamp())
+        except Exception: continue
+        if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+        ev = _ev_event(ts, teams[hi][0] + " - " + teams[ai][0], "Liga ACB", "basket",
+                       channel=m.group(5), hb=teams[hi][1], ab=teams[ai][1])
+        if ev: out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
+def _parse_bcl(raw, now=None):
+    """ht: Basketball Champions League ufficiale (JSON incorporato
+    championsleague.basketball: squadre, gameDateTimeUTC, sede)."""
+    from datetime import datetime, timezone
+    now = int(now or time.time()); out = []
+    text = str(raw or "").replace('\\"', '"')
+    pat = re.compile(r'"teamA":\{"teamId":\d+[^}]*?"officialName":"[^"]+","shortName":"([^"]+)"\},"teamB":\{"teamId":\d+[^}]*?"officialName":"[^"]+","shortName":"([^"]+)"\}[^}]*?"hostCity":"([^"]*)"[^}]*?"venueName":"([^"]*)","gameDateTime":"[^"]*","gameDateTimeUTC":"([^"]+)"')
+    for m in pat.finditer(text):
+        try:
+            dt = datetime.fromisoformat(m.group(5)).replace(tzinfo=timezone.utc)
+            ts = int(dt.timestamp())
+        except Exception: continue
+        if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+        ev = _ev_event(ts, m.group(1) + " - " + m.group(2), "Champions basket", "basket",
+                       venue=m.group(4), city=m.group(3))
+        if ev: out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
+def _parse_lvf(raw, now=None):
+    """ht: calendario ufficiale Lega Volley Femminile A1 (tabelle
+    HTML: data, ora Roma, palazzetto, due club con logo)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    import html as _html
+    now = int(now or time.time()); out = []
+    text = str(raw or "")
+    pat = re.compile(r'<th scope="col">(\d{2})/(\d{2})/(\d{4})</th>\s*<th scope="col">(\d{2}):(\d{2})</th>.*?<th scope="col">([^<]+)</th>.*?MATCH CENTER</a></th>\s*</tr>\s*</thead>\s*<tbody>(.*?)</tbody>', re.S)
+    for m in pat.finditer(text):
+        clubs = re.findall(r'<img src="(https://[^"]+)"[^>]*>\s*([^<]+?)\s*</a>', m.group(7))
+        if len(clubs) < 2: continue
+        try:
+            dt = datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)),
+                          int(m.group(4)), int(m.group(5)), tzinfo=ZoneInfo("Europe/Rome"))
+            ts = int(dt.timestamp())
+        except Exception: continue
+        if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+        ev = _ev_event(ts, _html.unescape(clubs[0][1].strip()) + " - " + _html.unescape(clubs[1][1].strip()),
+                       "Serie A1 volley femminile", "pallavolo",
+                       venue=_html.unescape(m.group(6).strip()),
+                       hb=clubs[0][0], ab=clubs[1][0])
+        if ev: out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
+def _parse_volleyballtv(raw, comp, now=None):
+    """ht: CEV Champions League da VolleyballTV (fixtures HTML:
+    dateTime UTC dichiarato, squadre in title, loghi, sede).
+    La pagina CEV ufficiale e Blazor senza orari leggibili."""
+    from datetime import datetime, timezone
+    now = int(now or time.time()); out = []
+    text = str(raw or "")
+    pat = re.compile(r'dateTime="([^"]+)"[^>]*>.*?<b title="([^"]+)">.*?<b title="([^"]+)">', re.S)
+    # ordine reale: squadra casa, time, squadra ospite: gestito sotto
+    pat2 = re.compile(r'<b title="([^"]+)">[^<]*</b></span><span class="ls__res"><time[^>]*dateTime="([^"]+)"[^>]*>.*?<b title="([^"]+)">', re.S)
+    for m in pat2.finditer(text):
+        try:
+            dt = datetime.fromisoformat(m.group(2).replace("Z", "+00:00"))
+            if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+            ts = int(dt.timestamp())
+        except Exception: continue
+        if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+        ev = _ev_event(ts, m.group(1) + " - " + m.group(3), comp, "pallavolo")
+        if ev: ev["src"] = "open"; out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
+def _parse_espn_tennis(raw, now=None):
+    """hs: tennis da ESPN tennis/all (gratuito, gia in uso NBA/NFL).
+    Causa assenza 01/01/2027: TheSportsDB ATP (4464) e WTA (4517)
+    rispondono vuote su next/day 02-04/01 mentre United Cup,
+    Brisbane, Auckland, Hong Kong e Canberra sono in corso.
+    Solo singolare tabellone principale + United Cup intera
+    (singoli e doppio misto): qualificazioni e doppi dei tornei
+    normali fuori, altrimenti 27 sole qualificazioni il 02/01
+    sommergono lista e album. Solo orari dichiarati: le partite
+    con orario TBD (placeholder 05:00Z, es. Brisbane 03-04/01
+    prima dell'order of play) entrano alla refresh in cui ESPN
+    dichiara l'ora vera, mai un orario inventato. Niente canali
+    inventati. Bandiere solo se ESPN dichiara il paese."""
+    from datetime import datetime, timezone
+    now = int(now or time.time()); out = []; seen = set()
+    try: evs = (json.loads(str(raw or "{}")) or {}).get("events") or []
+    except Exception: return []
+    for e in evs:
+        if not isinstance(e, dict): continue
+        tourney = _ev_clean(e.get("name"), 60)
+        tourney = re.sub(r"\s+presented by\s+.*$", "", tourney, flags=re.I)
+        tourney = re.sub(r"^(Bank of China|Workday)\s+", "", tourney)
+        if not tourney: continue
+        venue_name = str((e.get("venue") or {}).get("displayName") or "")
+        for g in e.get("groupings") or []:
+            if not isinstance(g, dict): continue
+            gname = str((g.get("grouping") or {}).get("displayName") or "")
+            for c in g.get("competitions") or []:
+                if not isinstance(c, dict): continue
+                rnd = str((c.get("round") or {}).get("displayName") or "")
+                if tourney != "United Cup":
+                    if "Singles" not in gname: continue
+                    if "Qualifying" in rnd: continue
+                st = ((c.get("status") or {}).get("type") or {})
+                if st.get("completed") or st.get("state") == "post": continue
+                if str(st.get("shortDetail") or "").strip().upper() == "TBD": continue
+                try:
+                    dt = datetime.fromisoformat(str(c.get("date") or "").replace("Z", "+00:00"))
+                    if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+                    ts = int(dt.timestamp())
+                except Exception: continue
+                if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+                sides = []
+                _comps = sorted((x for x in c.get("competitors") or [] if isinstance(x, dict)),
+                                key=lambda x: 0 if x.get("homeAway") == "home" else 1)
+                for x in _comps:
+                    if not isinstance(x, dict): continue
+                    ath = x.get("athlete") or {}
+                    ros = x.get("roster") or {}
+                    name = str(ath.get("displayName") or ros.get("displayName") or "").strip()
+                    short = str(ath.get("shortName") or ros.get("shortDisplayName") or name).strip()
+                    flag_alt = str((ath.get("flag") or {}).get("alt") or "")
+                    if not flag_alt:
+                        for a2 in ros.get("athletes") or []:
+                            flag_alt = str(((a2 or {}).get("flag") or {}).get("alt") or "")
+                            if flag_alt: break
+                    sides.append((name, short, _ev_country_code(flag_alt)))
+                if len(sides) != 2: continue
+                if any(not n or "TBD" in n.upper() for n, _s2, _f in sides): continue
+                if tourney == "United Cup":
+                    comp = "United Cup"
+                else:
+                    tour = "WTA" if gname.startswith("Women") else "ATP"
+                    comp = tour + " " + tourney
+                court = str((c.get("venue") or {}).get("court") or "").strip()
+                venue = (court + ", " if court else "") + str((c.get("venue") or {}).get("fullName") or venue_name)
+                ev = None
+                for names in ((sides[0][0], sides[1][0]), (sides[0][1], sides[1][1])):
+                    ev = _ev_event(ts, names[0] + " - " + names[1], comp, "tennis",
+                                   venue=venue, hf=sides[0][2], af=sides[1][2])
+                    if ev: break
+                if not ev: continue
+                k = (ev["ts"], _ev_norm(ev["teams"]), _ev_norm(ev["comp"]))
+                if k in seen: continue
+                seen.add(k); ev["src"] = "open"; out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
 def _liga_team_name(v):
     n=_ev_clean(v,60)
     return {"SL Benfica":"Benfica","Sport Lisboa e Benfica":"Benfica","Sporting Clube de Portugal":"Sporting CP","Sporting Clube de Braga":"SC Braga","GD Estoril Praia":"Estoril Praia","CF Estrela da Amadora":"Estrela Amadora","Vitória Guimarães":"Vitória SC","Vitória de Guimarães":"Vitória SC"}.get(n,n)
@@ -7220,6 +7460,11 @@ _COMP_LOGO_DIRECT_RASTER = {
     # hp: UCI Cyclo-cross World Cup, logo reale verificato 200
     # (250x52 PNG): Zonhoven 03/01 era senza lb in lista/poster.
     "ciclocross coppa del mondo": "https://thumb.wikimedia.org/wikipedia/en/thumb/8/8a/Uci-world-cup-logo.png/250px-Uci-world-cup-logo.png",
+    # hs: badge ATP/WTA TheSportsDB verificati 200 (01/01/2027),
+    # logo United Cup Wikimedia verificato 200.
+    "atp": "https://r2.thesportsdb.com/images/media/league/badge/q7aej51769857150.png",
+    "wta": "https://r2.thesportsdb.com/images/media/league/badge/bddhun1768230678.png",
+    "united cup": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/40/United_Cup_logo.jpg/250px-United_Cup_logo.jpg",
 }
 # hd: loghi incorporati (Ipswich/Chelsea/Islanders/Capitals/NHL/
 # Eurolega arancione precedente): in live il fetch falliva e
@@ -9329,7 +9574,11 @@ _EMBEDDED_LOGOS = {
 def _comp_logo_url(comp):
     """ha: logo competizione diretto, anche con suffisso turno."""
     _c = str(comp or "").split("·")[0].strip()
-    return _COMP_LOGO_DIRECT_RASTER.get(_ev_norm(_c), "")
+    _n = _ev_norm(_c)
+    # hs: "ATP Brisbane International"/"WTA ASB Classic" -> badge tour
+    if _n.startswith("atp "): return _COMP_LOGO_DIRECT_RASTER["atp"]
+    if _n.startswith("wta "): return _COMP_LOGO_DIRECT_RASTER["wta"]
+    return _COMP_LOGO_DIRECT_RASTER.get(_n, "")
 _logo_page_cache = {}
 def _logo_candidates(raw):
     """(url, contesto alt/class/id/rel) da meta/link/img/srcset."""
@@ -9532,6 +9781,51 @@ def _matches_official_events(fetch_text, diag=None):
             failed.pop(_ename, None); events.extend(_got_e)
         elif _ename not in failed:
             failed[_ename] = "empty_window"
+    # hs: tennis ESPN tennis/all in 3 chiamate (oggi/+3/+6): la
+    # singola data ritorna i tornei a cavallo di quel giorno, tre
+    # date coprono i tornei che iniziano entro 7 giorni senza
+    # perdere United Cup (assente gia con dates=+6). Dedupe in
+    # merge; TSDB ATP/WTA vuota a inizio 2027.
+    _got_t = []
+    for _off_t in (0, 3, 6):
+        _d_t = (_today_p + _tdp(days=_off_t)).strftime("%Y%m%d")
+        _raw_t = grab("EspnTennis", "https://site.web.api.espn.com/apis/site/v2/sports/tennis/all/scoreboard?dates=%s&limit=500" % _d_t)
+        if _raw_t: _got_t.extend(_parse_espn_tennis(_raw_t))
+        if failed.get("EspnTennis") in ("http429", "budget"): break
+    if _got_t:
+        failed.pop("EspnTennis", None); events.extend(_got_t)
+    elif "EspnTennis" not in failed:
+        failed["EspnTennis"] = "empty_window"
+    # ht: calcio completo ESPN soccer/all (8 date, una chiamata al
+    # giorno: La Liga/Copa/Ligue 1 assenti o parziali da TSDB) +
+    # ufficiali ACB/BCL/LVF + CEV VolleyballTV. Ogni fonte isolata.
+    _got_s = []
+    for _off_s in range(-1, 7):
+        _d_s = (_today_p + _tdp(days=_off_s)).strftime("%Y%m%d")
+        _raw_s = grab("EspnSoccer", "https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?dates=%s&limit=500" % _d_s)
+        if _raw_s: _got_s.extend(_parse_espn_soccer_all(_raw_s))
+        if failed.get("EspnSoccer") in ("http429", "budget"): break
+    if _got_s:
+        failed.pop("EspnSoccer", None); events.extend(_got_s)
+    elif "EspnSoccer" not in failed:
+        failed["EspnSoccer"] = "empty_window"
+    for _hname, _hurl, _hparse in (
+            ("ACBOfficial", "https://www.acb.com/calendario/", _parse_acb),
+            ("BCLOfficial", "https://www.championsleague.basketball/en/games", _parse_bcl),
+            ("LVFOfficial", "https://www.legavolleyfemminile.it/calendario/?serie=1", _parse_lvf)):
+        _raw_h = grab(_hname, _hurl)
+        _got_h = _hparse(_raw_h) if _raw_h else []
+        if _raw_h and not _got_h: failed[_hname] = "empty"
+        elif _got_h: failed.pop(_hname, None)
+        events.extend(_got_h)
+    for _cname, _curl, _ccomp in (
+            ("CEVMen", "https://volleyballtv.net/en/tournament/cev-champions-league-men/2027/fixtures", "Champions volley"),
+            ("CEVWomen", "https://volleyballtv.net/en/tournament/cev-champions-league-women/2027/fixtures", "Champions volley femminile")):
+        _raw_c = grab(_cname, _curl)
+        _got_c = _parse_volleyballtv(_raw_c, _ccomp) if _raw_c else []
+        if _raw_c and not _got_c: failed[_cname] = "empty"
+        elif _got_c: failed.pop(_cname, None)
+        events.extend(_got_c)
     # Six Kings: Webook ufficiale + SPA; risultati da sindicazione
     # SPA (saudiarabiapr) discovery categoria, fallback Google News
     # RSS filtrato non-Sky. Mai scraping Sky.
@@ -10418,7 +10712,7 @@ def _matches_merge_events(groups, now=None, stats=None):
 
 
 _MATCHES_INCOMPLETE = {}
-_MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","EuroCup","Champions League","Serie A basket","Lega Basket Femminile","Sci alpino","Salto sci","Superlega volley","Liga Portugal","ATP","WTA"}
+_MATCHES_PRIORITY = {"Serie A","Serie B","Premier League","NBA","Eurolega","EuroCup","Champions League","Serie A basket","Lega Basket Femminile","Sci alpino","Salto sci","Superlega volley","Liga Portugal","ATP","WTA","La Liga","Ligue 1","Copa del Rey","Liga ACB","Champions volley","Serie A1 volley femminile","Champions basket"}
 # fw: minimo atteso di una giornata prioritaria oggi/domani. Sotto
 # soglia la copertura e incompleta (next singolo o round tagliato):
 # niente schema "completo", retry con backoff invece di congelare
@@ -11487,7 +11781,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214hr", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ht", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -13942,8 +14236,8 @@ def _daily_logo_prefetch(events, budget_seconds=4):
     print(f"DAILY LOGO PREFETCH ok={_ok}/{len(urls)} ms={_out['ms']}", flush=True)
     return _out
 
-_DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Liga Portugal", "Champions League", "Europa League", "Conference League", "NBA", "NHL", "Eurolega", "EuroCup", "Serie A basket", "Lega Basket Femminile", "Sci alpino", "Salto sci", "Superlega volley", "Coppa Italia volley", "Supercoppa volley", "Supercoppa basket femminile", "Coppa Italia basket femminile", "Sardinia Cup", "Ciclocross Coppa del Mondo", "Champions volley", "Six Kings Slam", "ATP", "WTA", "Formula 1", "MotoGP"]
-_DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Supercoppa Italiana": "IT", "Premier League": "EN", "FA Cup": "EN", "La Liga": "ES", "Copa del Rey": "ES", "Bundesliga": "DE", "DFB-Pokal": "DE", "Ligue 1": "FR", "Coupe de France": "FR", "Champions League": "EU", "Europa League": "EU", "Conference League": "EU", "NBA": "US", "NHL": "US", "Eurolega": "EU", "Six Kings Slam": "SA", "ATP": "EU", "WTA": "EU", "Formula 1": "EU", "MotoGP": "EU"}
+_DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Liga Portugal", "Champions League", "Europa League", "Conference League", "NBA", "NHL", "Eurolega", "EuroCup", "Serie A basket", "Lega Basket Femminile", "Sci alpino", "Salto sci", "Superlega volley", "Coppa Italia volley", "Supercoppa volley", "Supercoppa basket femminile", "Coppa Italia basket femminile", "Sardinia Cup", "Ciclocross Coppa del Mondo", "Champions volley", "Six Kings Slam", "United Cup", "ATP", "WTA", "Formula 1", "MotoGP"]
+_DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Supercoppa Italiana": "IT", "Premier League": "EN", "FA Cup": "EN", "La Liga": "ES", "Copa del Rey": "ES", "Bundesliga": "DE", "DFB-Pokal": "DE", "Ligue 1": "FR", "Coupe de France": "FR", "Champions League": "EU", "Europa League": "EU", "Conference League": "EU", "NBA": "US", "NHL": "US", "Eurolega": "EU", "Six Kings Slam": "SA", "United Cup": "AU", "ATP": "EU", "WTA": "EU", "Formula 1": "EU", "MotoGP": "EU"}
 
 # fg base approvata esatta caricata da Giacomo 2026-12-28: base-neon-joytv.jpg (JoyTV neon) sha256=8a73858b9b68d6698c9b101e02e4c157609c0ad18ab9b82cd156643cc9c5c927
 _DAILY_BASE_NEON_B64 = (
@@ -33176,7 +33470,7 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                 "Lega Basket Femminile": (255, 80, 180),
                 "Superlega volley": (255, 210, 0), "Coppa Italia volley": (255, 170, 0),
                 "Champions volley": (0, 220, 200), "ATP": (0, 220, 120),
-                "WTA": (120, 255, 60), "Six Kings Slam": (0, 230, 80),
+                "WTA": (120, 255, 60), "United Cup": (0, 200, 255), "Six Kings Slam": (0, 230, 80),
                 "Formula 1": (255, 50, 50), "MotoGP": (0, 190, 255),
                 "NHL": (120, 220, 255), "Sci alpino": (160, 230, 255),
                 "Salto sci": (0, 200, 255), "Ciclocross Coppa del Mondo": (255, 140, 0)}
@@ -36061,7 +36355,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214hr): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214ht): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -37039,7 +37333,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hr", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ht", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37051,7 +37345,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214hr"
+    out["version"] = "20261214ht"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37207,7 +37501,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214hr", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ht", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
