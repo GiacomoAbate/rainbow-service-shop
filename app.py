@@ -4206,6 +4206,115 @@ _FLAG_STRIPES = {
     "QA": (1, [(255, 255, 255), (141, 27, 61), (141, 27, 61)]),
 }
 
+def _poster_flag_draw(d, code, x, y, w, h):
+    """ii: bandiera del PAESE in entrambe le locandine (neon/elegante).
+
+    Prima la neon conosceva poche strisce e per GB/DK/CZ/GR... cadeva
+    sulla bandiera europea (stelle): Giacomo 2027-01-01. Helper unico:
+    strisce _FLAG_STRIPES + disegni speciali (GB, croci nordiche, GR,
+    CH, JP, TR, GE, EN, US, CZ). EU solo se il codice e' davvero EU;
+    codice sconosciuto = sigla su fondo scuro, mai stelle europee."""
+    import math as _m
+    code = str(code or "").strip().upper()
+    x, y, w, h = int(x), int(y), int(w), int(h)
+    _stripes = dict(_FLAG_STRIPES)
+    _stripes.update({
+        "IT": (1, [(0, 146, 70), (255, 255, 255), (206, 43, 55)]),
+        "FR": (1, [(0, 85, 164), (255, 255, 255), (239, 65, 53)]),
+        "DE": (0, [(0, 0, 0), (221, 0, 0), (255, 206, 0)]),
+        "ES": (0, [(170, 21, 27), (241, 191, 0), (170, 21, 27)]),
+    })
+    if code in ("DK", "SE", "NO", "FI", "IS", "CH", "GR", "TR", "JP",
+                "GB", "SCT", "WLS", "EN", "US", "GE", "CZ"):
+        _bg = {"DK": (198, 12, 48), "SE": (0, 106, 167), "NO": (186, 12, 47),
+               "FI": (255, 255, 255), "IS": (2, 82, 156), "CH": (218, 41, 28),
+               "GR": (13, 94, 175), "TR": (227, 10, 23), "JP": (255, 255, 255),
+               "GB": (1, 33, 105), "SCT": (0, 94, 184), "WLS": (255, 255, 255),
+               "EN": (255, 255, 255), "US": (255, 255, 255),
+               "GE": (255, 255, 255), "CZ": (255, 255, 255)}[code]
+        d.rectangle([x, y, x + w, y + h], fill=_bg)
+        if code == "WLS":
+            d.rectangle([x, y + h // 2, x + w, y + h], fill=(0, 177, 64))
+        if code == "CZ":
+            d.rectangle([x, y + h // 2, x + w, y + h], fill=(215, 20, 26))
+            d.polygon([(x, y), (x + w // 2, y + h // 2), (x, y + h)], fill=(17, 69, 126))
+        elif code in ("DK", "SE", "NO", "FI", "IS", "SCT"):
+            _cc = {"DK": (255, 255, 255), "SE": (254, 204, 0), "NO": (255, 255, 255),
+                   "FI": (0, 47, 108), "IS": (255, 255, 255), "SCT": (255, 255, 255)}[code]
+            if code == "SCT":
+                d.line([x + 2, y + 2, x + w - 2, y + h - 2], fill=_cc, width=max(4, h // 6))
+                d.line([x + w - 2, y + 2, x + 2, y + h - 2], fill=_cc, width=max(4, h // 6))
+            else:
+                d.rectangle([x + w // 3 - max(3, w // 14), y, x + w // 3 + max(3, w // 14), y + h], fill=_cc)
+                d.rectangle([x, y + h // 2 - max(3, h // 10), x + w, y + h // 2 + max(3, h // 10)], fill=_cc)
+            if code in ("NO", "IS"):
+                _ic = (0, 32, 91) if code == "NO" else (220, 30, 53)
+                d.rectangle([x + w // 3 - max(2, w // 26), y, x + w // 3 + max(2, w // 26), y + h], fill=_ic)
+                d.rectangle([x, y + h // 2 - max(2, h // 18), x + w, y + h // 2 + max(2, h // 18)], fill=_ic)
+        elif code == "CH":
+            d.rectangle([x + w // 2 - max(3, w // 14), y + h // 4, x + w // 2 + max(3, w // 14), y + 3 * h // 4], fill=(255, 255, 255))
+            d.rectangle([x + w // 3, y + h // 2 - max(3, h // 10), x + 2 * w // 3, y + h // 2 + max(3, h // 10)], fill=(255, 255, 255))
+        elif code == "GR":
+            for i in range(1, 9, 2):
+                d.rectangle([x, y + i * h // 9, x + w, y + (i + 1) * h // 9], fill=(255, 255, 255))
+            d.rectangle([x, y, x + w * 10 // 27, y + h * 5 // 9], fill=(13, 94, 175))
+            d.rectangle([x + w * 5 // 27 - max(2, w // 24), y, x + w * 5 // 27 + max(2, w // 24), y + h * 5 // 9], fill=(255, 255, 255))
+            d.rectangle([x, y + h * 5 // 18 - max(2, h // 20), x + w * 10 // 27, y + h * 5 // 18 + max(2, h // 20)], fill=(255, 255, 255))
+        elif code in ("TR", "JP"):
+            _dc = (255, 255, 255) if code == "TR" else (188, 0, 45)
+            d.ellipse([x + w // 2 - h // 4, y + h // 4, x + w // 2 + h // 4, y + 3 * h // 4], fill=_dc)
+            if code == "TR":
+                d.ellipse([x + w // 2 - h // 6, y + h // 3, x + w // 2 + h // 3, y + 2 * h // 3], fill=(227, 10, 23))
+        elif code == "GB":
+            d.line([x + 2, y + 2, x + w - 2, y + h - 2], fill=(255, 255, 255), width=max(5, h // 5))
+            d.line([x + w - 2, y + 2, x + 2, y + h - 2], fill=(255, 255, 255), width=max(5, h // 5))
+            d.rectangle([x + w // 2 - max(4, w // 11), y, x + w // 2 + max(4, w // 11), y + h], fill=(255, 255, 255))
+            d.rectangle([x, y + h // 2 - max(4, h // 7), x + w, y + h // 2 + max(4, h // 7)], fill=(255, 255, 255))
+            d.rectangle([x + w // 2 - max(3, w // 18), y, x + w // 2 + max(3, w // 18), y + h], fill=(200, 16, 46))
+            d.rectangle([x, y + h // 2 - max(3, h // 11), x + w, y + h // 2 + max(3, h // 11)], fill=(200, 16, 46))
+        elif code == "EN":
+            d.rectangle([x + w // 2 - max(3, w // 14), y, x + w // 2 + max(3, w // 14), y + h], fill=(206, 17, 38))
+            d.rectangle([x, y + h // 2 - max(3, h // 10), x + w, y + h // 2 + max(3, h // 10)], fill=(206, 17, 38))
+        elif code == "US":
+            for i in range(7):
+                d.rectangle([x, y + i * h // 7, x + w, y + (i + 1) * h // 7],
+                            fill=(179, 34, 52) if i % 2 == 0 else (255, 255, 255))
+            d.rectangle([x, y, x + w * 2 // 5, y + h // 2], fill=(10, 49, 97))
+        elif code == "GE":
+            d.rectangle([x + w // 2 - max(3, w // 16), y, x + w // 2 + max(3, w // 16), y + h], fill=(218, 41, 28))
+            d.rectangle([x, y + h // 2 - max(3, h // 12), x + w, y + h // 2 + max(3, h // 12)], fill=(218, 41, 28))
+            for _qx, _qy in ((x + w // 4, y + h // 4), (x + 3 * w // 4, y + h // 4),
+                             (x + w // 4, y + 3 * h // 4), (x + 3 * w // 4, y + 3 * h // 4)):
+                d.rectangle([_qx - 2, _qy - h // 8, _qx + 2, _qy + h // 8], fill=(218, 41, 28))
+                d.rectangle([_qx - w // 12, _qy - 2, _qx + w // 12, _qy + 2], fill=(218, 41, 28))
+    elif code in _stripes:
+        _vert, _cols = _stripes[code]
+        for i, col in enumerate(_cols):
+            if _vert:
+                d.rectangle([x + i * w // len(_cols), y, x + (i + 1) * w // len(_cols), y + h], fill=col)
+            else:
+                d.rectangle([x, y + i * h // len(_cols), x + w, y + (i + 1) * h // len(_cols)], fill=col)
+        if code == "ES":
+            d.rounded_rectangle([x + w * 0.22, y + h * 0.30, x + w * 0.42, y + h * 0.74],
+                                radius=3, fill=(241, 191, 0), outline=(170, 21, 27), width=2)
+        if code in ("PT", "MX", "AR", "HR", "RS", "SK", "SI", "EC", "VE", "CO", "BR"):
+            r = max(5, h // 5)
+            d.ellipse([x + w // 2 - r, y + h // 2 - r, x + w // 2 + r, y + h // 2 + r],
+                      fill=(255, 213, 0) if code in ("PT", "EC", "CO", "VE", "BR") else (255, 255, 255))
+    elif code == "EU":
+        d.rectangle([x, y, x + w, y + h], fill=(0, 51, 153))
+        for i in range(12):
+            _cx = x + w / 2 + w * 0.28 * _m.cos(i * _m.pi / 6)
+            _cy = y + h / 2 + h * 0.28 * _m.sin(i * _m.pi / 6)
+            d.ellipse([_cx - 3, _cy - 3, _cx + 3, _cy + 3], fill=(255, 204, 0))
+    else:
+        d.rectangle([x, y, x + w, y + h], fill=(10, 16, 52))
+        try:
+            d.text((x + w / 2, y + h / 2), code[:3] or "?", fill=(235, 240, 255), anchor="mm")
+        except Exception:
+            pass
+
+
 def _flag_emoji(code):
     if code in _FLAG_EMOJI_SPECIAL:
         return _FLAG_EMOJI_SPECIAL[code]
@@ -4240,7 +4349,14 @@ _DISCIPLINE = (("ciclocross", "Ciclocross"), ("salto sci", "Salto sci"),
                ("sci alpino", "Sci alpino"), ("sci di fondo", "Sci di fondo"),
                ("combinata nordica", "Combinata nordica"), ("biathlon", "Biathlon"))
 
+_TEAM_SPORTS = {"calcio", "basket", "pallavolo", "pallanuoto",
+                "hockey", "football", "tennis", "rugby"}
 def _ev_is_single(teams, comp="", sport=""):
+    # ii: sport di squadra = partita vera anche se il nome contiene
+    # Women/Men/Finale (Derthona Basket Women - Brixia Basket Women
+    # diventava titolo singolo LIVE senza loghi ne' VS, 2027-01-01).
+    if str(sport or "").strip().lower() in _TEAM_SPORTS:
+        return False
     if str(sport or "") in _SINGLE_SPORTS:
         return True
     parts = [x.strip() for x in str(teams or "").split(" - ", 1)]
@@ -4681,7 +4797,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214ih"
+_REF_CARD_VERSION = "20261214ii"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4932,7 +5048,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214ih): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214ii): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4983,10 +5099,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214ih): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214ii): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214ih): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214ii): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -12151,7 +12267,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ih", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ii", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -34048,7 +34164,7 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
         for _pass in range(3):
             _stripped = False
             for _suf in (" FC", " AFC", " CF", " SC", " Basketbol", " Basketball",
-                         " Baloncesto", " Basket", " BC", " United", " City", " Hotspur"):
+                         " Baloncesto", " Basket Women", " Basket", " Women", " BC", " United", " City", " Hotspur"):
                 if nm.endswith(_suf) and len(nm) > len(_suf) + 2:
                     nm = nm[:-len(_suf)]; _stripped = True; break
             if not _stripped:
@@ -34087,55 +34203,16 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
         return False
 
     def _flag(im, code, cx, cy, w=88, h=54, exact=False):
+        # ii: bandiera del paese (helper unico), mai stelle EU per
+        # GB/DK/CZ/GR come nella locandina 02/01/2027.
         x, y = int(cx - w / 2), int(cy - h / 2)
         _d = ImageDraw.Draw(im, "RGBA")
         if not exact:
             _d.rounded_rectangle([x - 3, y - 3, x + w + 3, y + h + 3], radius=11,
                                  fill=(0, 0, 16, 160))
-        _stripes = {"IT": (1, [(0, 146, 70), (255, 255, 255), (206, 43, 55)]),
-                    "FR": (1, [(0, 85, 164), (255, 255, 255), (239, 65, 53)]),
-                    "DE": (0, [(0, 0, 0), (221, 0, 0), (255, 206, 0)]),
-                    "ES": (0, [(170, 21, 27), (241, 191, 0), (170, 21, 27)]),
-                    "PT": (1, [(0, 102, 0), (218, 41, 28)]),
-                    "NL": (0, [(174, 28, 40), (255, 255, 255), (33, 70, 139)]),
-                    "BE": (1, [(0, 0, 0), (253, 218, 36), (237, 41, 57)]),
-                    "AT": (0, [(237, 41, 57), (255, 255, 255), (237, 41, 57)]),
-                    "PL": (0, [(255, 255, 255), (220, 20, 60)]),
-                    "UA": (0, [(0, 91, 187), (255, 213, 0)]),
-                    "RU": (0, [(255, 255, 255), (0, 57, 166), (213, 43, 30)]),
-                    "RS": (0, [(198, 54, 60), (12, 64, 118), (255, 255, 255)]),
-                    "HR": (0, [(255, 0, 0), (255, 255, 255), (0, 0, 205)]),
-                    "AR": (0, [(116, 172, 223), (255, 255, 255), (116, 172, 223)]),
-                    "SA": (0, [(0, 119, 73)])}
-        if code in _stripes:
-            _vert, _cols = _stripes[code]
-            for i, col in enumerate(_cols):
-                if _vert:
-                    _d.rectangle([x + i * w // len(_cols), y, x + (i + 1) * w // len(_cols), y + h], fill=col)
-                else:
-                    _d.rectangle([x, y + i * h // len(_cols), x + w, y + (i + 1) * h // len(_cols)], fill=col)
-        elif code == "EN":
-            _d.rectangle([x, y, x + w, y + h], fill=(255, 255, 255))
-            _d.rectangle([x + w // 2 - 7, y, x + w // 2 + 7, y + h], fill=(206, 17, 38))
-            _d.rectangle([x, y + h // 2 - 7, x + w, y + h // 2 + 7], fill=(206, 17, 38))
-        elif code == "US":
-            for i in range(7):
-                _d.rectangle([x, y + i * h // 7, x + w, y + (i + 1) * h // 7],
-                             fill=(179, 34, 52) if i % 2 == 0 else (255, 255, 255))
-            _d.rectangle([x, y, x + w * 2 // 5, y + h // 2], fill=(10, 49, 97))
-        else:
-            _d.rectangle([x, y, x + w, y + h], fill=(0, 51, 153))
-            for i in range(8):
-                _cx = x + w / 2 + 20 * _math.cos(i * _math.pi / 4)
-                _cy = y + h / 2 + 15 * _math.sin(i * _math.pi / 4)
-                _d.ellipse([_cx - 3, _cy - 3, _cx + 3, _cy + 3], fill=(255, 204, 0))
-        if code == "ES":  # stemma come base, lato asta
-            _d.rounded_rectangle([x + w * 0.22, y + h * 0.30, x + w * 0.42, y + h * 0.74],
-                                 radius=3, fill=(241, 191, 0, 255), outline=(170, 21, 27, 255), width=2)
-            _d.rectangle([x + w * 0.30, y + h * 0.40, x + w * 0.34, y + h * 0.64], fill=(170, 21, 27, 255))
+        _poster_flag_draw(_d, code, x, y, w, h)
         _d.rounded_rectangle([x, y, x + w, y + h], radius=2 if exact else 9,
                              outline=(0, 0, 20, 180) if exact else (255, 255, 255, 200), width=1 if exact else 2)
-
     n = len(shown)
     _row_h = max(96, min(128, int(round(980 / max(1, n)))))
     _head = base_img.crop((0, 0, 1206, 390)).copy()
@@ -34338,12 +34415,31 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                           fill=(225, 235, 255), shadow=False)
             _text(_row, (912, (72 * _sy if _tennis else _cy - 18 * _sy)), "VS", 30, fill=(225, 232, 250))
         else:
+            # ii: nomi lunghi (sci/biathlon) dentro la riga: wrap su
+            # 2 righe bilanciate + shrink vero, mai fuori bordo ne'
+            # sopra la pillola orario (locandina 02/01/2027).
             _title = _parts[0].replace(" · ", " • ")
-            _tx_max = 255 if _motor else 470
-            _sz = _fit_sz(_title, 44, _tx_max, 24)
-            _text(_row, (762 if _motor else 912, _cy - 16 * _sy), _title, _sz)
+            _tx_max = 255 if _motor else 500
+            _tcx = 762 if _motor else 912
+            _tmp2 = ImageDraw.Draw(Image.new("RGB", (4, 4)))
+            _lines_t = [_title]
+            if _tmp2.textlength(_title, font=_font(34)) * 0.86 > _tx_max:
+                _words_t = _title.split(); _best = None
+                for _cut in range(1, len(_words_t)):
+                    _a, _b = " ".join(_words_t[:_cut]), " ".join(_words_t[_cut:])
+                    _score = max(_tmp2.textlength(_a, font=_font(34)),
+                                 _tmp2.textlength(_b, font=_font(34)))
+                    if _best is None or _score < _best[0]:
+                        _best = (_score, [_a, _b])
+                if _best:
+                    _lines_t = _best[1]
+            _sz = min(_fit_sz(_ln, 40 if len(_lines_t) > 1 else 44, _tx_max, 17)
+                      for _ln in _lines_t)
+            for _li, _ln in enumerate(_lines_t):
+                _ly = _cy + ((_li - (len(_lines_t) - 1) / 2) * 34 - 14) * _sy
+                _text(_row, (_tcx, _ly), _ln, _sz)
             _sub = "Gara" if _motor else "LIVE"
-            _text(_row, (762 if _motor else 912, _cy + 30 * _sy), _sub, 30, fill=_acc)
+            _text(_row, (_tcx, _cy + (34 if len(_lines_t) > 1 else 30) * _sy), _sub, 28, fill=_acc)
         _rmask = Image.new("L", (1132, _row_h), 0)
         ImageDraw.Draw(_rmask).rounded_rectangle([0, 0, 1131, _row_h - 1], radius=22, fill=255)
         img.paste(_row.crop((38, 0, 1170, _row_h)), (38, 390 + _i * _row_h), _rmask)
@@ -34536,91 +34632,9 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
             dr.ellipse([cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2], fill=(255, 255, 255, 30), outline=(255, 255, 255, 120), width=2)
             fnt = font(30, True); dr.text((cx, cy), ini, font=fnt, fill=(235, 238, 255), anchor="mm"); return False
         def flag(code, x, y, w=76, h=52):
+            # ii: stesso helper unico della neon (bandiera del paese).
             dr.rounded_rectangle([x, y, x + w, y + h], radius=9, fill=(255, 255, 255, 255))
-            if code in ("IT", "FR"):
-                cols = [(0, 146, 70), (255, 255, 255), (206, 43, 55)] if code == "IT" else [(0, 85, 164), (255, 255, 255), (239, 65, 53)]
-                for i, col in enumerate(cols): dr.rectangle([x + i * w // 3, y + 2, x + (i + 1) * w // 3, y + h - 2], fill=col)
-            elif code == "ES":
-                dr.rectangle([x + 2, y + 2, x + w - 2, y + h - 2], fill=(170, 21, 27)); dr.rectangle([x + 2, y + h // 4, x + w - 2, y + 3 * h // 4], fill=(241, 191, 0))
-            elif code == "DE":
-                for i, col in enumerate([(0, 0, 0), (221, 0, 0), (255, 206, 0)]): dr.rectangle([x + 2, y + 2 + i * (h - 4) // 3, x + w - 2, y + 2 + (i + 1) * (h - 4) // 3], fill=col)
-            elif code == "EN":
-                dr.rectangle([x + w // 2 - 6, y + 2, x + w // 2 + 6, y + h - 2], fill=(206, 17, 38)); dr.rectangle([x + 2, y + h // 2 - 6, x + w - 2, y + h // 2 + 6], fill=(206, 17, 38))
-            elif code == "US":
-                for i in range(5): dr.rectangle([x + 2, y + 2 + i * (h - 4) // 5, x + w - 2, y + 2 + (i + 1) * (h - 4) // 5], fill=(179, 34, 52) if i % 2 == 0 else (255, 255, 255))
-                dr.rectangle([x + 2, y + 2, x + w // 2, y + h // 2], fill=(10, 49, 97))
-            elif code == "GE":
-                # Georgia: croce rossa grande + 4 crocette (semplificata)
-                dr.rectangle([x + 2, y + 2, x + w - 2, y + h - 2], fill=(255, 255, 255))
-                dr.rectangle([x + w // 2 - 5, y + 2, x + w // 2 + 5, y + h - 2], fill=(218, 41, 28))
-                dr.rectangle([x + 2, y + h // 2 - 5, x + w - 2, y + h // 2 + 5], fill=(218, 41, 28))
-                for _qx, _qy in ((x + w // 4, y + h // 4), (x + 3 * w // 4, y + h // 4),
-                                 (x + w // 4, y + 3 * h // 4), (x + 3 * w // 4, y + 3 * h // 4)):
-                    dr.rectangle([_qx - 3, _qy - 8, _qx + 3, _qy + 8], fill=(218, 41, 28))
-                    dr.rectangle([_qx - 8, _qy - 3, _qx + 8, _qy + 3], fill=(218, 41, 28))
-            elif code == "SA":
-                dr.rectangle([x + 2, y + 2, x + w - 2, y + h - 2], fill=(0, 119, 73))
-                dr.polygon([(x + 2, y + 2), (x + w // 3, y + h // 2), (x + 2, y + h - 2)], fill=(0, 0, 0))
-                dr.line([(x + 2, y + 2), (x + w - 2, y + h // 2), (x + 2, y + h - 2)], fill=(255, 184, 28), width=5)
-            elif code in _FLAG_STRIPES:
-                _vert, _cols = _FLAG_STRIPES[code]
-                for i, col in enumerate(_cols):
-                    if _vert:
-                        dr.rectangle([x + 2 + i * (w - 4) // len(_cols), y + 2,
-                                      x + 2 + (i + 1) * (w - 4) // len(_cols), y + h - 2], fill=col)
-                    else:
-                        dr.rectangle([x + 2, y + 2 + i * (h - 4) // len(_cols),
-                                      x + w - 2, y + 2 + (i + 1) * (h - 4) // len(_cols)], fill=col)
-                if code in ("PT", "MX", "AR", "HR", "RS", "SK", "SI", "EC", "VE", "CO"):
-                    dr.ellipse([x + w // 2 - 9, y + h // 2 - 9, x + w // 2 + 9, y + h // 2 + 9],
-                               fill=(255, 213, 0) if code in ("PT", "EC", "CO", "VE") else (255, 255, 255))
-            elif code in ("DK", "SE", "NO", "FI", "IS", "CH", "GR", "TR", "JP", "GB", "SCT", "WLS"):
-                _bg = {"DK": (198, 12, 48), "SE": (0, 106, 167), "NO": (186, 12, 47),
-                       "FI": (255, 255, 255), "IS": (2, 82, 156), "CH": (218, 41, 28),
-                       "GR": (13, 94, 175), "TR": (227, 10, 23), "JP": (255, 255, 255),
-                       "GB": (1, 33, 105), "SCT": (0, 94, 184), "WLS": (255, 255, 255)}[code]
-                dr.rectangle([x + 2, y + 2, x + w - 2, y + h - 2], fill=_bg)
-                if code == "WLS":
-                    dr.rectangle([x + 2, y + h // 2, x + w - 2, y + h - 2], fill=(0, 177, 64))
-                if code in ("DK", "SE", "NO", "FI", "IS", "SCT"):
-                    _cc = {"DK": (255, 255, 255), "SE": (254, 204, 0), "NO": (255, 255, 255),
-                           "FI": (0, 47, 108), "IS": (255, 255, 255), "SCT": (255, 255, 255)}[code]
-                    if code == "SCT":
-                        dr.line([x + 4, y + 4, x + w - 4, y + h - 4], fill=_cc, width=9)
-                        dr.line([x + w - 4, y + 4, x + 4, y + h - 4], fill=_cc, width=9)
-                    else:
-                        dr.rectangle([x + w // 3 - 6, y + 2, x + w // 3 + 6, y + h - 2], fill=_cc)
-                        dr.rectangle([x + 2, y + h // 2 - 6, x + w - 2, y + h // 2 + 6], fill=_cc)
-                    if code in ("NO", "IS"):
-                        _ic2 = (0, 32, 91) if code == "NO" else (220, 30, 53)
-                        dr.rectangle([x + w // 3 - 3, y + 2, x + w // 3 + 3, y + h - 2], fill=_ic2)
-                        dr.rectangle([x + 2, y + h // 2 - 3, x + w - 2, y + h // 2 + 3], fill=_ic2)
-                elif code == "CH":
-                    dr.rectangle([x + w // 2 - 6, y + h // 4, x + w // 2 + 6, y + 3 * h // 4], fill=(255, 255, 255))
-                    dr.rectangle([x + w // 3, y + h // 2 - 6, x + 2 * w // 3, y + h // 2 + 6], fill=(255, 255, 255))
-                elif code == "GR":
-                    for i in range(1, 5, 2):
-                        dr.rectangle([x + 2, y + 2 + i * (h - 4) // 5, x + w - 2, y + 2 + (i + 1) * (h - 4) // 5], fill=(255, 255, 255))
-                    dr.rectangle([x + 2, y + 2, x + w // 3, y + h // 2], fill=(13, 94, 175))
-                    dr.rectangle([x + w // 6 - 4, y + 2, x + w // 6 + 4, y + h // 2], fill=(255, 255, 255))
-                    dr.rectangle([x + 2, y + h // 4 - 4, x + w // 3, y + h // 4 + 4], fill=(255, 255, 255))
-                elif code in ("TR", "JP"):
-                    _dc = (255, 255, 255) if code == "TR" else (188, 0, 45)
-                    dr.ellipse([x + w // 2 - h // 4, y + h // 4, x + w // 2 + h // 4, y + 3 * h // 4], fill=_dc)
-                    if code == "TR":
-                        dr.ellipse([x + w // 2 - h // 6, y + h // 3, x + w // 2 + h // 3, y + 2 * h // 3], fill=(227, 10, 23))
-                elif code == "GB":
-                    dr.line([x + 4, y + 4, x + w - 4, y + h - 4], fill=(255, 255, 255), width=10)
-                    dr.line([x + w - 4, y + 4, x + 4, y + h - 4], fill=(255, 255, 255), width=10)
-                    dr.rectangle([x + w // 2 - 8, y + 2, x + w // 2 + 8, y + h - 2], fill=(255, 255, 255))
-                    dr.rectangle([x + 2, y + h // 2 - 8, x + w - 2, y + h // 2 + 8], fill=(255, 255, 255))
-                    dr.rectangle([x + w // 2 - 5, y + 2, x + w // 2 + 5, y + h - 2], fill=(200, 16, 46))
-                    dr.rectangle([x + 2, y + h // 2 - 5, x + w - 2, y + h // 2 + 5], fill=(200, 16, 46))
-            else:
-                dr.rectangle([x + 2, y + 2, x + w - 2, y + h - 2], fill=(0, 51, 153))
-                for i in range(8):
-                    cx = x + w / 2 + 18 * _math.cos(i * _math.pi / 4); cy = y + h / 2 + 14 * _math.sin(i * _math.pi / 4)
-                    dr.ellipse([cx - 3, cy - 3, cx + 3, cy + 3], fill=(255, 204, 0))
+            _poster_flag_draw(dr, code, x + 2, y + 2, w - 4, h - 4)
             dr.rounded_rectangle([x, y, x + w, y + h], radius=9, outline=(255, 255, 255, 180), width=2)
         def calendar_icon(cx, cy, col=(255, 255, 255)):
             dr.rounded_rectangle([cx - 24, cy - 20, cx + 24, cy + 24], radius=7, outline=col, width=4)
@@ -34970,10 +34984,29 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                     dr.text((_X(_emid), _X(_ry + _rh * 0.40)), "VS", font=_F(28, True, not elegant),
                             fill=(205, 212, 235), anchor="mm")
                 else:
-                    _tt, _ff = _fit2(_parts[0], 44, _ex1 - _ex0 - 24)
-                    dr.text((_X(_emid), _X(_ry + _rh * 0.18)), _tt, font=_ff,
-                            fill=(248, 249, 255), anchor="ma")
-                    dr.text((_X(_emid), _X(_ry + _rh * 0.66)), "LIVE", font=_F(27, True, True),
+                    # ii: titolo lungo su 2 righe dentro la riga.
+                    _tmax = _ex1 - _ex0 - 24
+                    _lines_t = [_parts[0]]
+                    if dr.textlength(_parts[0], font=_F(32, True)) > _X(_tmax):
+                        _words_t = _parts[0].split(); _best = None
+                        for _cut in range(1, len(_words_t)):
+                            _a, _b = " ".join(_words_t[:_cut]), " ".join(_words_t[_cut:])
+                            _score = max(dr.textlength(_a, font=_F(32, True)),
+                                         dr.textlength(_b, font=_F(32, True)))
+                            if _best is None or _score < _best[0]:
+                                _best = (_score, [_a, _b])
+                        if _best:
+                            _lines_t = _best[1]
+                    _sz_t = 36 if len(_lines_t) > 1 else 44
+                    for _ln in _lines_t:
+                        _tt, _ff = _fit2(_ln, _sz_t, _tmax)
+                        _sz_t = min(_sz_t, _ff.size if hasattr(_ff, "size") else _sz_t)
+                    for _li, _ln in enumerate(_lines_t):
+                        _tt, _ff = _fit2(_ln, _sz_t, _tmax)
+                        dr.text((_X(_emid), _X(_ry + _rh * (0.10 if len(_lines_t) > 1 else 0.18)
+                                                + _li * 38)), _tt, font=_ff,
+                                fill=(248, 249, 255), anchor="ma")
+                    dr.text((_X(_emid), _X(_ry + _rh * 0.72)), "LIVE", font=_F(25, True, True),
                             fill=_acc_c, anchor="ma")
                 _y += _row_h
             if _extra_b:
@@ -35084,9 +35117,19 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                     dr.text((cx,ry+104),_t2,font=_f2,fill=(248,249,255),anchor="ma")
                 dr.text((791,ry+54),"VS",font=font(32,True),fill=(240,242,252),anchor="ma")
             else:
-                _t2,_f2=fit(parts[0],44,470,True,not elegant)
-                dr.text((791,ry+32),_t2,font=_f2,fill=(248,249,255),anchor="ma")
-                dr.text((791,ry+92),"LIVE",font=font(26,True,True),fill=acc,anchor="ma")
+                # ii: titolo lungo su 2 righe, mai tagliato/fuori.
+                _lines_t=[parts[0]]
+                if dr.textlength(parts[0],font=font(32,True))>470:
+                    _words_t=parts[0].split();_best=None
+                    for _cut in range(1,len(_words_t)):
+                        _a,_b=" ".join(_words_t[:_cut])," ".join(_words_t[_cut:])
+                        _score=max(dr.textlength(_a,font=font(32,True)),dr.textlength(_b,font=font(32,True)))
+                        if _best is None or _score<_best[0]:_best=(_score,[_a,_b])
+                    if _best:_lines_t=_best[1]
+                for _li,_ln in enumerate(_lines_t):
+                    _t2,_f2=fit(_ln,34 if len(_lines_t)>1 else 44,470,True,not elegant)
+                    dr.text((791,ry+(18 if len(_lines_t)>1 else 32)+_li*38),_t2,font=_f2,fill=(248,249,255),anchor="ma")
+                dr.text((791,ry+98),"LIVE",font=font(24,True,True),fill=acc,anchor="ma")
             y+=ROW+GAP-10
         if extra:
             dr.text((W / 2, y - 6), f"+ {extra} altri eventi nel negozio", font=font(28, True), fill=(215, 222, 248), anchor="ma"); y += 44
@@ -36725,7 +36768,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214ih): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214ii): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -37746,7 +37789,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ih", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ii", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37758,7 +37801,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ih"
+    out["version"] = "20261214ii"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37929,7 +37972,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(agg["aov_n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ih", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ii", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int(agg["last_backup_at"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
