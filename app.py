@@ -4681,7 +4681,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214hv"
+_REF_CARD_VERSION = "20261214hw"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4932,7 +4932,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214hv): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214hw): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4983,10 +4983,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214hv): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214hw): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214hv): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214hw): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -11823,7 +11823,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214hv", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214hw", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -36397,7 +36397,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214hv): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214hw): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -37375,7 +37375,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hv", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hw", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37387,7 +37387,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214hv"
+    out["version"] = "20261214hw"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37405,9 +37405,12 @@ def _dash_peek():
 def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None), x_fresh: Optional[str] = Header(None)):
     require_perm(require_admin(authorization, x_telegram_init_data), "stats")
     if x_fresh == "1":
-        # hh: apertura Dashboard = numeri veri adesso, mai copia SWR.
+        # hh/hw: apertura Dashboard = numeri veri adesso, mai copia SWR
+        # vecchia; ma una sola carica alla volta (prefetch/boot/fresca
+        # non si contendono Neon) e riuso solo entro 2,5s da una carica
+        # appena finita (ogni mutazione azzera la cache: _bust_lists).
         try:
-            _v = _dashboard_load(); _resp_cache["dashboard"] = (time.time(), _v)
+            _v = _dashboard_load_fresh()
             return _dash_fresh(_v)
         except Exception:
             _last = dict(_swr_last("dashboard", _dash_empty()) or {})
@@ -37420,9 +37423,24 @@ def dashboard(authorization: Optional[str] = Header(None), x_telegram_init_data:
     except Exception:
         return _dash_fresh(_swr_last("dashboard", _dash_empty()))
 
+_dash_load_lock = threading.Lock()
+def _dashboard_load_fresh():
+    # hw: singleflight vero. Chi arriva mentre un altro carica aspetta
+    # quella carica e riusa il risultato appena finito (<=2,5s), invece
+    # di lanciare una seconda raffica di query sullo stesso database.
+    with _dash_load_lock:
+        _hit = _resp_cache.get("dashboard")
+        if _hit and time.time() - _hit[0] <= 2.5:
+            return _hit[1]
+        _gen0 = _cache_gen.get("dashboard", 0)
+        _v = _dashboard_load_inner()  # solleva: il chiamante marca stale
+        if _cache_gen.get("dashboard", 0) == _gen0:
+            _resp_cache["dashboard"] = (time.time(), _v)
+        return _v
+
 def _dashboard_load():
     try:
-        return _dashboard_load_inner()
+        return _dashboard_load_fresh()
     except BaseException as _e:
         print(f"DASHBOARD LOAD FAILED: {type(_e).__name__}: {_e}", flush=True)
         return _swr_last("dashboard", _dash_empty())
@@ -37454,22 +37472,15 @@ def _dashboard_load_inner():
       (SELECT COUNT(*) FROM reviews WHERE visible=1) reviews_count,
       (SELECT COALESCE(AVG(stars),0) FROM reviews WHERE visible=1) reviews_avg,
       (SELECT COUNT(*) FROM referrals WHERE bonus_paid=1) referrals_valid,
-      (SELECT COALESCE(SUM(delta_cents),0) FROM balance_movements WHERE type IN ('bonus','referral')) bonus_total
-    """, (_midnight_it, now - 7 * day, now - 30 * day, now, now, now + 7 * day, now - 30 * day, now - 60 * day, now - 30 * day)).fetchone()
+      (SELECT COALESCE(SUM(delta_cents),0) FROM balance_movements WHERE type IN ('bonus','referral')) bonus_total,
+      (SELECT COUNT(*) FROM orders WHERE status IN ('In attesa','Da verificare','In lavorazione') AND created_at<?) pending_old,
+      (SELECT COUNT(*) FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?) aov_n,
+      (SELECT COALESCE(MAX(created_at),0) FROM backups) last_backup_at
+    """, (_midnight_it, now - 7 * day, now - 30 * day, now, now, now + 7 * day, now - 30 * day, now - 60 * day, now - 30 * day, now - 86400, now - 30 * day)).fetchone()
     _canon_people = _canonical_people(c)
     from datetime import datetime as _dt2, timedelta as _td2
     from zoneinfo import ZoneInfo as _ZI2
     _today_it = _dt2.now(_ZI2("Europe/Rome")).date()
-    _starts = [int(_dt2(_d.year, _d.month, _d.day, tzinfo=_ZI2("Europe/Rome")).timestamp()) for _d in (_today_it - _td2(days=k) for k in range(6, -1, -1))]
-    base = _starts[-1]
-    _r7rows = c.execute("SELECT COALESCE(NULLIF(completed_at,0), created_at) eff_at, total_cents FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (_starts[0],)).fetchall()
-    r7 = {}
-    for _rr in _r7rows:
-        _ts = int(_rr["eff_at"] or 0)
-        for _i in range(6, -1, -1):
-            if _ts >= _starts[_i]:
-                r7[_i] = r7.get(_i, 0) + int(_rr["total_cents"] or 0)
-                break
     _starts14 = [int(_dt2(_d.year, _d.month, _d.day, tzinfo=_ZI2("Europe/Rome")).timestamp()) for _d in (_today_it - _td2(days=k) for k in range(13, -1, -1))]
     _r14rows = c.execute("SELECT COALESCE(NULLIF(completed_at,0), created_at) eff_at, total_cents FROM orders WHERE COALESCE(NULLIF(completed_at,0), created_at)>=? AND status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova'", (_starts14[0],)).fetchall()
     r14 = {}
@@ -37479,6 +37490,8 @@ def _dashboard_load_inner():
             if _ts >= _starts14[_i]:
                 r14[_i] = r14.get(_i, 0) + int(_rr["total_cents"] or 0)
                 break
+    # hw: ultimi 7 giorni = seconda meta dei 14, stessa query.
+    r7 = {_i - 7: r14.get(_i, 0) for _i in range(7, 14)}
     _st_rows = c.execute("SELECT status, COUNT(*) n FROM orders WHERE COALESCE(payment_method,'')<>'prova' GROUP BY status").fetchall()
     _st_map = {}
     for r in _st_rows:
@@ -37495,8 +37508,10 @@ def _dashboard_load_inner():
                 nc14[_i] = nc14.get(_i, 0) + 1
                 break
     _net_expr = "(CASE WHEN oi.plan_label='crediti' THEN oi.price_cents ELSE oi.price_cents*oi.qty END) * 1.0 * o.total_cents / NULLIF(o.total_cents + COALESCE(o.discount_cents,0), 0)"
-    top = c.execute(f"SELECT COALESCE(p.name, oi.name) name, COUNT(DISTINCT oi.order_id) q, SUM({_net_expr}) s FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name) ORDER BY q DESC, s DESC LIMIT 5").fetchall()
-    top_rev = c.execute(f"SELECT COALESCE(p.name, oi.name) name, SUM({_net_expr}) s, COUNT(DISTINCT oi.order_id) n FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name) ORDER BY s DESC LIMIT 5").fetchall()
+    _top_all = [dict(r) for r in c.execute(f"SELECT COALESCE(p.name, oi.name) name, COUNT(DISTINCT oi.order_id) q, SUM({_net_expr}) s FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id WHERE o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id, COALESCE(p.name, oi.name)").fetchall()]
+    # hw: una sola query raggruppata, due ordinamenti in memoria.
+    top = sorted(_top_all, key=lambda r: (-(r["q"] or 0), -(r["s"] or 0)))[:5]
+    top_rev = sorted(_top_all, key=lambda r: -(r["s"] or 0))[:5]
     expiring = c.execute("SELECT s.product_name, s.expires_at, cu.name cname FROM subscriptions s JOIN customers cu ON cu.id=s.customer_id WHERE s.status='active' AND s.expires_at>? AND s.expires_at<? AND COALESCE(s.plan_label,'') NOT LIKE 'Prova%' ORDER BY s.expires_at LIMIT 10", (now, now + 7 * day)).fetchall()
     inactive = [{"name": p["name"], "last_o": p["last_order_at"]} for p in _canon_people
                 if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day][:10]
@@ -37528,9 +37543,9 @@ def _dashboard_load_inner():
         "buy_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
         "conversion_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
         "buyers_pct": (min(100.0, round(100 * buyers / users, 1)) if users else 0),
-        "top_revenue": [{"name": r["name"], "cents": int(round(float(r["s"] or 0))), "orders": int(r["n"] or 0)} for r in top_rev],
+        "top_revenue": [{"name": r["name"], "cents": int(round(float(r["s"] or 0))), "orders": int(r["q"] or 0)} for r in top_rev],
         "top_views": [{"name": r["name"], "views": int(r["views"] or 0), "orders": int(r["orders"] or 0)} for r in c.execute("SELECT p.name, p.views, (SELECT COUNT(DISTINCT oi.order_id) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.product_id=p.id AND o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova') orders FROM products p WHERE COALESCE(p.views,0)>0 ORDER BY p.views DESC LIMIT 5").fetchall()],
-        "pending_old": int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In attesa','Da verificare','In lavorazione') AND created_at<?", (int(time.time()) - 86400,)).fetchone()["n"] or 0),
+        "pending_old": int(agg["pending_old"] or 0),
         "revenue_7d": [{"day": (_today_it - _td2(days=6 - i)).strftime("%d/%m"), "cents": r7.get(i, 0)} for i in range(7)],
         "revenue_14d": [{"day": (_today_it - _td2(days=13 - i)).strftime("%d/%m"), "cents": r14.get(i, 0)} for i in range(14)],
         "orders_by_status": orders_by_status,
@@ -37542,9 +37557,9 @@ def _dashboard_load_inner():
         "subs_expiring": int(agg["subs_expiring"] or 0),
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
-        "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214hv", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
-        "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
+        "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(agg["aov_n"] or 0)))) if int(agg["rev30"] or 0) else 0,
+        "version": "20261214hw", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "last_backup_at": int(agg["last_backup_at"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
         "inactive_90": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 90 * day),
