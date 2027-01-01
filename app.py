@@ -4093,7 +4093,7 @@ def _ics_fold(line):
     out.append(cur)
     return "\r\n".join(out)
 
-_SPORT_ICON = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️", "sci": "⛷️", "pallavolo": "🏐", "pallanuoto": "🤽", "ciclismo": "🚴", "golf": "⛳", "mma": "🥊", "football": "🏈", "hockey": "🏒"}
+_SPORT_ICON = {"calcio": "⚽", "basket": "🏀", "tennis": "🎾", "motori": "🏎️", "sci": "⛷️", "pallavolo": "🏐", "pallanuoto": "🤽", "ciclismo": "🚴", "golf": "⛳", "mma": "🥊", "football": "🏈", "hockey": "🏒", "freccette": "🎯"}
 
 # fs (Giacomo 2026-12-29, screenshot): Besançon NON e' contro Elite
 # uomini. Eventi singoli/non a squadre = UN titolo (Ciclocross
@@ -4230,7 +4230,7 @@ def _ev_national_codes(teams):
     a, b = _ev_country_code(parts[0]), _ev_country_code(parts[1])
     return (a, b) if a and b else None
 
-_SINGLE_SPORTS = {"ciclismo", "sci", "golf", "motori"}
+_SINGLE_SPORTS = {"ciclismo", "sci", "golf", "motori", "freccette"}
 _SINGLE_DESC = re.compile(
     r"\b(elite|gara|prova|qualific\w*|finale|semifinal\w*|sprint|discesa|"
     r"super ?g|slalom|gigante|combinata|inseguimento|individuale|round|"
@@ -4681,7 +4681,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214ie"
+_REF_CARD_VERSION = "20261214if"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4932,7 +4932,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214ie): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214if): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4983,10 +4983,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214ie): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214if): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214ie): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214if): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5310,7 +5310,7 @@ _MATCHES_AUTO_TTL = 6 * 3600
 # piu vecchia di 1 ora all'avvio scatena subito un refresh in
 # background, senza aspettare il TTL di 6 ore: era il difetto visto
 # da Giacomo il 2026-12-25 (solo Serie A/B, niente Premier/basket).
-_MATCHES_SCHEMA = "32"  # ht: categorie mancanti (ESPN calcio, ACB/BCL/LVF/CEV ufficiali), refresh forzato
+_MATCHES_SCHEMA = "33"  # if: freccette/sci di fondo/Saudi/X2O/Superprestige, refresh forzato
 _MATCHES_OFFICIAL_TTL = 2 * 3600
 _MATCHES_OFFICIAL_RETRY = 900
 _MATCHES_STALE_AFTER = 3600
@@ -5534,7 +5534,7 @@ def _matches_enrich_league(entry, first, get_json, day_today=False, fallback_day
 # gentile: poche richieste ogni refresh (6h), UA identificabile,
 # robots rispettati, tetto byte/timeout, 429 = stop host, niente
 # canali inventati (solo se la fonte ufficiale li dichiara).
-_OFFICIAL_MAX_CALLS = 150  # ht: +8 ESPN soccer/all + ACB/BCL/LVF/CEV M/F, pacing invariato
+_OFFICIAL_MAX_CALLS = 165  # if: +FIS fondo (1+4) +CX24 (1+4) +freccette stagionale 1, pacing invariato
 _OFFICIAL_PACING = 0.7
 _OFFICIAL_MAX_BYTES = 3584 * 1024  # ht: calendario ACB ufficiale ~2,3MB incorporato
 _robots_cache = {}
@@ -6916,7 +6916,8 @@ _ESPN_SOCCER_SLUGS = (
     ("uefa-europa-league", "Europa League"), ("europa-league", "Europa League"),
     ("conference-league", "Conference League"), ("fa-cup", "FA Cup"),
     ("copa-del-rey", "Copa del Rey"), ("coppa-italia", "Coppa Italia"),
-    ("coupe-de-france", "Coupe de France"), ("dfb-pokal", "DFB-Pokal"))
+    ("coupe-de-france", "Coupe de France"), ("dfb-pokal", "DFB-Pokal"),
+    ("saudi-pro-league", "Saudi Pro League"))  # if: slug ESPN verificato (Al Nassr-Al Hilal 01/01)
 
 def _parse_espn_soccer_all(raw, now=None):
     """ht: ESPN soccer/all, una chiamata al giorno per tutto il
@@ -7165,6 +7166,228 @@ def _parse_espn_tennis(raw, now=None):
                 k = (ev["ts"], _ev_norm(ev["teams"]), _ev_norm(ev["comp"]))
                 if k in seen: continue
                 seen.add(k); ev["src"] = "open"; out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
+# if: categorie intere assenti il 01/01/2027 (screenshot Giacomo vs
+# competitor: Mondiale freccette, sci di fondo Tour de Ski, Saudi
+# Pro League, ciclocross X2O; in ricerca anche Superprestige
+# 02/01). Fonti gratuite dichiarate, orari solo da fonte, niente
+# canali inventati. Saudi entra da ESPN soccer/all gia in uso
+# (slug in _ESPN_SOCCER_SLUGS): qui freccette/FIS fondo/CX24.
+def _ev_plain_text(raw):
+    txt = re.sub(r"<script.*?</script>|<style.*?</style>", " ", str(raw or ""), flags=re.S | re.I)
+    return " ".join(re.sub(r"<[^>]+>", " ", txt).split())
+
+def _parse_pdc_worlds(raw, now=None):
+    """if: Mondiale freccette PDC a sessioni (come competitor e
+    come si guarda: pomeridiana/serale), non 127 singole partite.
+    TheSportsDB PDC (4554) vuota su next/day 02-03/01/2027 e il
+    sito PDC e SPA senza testo server: sessioni/turni da Wikipedia
+    CC dell'edizione, orari sessione corretti con la guida
+    ufficiale PDC (pomeridiana 12:30, serale 19:00 UK; semifinali
+    19:30, finale 20:00: Wikipedia elenca 19:00 generico anche
+    per semi/finale, sbagliato di 30/60 minuti)."""
+    from datetime import datetime, timezone
+    now = int(now or time.time()); out = []; seen = set()
+    txt = _ev_plain_text(raw)
+    _rounds = {"1": "Primo turno", "2": "Secondo turno", "3": "Terzo turno",
+               "4": "Quarto turno", "QF": "Quarti di finale",
+               "SF": "Semifinali", "F": "Finale"}
+    _dates = [(m.start(), int(m.group(1)), _EN_MONTHS[m.group(2).lower()], int(m.group(3)))
+              for m in re.finditer(r"\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{1,2}) (January|February|March|April|May|June|July|August|September|October|November|December) (\d{4})\b", txt)]
+    for m in re.finditer(r"\b(Afternoon|Evening) session \((\d{2}):(\d{2}) GMT", txt):
+        _prev = [d for d in _dates if d[0] < m.start()]
+        if not _prev: continue
+        _pos, _day, _mon, _year = _prev[-1]
+        _rm = re.search(r"\b\d{2,3} (QF|SF|F|1|2|3|4)\b", txt[m.end():m.end() + 500])
+        if not _rm: continue
+        _rnd = _rm.group(1)
+        _hh, _mm = int(m.group(2)), int(m.group(3))
+        if _rnd == "SF": _hh, _mm = 19, 30  # guida ufficiale PDC
+        elif _rnd == "F": _hh, _mm = 20, 0  # guida ufficiale PDC
+        try:
+            ts = int(datetime(_year, _mon, _day, _hh, _mm, tzinfo=timezone.utc).timestamp())
+        except Exception:
+            continue
+        if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+        _sess = "sessione pomeridiana" if m.group(1) == "Afternoon" else "sessione serale"
+        _title = "Mondiale freccette - " + _rounds[_rnd]
+        if _rnd not in ("SF", "F"):
+            _title += " · " + _sess
+        ev = _ev_event(ts, _title, "Mondiale freccette PDC", "freccette",
+                       venue="Alexandra Palace", city="Londra")
+        if ev and (ev["ts"], _ev_norm(ev["teams"])) not in seen:
+            seen.add((ev["ts"], _ev_norm(ev["teams"]))); ev["src"] = "open"; out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
+_FIS_CC_TZ = {"FRA": "Europe/Paris", "GER": "Europe/Berlin", "ITA": "Europe/Rome",
+              "FIN": "Europe/Helsinki", "NOR": "Europe/Oslo", "SUI": "Europe/Zurich",
+              "SWE": "Europe/Stockholm", "AUT": "Europe/Vienna", "EST": "Europe/Tallinn",
+              "CZE": "Europe/Prague", "SVK": "Europe/Bratislava", "POL": "Europe/Warsaw",
+              "SLO": "Europe/Ljubljana", "ESP": "Europe/Madrid", "AND": "Europe/Andorra",
+              "CAN": "America/Toronto", "USA": "America/New_York"}
+
+def _parse_fis_cc_calendar(raw, today=None):
+    """if: discovery ufficiale FIS Coppa del Mondo sci di fondo.
+    Ritorna [{eventid, season, place, country, start, end}] in
+    finestra -1/+14 giorni, aggregato Tour de Ski escluso (le
+    tappe Les Rousses/Oberstdorf/Val di Fiemme sono righe proprie)."""
+    from datetime import date, timedelta
+    today = today or date.today(); out = []; seen = set()
+    blocks = re.split(r'id="(\d{5})"', str(raw or ""))
+    for i in range(1, len(blocks) - 1, 2):
+        _eid, _blk = blocks[i], blocks[i + 1][:9000]
+        if _eid in seen: continue
+        _sm = re.search(r"seasoncode=(\d{4})", _blk)
+        txt = _ev_plain_text(_blk)
+        m = re.search(r"(\d{2})(?:-(\d{2}))? (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4})(?: live)?"
+                      r"(?: \d{2}(?:-\d{2})? (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4})?"
+                      r" (.+?) (?:SWC|WC)(?: •| )", txt)
+        if not m: continue
+        _place = _ev_clean(m.group(5), 40)
+        if not _place or _place.upper().startswith("FIS"): continue
+        _mon = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+                "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}[m.group(3).lower()]
+        try:
+            _start = date(int(m.group(4)), _mon, int(m.group(1)))
+            _end = date(int(m.group(4)), _mon, int(m.group(2) or m.group(1)))
+        except Exception:
+            continue
+        if _end < today - timedelta(days=1) or _start > today + timedelta(days=14): continue
+        _cm = re.search(r"\b(" + "|".join(_FIS_CC_TZ) + r")\b", txt[m.end():m.end() + 300])
+        seen.add(_eid)
+        out.append({"eventid": _eid, "season": _sm.group(1) if _sm else str(_start.year),
+                    "place": _place, "country": _cm.group(1) if _cm else "",
+                    "start": _start, "end": _end})
+    return sorted(out, key=lambda x: x["start"])
+
+def _fis_cc_race_label(name, gender):
+    _n = " " + str(name or "") + " "
+    for _en, _it in ((" Sprint Qualification ", " Sprint qualificazione "),
+                     (" Sprint Final ", " Sprint finale "),
+                     (" Team Sprint ", " Sprint a squadre "),
+                     (" Mass Start ", " Mass Start "),
+                     (" Interval Start ", " Partenza intervalli "),
+                     (" Pursuit ", " Inseguimento "),
+                     (" Relay ", " Staffetta "),
+                     (" Classic/Free ", " classica/libera "),
+                     (" Heat Mass Start ", " Batterie Mass Start "),
+                     (" Classic ", " classica "), (" Free ", " libera ")):
+        _n = _n.replace(_en, _it)
+    _n = " ".join(_n.split())
+    _km = re.match(r"^(\d+(?:\.\d+)?km) (.+)$", _n)
+    if _km:  # if: lato evento non puo iniziare con cifra (validazione)
+        _rest = _km.group(2)
+        for _tec in (" classica", " libera"):
+            if _rest.endswith(_tec):
+                _rest = _rest[:-len(_tec)] + " " + _km.group(1) + _tec
+                break
+        else:
+            _rest = _rest + " " + _km.group(1)
+        _n = _rest
+    return _n + (" Donne" if gender == "W" else " Uomini")
+
+def _parse_fis_cc_details(raw, place, country, now=None):
+    """if: gare ufficiali FIS fondo (data/ora locale dichiarate,
+    genere W/M). Qualificazioni sprint fuori (come tennis: la
+    gara vera e la finale, altrimenti lista/album sommersi).
+    Orario locale convertito col fuso del paese sede."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    now = int(now or time.time()); out = []; seen = set()
+    tz = ZoneInfo(_FIS_CC_TZ.get(str(country or "").upper(), "Europe/Rome"))
+    txt = _ev_plain_text(raw)
+    _mon = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+            "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+    for m in re.finditer(r"\b(\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{2}):(\d{2}) \d{4} (?:review |live )?(.{5,70}?) (?:SWC|WC|SPWQ|TSPQ) ([WM])\b", txt):
+        _name = " ".join(m.group(5).split())
+        _half = len(_name) // 2
+        if len(_name) % 2 == 1 and _name[:_half] == _name[_half + 1:]:
+            _name = _name[:_half]  # nome duplicato nella pagina FIS
+        if "Qualification" in _name: continue
+        ts = None
+        for _year in (datetime.fromtimestamp(now, tz).year - 1,
+                      datetime.fromtimestamp(now, tz).year,
+                      datetime.fromtimestamp(now, tz).year + 1):
+            try:
+                _cand = int(datetime(_year, _mon[m.group(2).lower()], int(m.group(1)),
+                                     int(m.group(3)), int(m.group(4)), tzinfo=tz).timestamp())
+            except Exception:
+                continue
+            if now - 3 * 3600 <= _cand <= now + 14 * 86400:
+                ts = _cand; break
+        if not ts: continue
+        ev = _ev_event(ts, str(place) + " - " + _fis_cc_race_label(_name, m.group(6)),
+                       "Sci di fondo", "sci", city=str(place))
+        if ev and (ev["ts"], _ev_norm(ev["teams"])) not in seen:
+            seen.add((ev["ts"], _ev_norm(ev["teams"]))); out.append(ev)
+    return sorted(out, key=lambda x: x["ts"])
+
+_CX24_SERIES = (("x2o trofee", "Ciclocross X2O Trofee"),
+                ("superprestige", "Ciclocross Superprestige"),
+                ("hg cross", "Ciclocross HG Cross"),
+                ("world championships", "Ciclocross Mondiali"),
+                ("european championships", "Ciclocross Europei"))
+_CX24_TZ = {"BE": "Europe/Brussels", "NL": "Europe/Amsterdam", "FR": "Europe/Paris",
+            "ES": "Europe/Madrid", "IT": "Europe/Rome", "LU": "Europe/Luxembourg",
+            "CZ": "Europe/Prague", "GB": "Europe/London"}
+
+def _parse_cx24_calendar(raw, today=None):
+    """if: discovery ciclocross maggiore da Cyclocross24 JSON-LD
+    (X2O/Superprestige/HG/Mondiali/Europei). Coppa del Mondo UCI
+    esclusa: gia da fonte ufficiale UCI, doppione vietato.
+    Annullate escluse da eventStatus dichiarato."""
+    from datetime import date, timedelta
+    today = today or date.today(); out = []
+    m = re.search(r'<script type=[\'"]application/ld\+json[\'"] id=[\'"]cx-jsonld[\'"]>(.*?)</script>',
+                  str(raw or ""), re.S)
+    if not m: return out
+    try:
+        graph = (json.loads(m.group(1)) or {}).get("@graph") or []
+    except Exception:
+        return out
+    for e in graph:
+        if not isinstance(e, dict) or e.get("@type") != "SportsEvent": continue
+        if "Cancelled" in str(e.get("eventStatus") or ""): continue
+        _name = _ev_clean(e.get("name"), 80)
+        _comp = next((c for k, c in _CX24_SERIES if _ev_norm(_name).startswith(k)), "")
+        if not _comp: continue
+        try:
+            _day = date.fromisoformat(str(e.get("startDate") or "")[:10])
+        except Exception:
+            continue
+        if _day < today - timedelta(days=1) or _day > today + timedelta(days=14): continue
+        _loc = e.get("location") or {}
+        _place = _ev_clean(_loc.get("name"), 40)
+        _country = str(((_loc.get("address") or {}).get("addressCountry")) or "").upper()
+        _url = str(e.get("url") or "")
+        if not _place or not _url.startswith("https://cyclocross24.com/race/"): continue
+        out.append({"name": _name, "comp": _comp, "place": _place,
+                    "country": _country, "day": _day, "url": _url})
+    return sorted(out, key=lambda x: x["day"])
+
+def _parse_cx24_race(raw, comp, place, country, day, now=None):
+    """if: orari Elite donne/uomini dichiarati nella pagina gara
+    Cyclocross24 (junior/U23 fuori, come lista elite UCI).
+    Nessun canale: TV Info del sito e per territori vari, non
+    dichiarata Italia, mai presentata come garantita."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    now = int(now or time.time()); out = []; seen = set()
+    tz = ZoneInfo(_CX24_TZ.get(str(country or "").upper(), "Europe/Brussels"))
+    txt = _ev_plain_text(raw)
+    for m in re.finditer(r"\b(\d{2}):(\d{2}) (?:\d{2}:\d{2} )?(Women Elite|Men Elite)\b", txt):
+        try:
+            ts = int(datetime(day.year, day.month, day.day,
+                              int(m.group(1)), int(m.group(2)), tzinfo=tz).timestamp())
+        except Exception:
+            continue
+        if ts < now - 3 * 3600 or ts > now + 14 * 86400: continue
+        _lab = "Elite donne" if m.group(3) == "Women Elite" else "Elite uomini"
+        ev = _ev_event(ts, str(place) + " - " + _lab, comp, "ciclismo", city=str(place))
+        if ev and (ev["ts"], _ev_norm(ev["teams"]), _ev_norm(ev["comp"])) not in seen:
+            seen.add((ev["ts"], _ev_norm(ev["teams"]), _ev_norm(ev["comp"])))
+            ev["src"] = "open"; out.append(ev)
     return sorted(out, key=lambda x: x["ts"])
 
 def _liga_team_name(v):
@@ -7565,6 +7788,14 @@ _COMP_LOGO_DIRECT_RASTER = {
     "champions volley": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/86/CEV_Champions_League_2021_Logo.png/250px-CEV_Champions_League_2021_Logo.png",
     "champions volley femminile": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/86/CEV_Champions_League_2021_Logo.png/250px-CEV_Champions_League_2021_Logo.png",
     "serie a1 volley femminile": "https://www.legavolleyfemminile.it/wp-content/themes/lvf/img/logo-lvf-footer.png",
+    # if: loghi reali verificati 200 image/png il 2027-01-01
+    # (Wikimedia Saudi/FIS, badge PDC TheSportsDB, siti ufficiali
+    # Superprestige/X2O). Mai logo inventato o di altra serie.
+    "saudi pro league": "https://thumb.wikimedia.org/wikipedia/en/thumb/7/75/Roshn_Saudi_League_Logo.svg/250px-Roshn_Saudi_League_Logo.svg.png",
+    "mondiale freccette pdc": "https://r2.thesportsdb.com/images/media/league/badge/isf07m1555602216.png",
+    "sci di fondo": "https://thumb.wikimedia.org/wikipedia/en/thumb/0/07/F%C3%A9d%C3%A9ration_internationale_de_ski_%28logo%29.svg/250px-F%C3%A9d%C3%A9ration_internationale_de_ski_%28logo%29.svg.png",
+    "ciclocross superprestige": "https://www.superprestigecyclocross.be/build/images/logo.d5dc3628.png",
+    "ciclocross x2o trofee": "https://x2otrofee.be/wp-content/uploads/sites/133/2025/09/W2025_0965-X2O-logo-ontwerpen-2025_Tekengebied-1-kopie-4-1280x1280-1.png",
 }
 # hd: loghi incorporati (Ipswich/Chelsea/Islanders/Capitals/NHL/
 # Eurolega arancione precedente): in live il fetch falliva e
@@ -10209,6 +10440,38 @@ def _matches_official_events(fetch_text, diag=None):
     for url in cx_urls[:3]:
         raw = grab("Ciclocross", url)
         if raw: events.extend(_parse_cx_page(raw))
+    # if: categorie mancanti 01/01/2027. Ogni fonte isolata/bounded,
+    # oggi/domani prioritari (ordinati per data, max 4 dettagli).
+    _raw_fis = grab("FisFondoCalendar", "https://www.fis-ski.com/DB/cross-country/calendar-results.html?categorycode=WC")
+    _fis_ev = []
+    for _fe in (_parse_fis_cc_calendar(_raw_fis, _today_p) if _raw_fis else [])[:4]:
+        _raw_fd = grab("FisFondo", "https://www.fis-ski.com/DB/general/event-details.html?sectorcode=CC&eventid=%s&seasoncode=%s" % (_fe["eventid"], _fe["season"]))
+        if _raw_fd: _fis_ev.extend(_parse_fis_cc_details(_raw_fd, _fe["place"], _fe["country"]))
+        if failed.get("FisFondo") in ("http429", "budget"): break
+    if _fis_ev:
+        failed.pop("FisFondo", None); failed.pop("FisFondoCalendar", None); events.extend(_fis_ev)
+    elif _raw_fis:
+        failed.setdefault("FisFondo", "empty_window")
+    _raw_cx24 = grab("Ciclocross24Calendar", "https://cyclocross24.com/calendar/")
+    _cx24_ev = []
+    for _ce in (_parse_cx24_calendar(_raw_cx24, _today_p) if _raw_cx24 else [])[:4]:
+        _raw_cr = grab("Ciclocross24", _ce["url"])
+        if _raw_cr: _cx24_ev.extend(_parse_cx24_race(_raw_cr, _ce["comp"], _ce["place"], _ce["country"], _ce["day"]))
+        if failed.get("Ciclocross24") in ("http429", "budget"): break
+    if _cx24_ev:
+        failed.pop("Ciclocross24", None); failed.pop("Ciclocross24Calendar", None); events.extend(_cx24_ev)
+    elif _raw_cx24:
+        failed.setdefault("Ciclocross24", "empty_window")
+    # if: Mondiale freccette solo in finestra edizione (dic-gen),
+    # una chiamata; fuori finestra zero richieste inutili.
+    if (_today_p.month == 12 and _today_p.day >= 5) or (_today_p.month == 1 and _today_p.day <= 10):
+        _pdc_year = _today_p.year + 1 if _today_p.month == 12 else _today_p.year
+        _raw_pdc = grab("FreccetteMondiale", "https://en.wikipedia.org/wiki/%d_PDC_World_Darts_Championship" % _pdc_year)
+        _pdc_ev = _parse_pdc_worlds(_raw_pdc) if _raw_pdc else []
+        if _pdc_ev:
+            failed.pop("FreccetteMondiale", None); events.extend(_pdc_ev)
+        elif _raw_pdc:
+            failed.setdefault("FreccetteMondiale", "empty_window")
     # fz: loghi near ufficiali mancanti da Wikipedia (indipendente
     # TSDB: live fy lookup solo in refresh TSDB, saltato con 429).
     # gb audit near: max 10 squadre uniche entro 3 giorni,
@@ -10419,6 +10682,13 @@ def _event_dup_kind(a, b):
     except Exception: return False
     ga, gb = _ev_gender(a), _ev_gender(b)
     if ga and gb and ga != gb: return False
+    # if: sessioni freccette stesso turno/giorno (pomeridiana contro
+    # serale) sono due eventi veri, non doppioni: i token condivisi
+    # "quarti/finale" li collassavano in merge/audit.
+    if a.get("sport") == "freccette":
+        _sa = "pomeridiana" if "pomeridiana" in _ev_norm(a.get("teams")) else "serale" if "serale" in _ev_norm(a.get("teams")) else ""
+        _sb = "pomeridiana" if "pomeridiana" in _ev_norm(b.get("teams")) else "serale" if "serale" in _ev_norm(b.get("teams")) else ""
+        if _sa and _sb and _sa != _sb: return False
     # Salto sci: stessa tappa+genere stesso giorno Roma = una gara
     # (TSDB 01:00 contro ufficiale pomeriggio Innsbruck/Bischofshofen).
     if a.get("comp") == b.get("comp") == "Salto sci" and ga and ga == gb:
@@ -11697,13 +11967,13 @@ def _matches_balanced(out, cap=280, per_sport=120, window_days=10):
     idx = 0
     while len(picked) < cap:
         progressed = False
-        for sp in ("calcio", "basket", "sci", "pallavolo", "pallanuoto", "tennis", "motori", "ciclismo", "mma", "golf", "football", "hockey"):
+        for sp in ("calcio", "basket", "sci", "pallavolo", "pallanuoto", "tennis", "motori", "ciclismo", "mma", "golf", "football", "hockey", "freccette"):
             lst = by_sport.get(sp) or []
             if idx < len(lst) and counts.get(sp, 0) < per_sport and len(picked) < cap:
                 picked.append(lst[idx]); counts[sp] = counts.get(sp, 0) + 1; progressed = True
         # sport sconosciuti/manual extra
         for sp, lst in by_sport.items():
-            if sp in ("calcio", "basket", "sci", "pallavolo", "pallanuoto", "tennis", "motori", "ciclismo", "mma", "golf", "football", "hockey"):
+            if sp in ("calcio", "basket", "sci", "pallavolo", "pallanuoto", "tennis", "motori", "ciclismo", "mma", "golf", "football", "hockey", "freccette"):
                 continue
             if idx < len(lst) and len(picked) < cap:
                 picked.append(lst[idx]); progressed = True
@@ -11881,7 +12151,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ie", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214if", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -13870,7 +14140,7 @@ def _daily_sport_label(m):
     return {"calcio":"Calcio","basket":"Basket","tennis":"Tennis","motori":"Motori",
             "sci":"Sci","pallavolo":"Pallavolo","pallanuoto":"Pallanuoto",
             "ciclismo":"Ciclismo","golf":"Golf","mma":"MMA",
-            "football":"Football","hockey":"Hockey"}.get(_k, _k.title())
+            "football":"Football","hockey":"Hockey","freccette":"Freccette"}.get(_k, _k.title())
 
 def _daily_part_sports(parts):
     out=[]
@@ -14060,7 +14330,7 @@ def _daily_post_text(st, template_override=None, target_date=None, now=None):
 # per competizione/sport, loghi originali fonte (hb/ab squadre, lb header),
 # orari e nomi. Logo mancante/rotto -> cerchio con iniziali; generazione
 # fallita -> si invia solo il testo (mai post perso per la foto).
-_DAILY_SPORT_LABEL = {"calcio": "CALCIO", "basket": "BASKET", "tennis": "TENNIS", "motori": "MOTORI", "sci": "SCI", "pallavolo": "PALLAVOLO", "pallanuoto": "PALLANUOTO", "ciclismo": "CICLISMO", "golf": "GOLF", "mma": "MMA", "football": "FOOTBALL", "hockey": "HOCKEY"}
+_DAILY_SPORT_LABEL = {"calcio": "CALCIO", "basket": "BASKET", "tennis": "TENNIS", "motori": "MOTORI", "sci": "SCI", "pallavolo": "PALLAVOLO", "pallanuoto": "PALLANUOTO", "ciclismo": "CICLISMO", "golf": "GOLF", "mma": "MMA", "football": "FOOTBALL", "hockey": "HOCKEY", "freccette": "FRECCETTE"}
 _DAILY_LOGO_CACHE = {}
 _DAILY_LOGO_FAIL_CACHE = {}
 _DAILY_LOGO_LOCKS = {}
@@ -14336,7 +14606,7 @@ def _daily_logo_prefetch(events, budget_seconds=4):
     print(f"DAILY LOGO PREFETCH ok={_ok}/{len(urls)} ms={_out['ms']}", flush=True)
     return _out
 
-_DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Liga Portugal", "Champions League", "Europa League", "Conference League", "NBA", "NHL", "Eurolega", "EuroCup", "Serie A basket", "Lega Basket Femminile", "Sci alpino", "Salto sci", "Superlega volley", "Coppa Italia volley", "Supercoppa volley", "Supercoppa basket femminile", "Coppa Italia basket femminile", "Sardinia Cup", "Ciclocross Coppa del Mondo", "Champions volley", "Six Kings Slam", "United Cup", "ATP", "WTA", "Formula 1", "MotoGP"]
+_DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Liga Portugal", "Saudi Pro League", "Champions League", "Europa League", "Conference League", "NBA", "NHL", "Eurolega", "EuroCup", "Serie A basket", "Lega Basket Femminile", "Sci alpino", "Salto sci", "Superlega volley", "Coppa Italia volley", "Supercoppa volley", "Supercoppa basket femminile", "Coppa Italia basket femminile", "Sardinia Cup", "Ciclocross Coppa del Mondo", "Ciclocross X2O Trofee", "Ciclocross Superprestige", "Sci di fondo", "Mondiale freccette PDC", "Champions volley", "Six Kings Slam", "United Cup", "ATP", "WTA", "Formula 1", "MotoGP"]
 _DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Supercoppa Italiana": "IT", "Premier League": "EN", "FA Cup": "EN", "La Liga": "ES", "Copa del Rey": "ES", "Bundesliga": "DE", "DFB-Pokal": "DE", "Ligue 1": "FR", "Coupe de France": "FR", "Champions League": "EU", "Europa League": "EU", "Conference League": "EU", "NBA": "US", "NHL": "US", "Eurolega": "EU", "Six Kings Slam": "SA", "United Cup": "AU", "ATP": "EU", "WTA": "EU", "Formula 1": "EU", "MotoGP": "EU"}
 
 # fg base approvata esatta caricata da Giacomo 2026-12-28: base-neon-joytv.jpg (JoyTV neon) sha256=8a73858b9b68d6698c9b101e02e4c157609c0ad18ab9b82cd156643cc9c5c927
@@ -33573,13 +33843,13 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                 "WTA": (120, 255, 60), "United Cup": (0, 200, 255), "Six Kings Slam": (0, 230, 80),
                 "Formula 1": (255, 50, 50), "MotoGP": (0, 190, 255),
                 "NHL": (120, 220, 255), "Sci alpino": (160, 230, 255),
-                "Salto sci": (0, 200, 255), "Ciclocross Coppa del Mondo": (255, 140, 0)}
+                "Salto sci": (0, 200, 255), "Ciclocross Coppa del Mondo": (255, 140, 0), "Saudi Pro League": (0, 200, 120), "Sci di fondo": (120, 200, 255), "Ciclocross X2O Trofee": (255, 100, 40), "Ciclocross Superprestige": (255, 60, 160), "Mondiale freccette PDC": (200, 120, 40)}
     _sport_acc = {"calcio": (0, 230, 140), "basket": (255, 140, 0),
                   "tennis": (120, 255, 60), "pallavolo": (255, 210, 0),
                   "pallanuoto": (0, 200, 255), "motori": (255, 60, 60),
                   "sci": (160, 230, 255), "ciclismo": (255, 210, 0),
                   "golf": (0, 220, 120), "mma": (255, 40, 140),
-                  "football": (80, 140, 255), "hockey": (120, 220, 255)}
+                  "football": (80, 140, 255), "hockey": (120, 220, 255), "freccette": (200, 120, 40)}
 
     def _font(sz, bold=True):
         try:
@@ -33982,7 +34252,7 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                        outline=_acc + (235,), width=3)
             _text(_row, (122, _cy), "".join(w[0] for w in _comp.split()[:2]).upper(), 34)
         else:
-            _flag(_row, {"Liga Portugal": "PT", "Serie B": "IT", "Bundesliga": "DE"}.get(_comp, _DAILY_COMP_FLAG.get(_comp, "EU")), 122, _cy, 84, 56)
+            _flag(_row, {"Liga Portugal": "PT", "Saudi Pro League": "SA", "Serie B": "IT", "Bundesliga": "DE"}.get(_comp, _DAILY_COMP_FLAG.get(_comp, "EU")), 122, _cy, 84, 56)
         # nome competizione dentro il rail (pallina tennis preservata)
         _name_max = 74 if _tennis else 168
         _words = _comp.split(); _lines = [_comp]
@@ -34368,8 +34638,8 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
         # gu: colori neon distinti per competizione/sport come base:
         # bordo, glow, rail, sfondo riga e pillola ora stessa tinta.
         _poster_palette=[(0,230,140),(255,40,140),(190,90,255),(0,200,255),(255,140,0),(0,220,200),(255,60,60),(255,210,0),(120,255,60),(255,0,200),(80,140,255),(255,100,40)]
-        _poster_comp_colors={"Serie A":(0,230,140),"Serie B":(0,205,170),"Coppa Italia":(0,255,120),"Supercoppa Italiana":(120,255,60),"Premier League":(190,90,255),"FA Cup":(255,0,200),"La Liga":(255,45,110),"Copa del Rey":(255,0,90),"Bundesliga":(255,60,60),"DFB-Pokal":(255,100,40),"Ligue 1":(0,170,255),"Coupe de France":(80,140,255),"Liga Portugal":(0,220,120),"Champions League":(70,140,255),"Europa League":(255,140,0),"Conference League":(0,220,160),"NBA":(255,140,0),"Eurolega":(190,80,255),"EuroCup":(0,200,255),"Serie A basket":(255,210,0),"Lega Basket Femminile":(255,80,180),"Superlega volley":(255,210,0),"Coppa Italia volley":(255,170,0),"Champions volley":(0,220,200),"ATP":(0,220,120),"WTA":(120,255,60),"Six Kings Slam":(255,210,0),"Formula 1":(255,50,50),"MotoGP":(0,190,255),"NHL":(120,220,255),"Sci alpino":(160,230,255),"Salto sci":(0,200,255),"Ciclocross Coppa del Mondo":(255,140,0)}
-        _poster_sport_colors={"calcio":(0,230,140),"basket":(255,140,0),"tennis":(120,255,60),"pallavolo":(255,210,0),"pallanuoto":(0,200,255),"motori":(255,60,60),"sci":(160,230,255),"ciclismo":(255,210,0),"golf":(0,220,120),"mma":(255,40,140),"football":(80,140,255),"hockey":(120,220,255)}
+        _poster_comp_colors={"Serie A":(0,230,140),"Serie B":(0,205,170),"Coppa Italia":(0,255,120),"Supercoppa Italiana":(120,255,60),"Premier League":(190,90,255),"FA Cup":(255,0,200),"La Liga":(255,45,110),"Copa del Rey":(255,0,90),"Bundesliga":(255,60,60),"DFB-Pokal":(255,100,40),"Ligue 1":(0,170,255),"Coupe de France":(80,140,255),"Liga Portugal":(0,220,120),"Champions League":(70,140,255),"Europa League":(255,140,0),"Conference League":(0,220,160),"NBA":(255,140,0),"Eurolega":(190,80,255),"EuroCup":(0,200,255),"Serie A basket":(255,210,0),"Lega Basket Femminile":(255,80,180),"Superlega volley":(255,210,0),"Coppa Italia volley":(255,170,0),"Champions volley":(0,220,200),"ATP":(0,220,120),"WTA":(120,255,60),"Six Kings Slam":(255,210,0),"Formula 1":(255,50,50),"MotoGP":(0,190,255),"NHL":(120,220,255),"Sci alpino":(160,230,255),"Salto sci":(0,200,255),"Ciclocross Coppa del Mondo":(255,140,0),"Saudi Pro League":(0,200,120),"Sci di fondo":(120,200,255),"Ciclocross X2O Trofee":(255,100,40),"Ciclocross Superprestige":(255,60,160),"Mondiale freccette PDC":(200,120,40)}
+        _poster_sport_colors={"calcio":(0,230,140),"basket":(255,140,0),"tennis":(120,255,60),"pallavolo":(255,210,0),"pallanuoto":(0,200,255),"motori":(255,60,60),"sci":(160,230,255),"ciclismo":(255,210,0),"golf":(0,220,120),"mma":(255,40,140),"football":(80,140,255),"hockey":(120,220,255),"freccette":(200,120,40)}
         def _poster_accent(_m,_comp):
             if _comp in _poster_comp_colors:return _poster_comp_colors[_comp]
             _sport=str((_m or {}).get("sport") or "").strip().lower()
@@ -36455,7 +36725,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214ie): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214if): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -37476,7 +37746,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ie", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214if", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37488,7 +37758,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ie"
+    out["version"] = "20261214if"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37659,7 +37929,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(agg["aov_n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ie", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214if", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int(agg["last_backup_at"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
