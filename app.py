@@ -4681,7 +4681,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214ic"
+_REF_CARD_VERSION = "20261214id"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4932,7 +4932,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214ic): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214id): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4983,10 +4983,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214ic): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214id): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214ic): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214id): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -7375,6 +7375,25 @@ _LOGO_WIKI_ALIASES = {
     "aris thessaloniki": [("en", "Aris Thessaloniki B.C."), ("el", "ΚΑΕ Άρης")],
     "napoli basketball": [("en", "Napoli Basketball"), ("it", "Napoli Basket (2016)")],
     "paris basketball": [("en", "Paris Basketball"), ("fr", "Paris Basketball")],
+    # id: Champions basket/Copa del Rey 05-06/01, nomi sponsor ->
+    # titoli canonici verificati (audit live 01/01: 16 loghi
+    # mancanti, nessuno 02-03/01). Raster diretto sotto vince
+    # subito in lettura; alias = ridondanza se cambia sponsor.
+    "salon vilpas": [("fi", "Vilpas Vikings"), ("en", "Vilpas Vikings")],
+    "itelyum varese": [("it", "Pallacanestro Varese"), ("en", "Pallacanestro Varese")],
+    "legia warszawa": [("en", "Legia Warsaw (basketball)")],
+    "sabah bc": [("az", "Sabah BK"), ("en", "Sabah BC")],
+    "rasta vechta": [("de", "SC Rasta Vechta"), ("en", "SC Rasta Vechta")],
+    "telekom baskets bonn": [("de", "Telekom Baskets Bonn"), ("en", "Telekom Baskets Bonn")],
+    "igokea m tel": [("en", "KK Igokea"), ("bs", "KK Igokea")],
+    "antequera cf": [("en", "Antequera CF"), ("es", "Antequera Club de Fútbol")],
+    "windrose giants antwerp": [("en", "Antwerp Giants"), ("nl", "Antwerp Giants")],
+    "nanterre 92": [("fr", "Nanterre 92"), ("en", "JSF Nanterre 92")],
+    "cibona": [("en", "KK Cibona"), ("hr", "KK Cibona")],
+    "hapoel maoz daniel holon": [("en", "Hapoel Holon B.C.")],
+    "bc juventus utena": [("en", "BC Juventus"), ("lt", "Utenos Juventus")],
+    "alba berlin": [("de", "Alba Berlin"), ("en", "Alba Berlin")],
+    "ce europa": [("ca", "Club Esportiu Europa"), ("en", "CE Europa")],
 }
 # gb/gc: pagine ufficiali club/lega come ridondanza se Wikipedia
 # 404/robots/senza logo. Solo URL noti verificati, robots via grab.
@@ -7465,6 +7484,45 @@ _LOGO_DIRECT_RASTER = {
     # hl: Monza era l'unico logo mancante dopo dedupe Coppa
     # (logo Milano in conflitto scartato); ufficiale Vero Volley.
     "vero volley monza": "https://cdn.verovolley.com/wp-content/uploads/2019/07/cropped-logo-vero-volley-png-quadrato-1-270x270.png",
+    # id: i 16 loghi mancanti audit live 01/01 (Champions basket
+    # 05-06/01 x14, Copa del Rey 06/01 x2; nessuno 02-03/01).
+    # Fonte BCL ufficiale senza URL logo squadra, ESPN senza
+    # badge Antequera/CE Europa, enrichment wiki affamato dal
+    # cap vicino-prima: raster reali verificati 200 image/png e
+    # visti uno a uno il 2027-01-01 (Wikimedia thumb; Varese/
+    # Porto = stesso badge TheSportsDB gia' live in Serie A/
+    # Liga Portugal, cosi' il calcio non cambia logo). Mai
+    # chiave "juventus" nuda: e' la Juventus calcio.
+    "salon vilpas": "https://thumb.wikimedia.org/wikipedia/fi/thumb/b/b6/Vilpas_Vikings_logo.svg/250px-Vilpas_Vikings_logo.svg.png",
+    "vilpas vikings": "https://thumb.wikimedia.org/wikipedia/fi/thumb/b/b6/Vilpas_Vikings_logo.svg/250px-Vilpas_Vikings_logo.svg.png",
+    "itelyum varese": "https://r2.thesportsdb.com/images/media/team/badge/xturxu1425834727.png",
+    "pallacanestro varese": "https://r2.thesportsdb.com/images/media/team/badge/xturxu1425834727.png",
+    "legia warszawa": "https://thumb.wikimedia.org/wikipedia/en/thumb/6/6d/Legia_Warsaw_logo.svg/250px-Legia_Warsaw_logo.svg.png",
+    "legia warsaw": "https://thumb.wikimedia.org/wikipedia/en/thumb/6/6d/Legia_Warsaw_logo.svg/250px-Legia_Warsaw_logo.svg.png",
+    "sabah bc": "https://thumb.wikimedia.org/wikipedia/az/thumb/7/74/Sabah_BK.png/250px-Sabah_BK.png",
+    "sabah bk": "https://thumb.wikimedia.org/wikipedia/az/thumb/7/74/Sabah_BK.png/250px-Sabah_BK.png",
+    "rasta vechta": "https://thumb.wikimedia.org/wikipedia/de/thumb/f/f9/SC_Rasta_Vechta_logo.svg/250px-SC_Rasta_Vechta_logo.svg.png",
+    "sc rasta vechta": "https://thumb.wikimedia.org/wikipedia/de/thumb/f/f9/SC_Rasta_Vechta_logo.svg/250px-SC_Rasta_Vechta_logo.svg.png",
+    "telekom baskets bonn": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/92/Telekom-Baskets_Logo-2024_RGB.png/250px-Telekom-Baskets_Logo-2024_RGB.png",
+    "igokea m tel": "https://thumb.wikimedia.org/wikipedia/en/thumb/f/fa/Igokea-logo.png/250px-Igokea-logo.png",
+    "igokea": "https://thumb.wikimedia.org/wikipedia/en/thumb/f/fa/Igokea-logo.png/250px-Igokea-logo.png",
+    "kk igokea": "https://thumb.wikimedia.org/wikipedia/en/thumb/f/fa/Igokea-logo.png/250px-Igokea-logo.png",
+    "antequera cf": "https://thumb.wikimedia.org/wikipedia/en/thumb/1/16/Antequera_CF_logo.svg/250px-Antequera_CF_logo.svg.png",
+    "windrose giants antwerp": "https://thumb.wikimedia.org/wikipedia/en/thumb/9/95/Windrose_Antwerp_Giants-logo.png/250px-Windrose_Antwerp_Giants-logo.png",
+    "windrose antwerp giants": "https://thumb.wikimedia.org/wikipedia/en/thumb/9/95/Windrose_Antwerp_Giants-logo.png/250px-Windrose_Antwerp_Giants-logo.png",
+    "antwerp giants": "https://thumb.wikimedia.org/wikipedia/en/thumb/9/95/Windrose_Antwerp_Giants-logo.png/250px-Windrose_Antwerp_Giants-logo.png",
+    "nanterre 92": "https://thumb.wikimedia.org/wikipedia/fr/thumb/7/7e/Logo_Nanterre_92_-_2016.svg/250px-Logo_Nanterre_92_-_2016.svg.png",
+    "cibona": "https://thumb.wikimedia.org/wikipedia/en/thumb/6/6f/KK_Cibona_logo.svg/250px-KK_Cibona_logo.svg.png",
+    "kk cibona": "https://thumb.wikimedia.org/wikipedia/en/thumb/6/6f/KK_Cibona_logo.svg/250px-KK_Cibona_logo.svg.png",
+    "hapoel maoz daniel holon": "https://thumb.wikimedia.org/wikipedia/he/thumb/2/25/Hapoel_Holon_logo.png/250px-Hapoel_Holon_logo.png",
+    "hapoel holon": "https://thumb.wikimedia.org/wikipedia/he/thumb/2/25/Hapoel_Holon_logo.png/250px-Hapoel_Holon_logo.png",
+    "bc juventus utena": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c7/Juvenetus-logo-2025.png/250px-Juvenetus-logo-2025.png",
+    "juventus utena": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c7/Juvenetus-logo-2025.png/250px-Juvenetus-logo-2025.png",
+    "utenos juventus": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c7/Juvenetus-logo-2025.png/250px-Juvenetus-logo-2025.png",
+    "alba berlin": "https://thumb.wikimedia.org/wikipedia/de/thumb/2/22/Alba-berlin-logo.svg/250px-Alba-berlin-logo.svg.png",
+    "fc porto": "https://r2.thesportsdb.com/images/media/team/badge/xu47rb1628855600.png",
+    "ce europa": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c2/Club_Esportiu_Europa.svg/250px-Club_Esportiu_Europa.svg.png",
+    "club esportiu europa": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c2/Club_Esportiu_Europa.svg/250px-Club_Esportiu_Europa.svg.png",
 }
 # hc: loghi competizione raster verificati, SEMPRE prima di
 # palline/icone/iniziali (ultima opzione solo se il fetch fallisce).
@@ -11823,7 +11881,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ic", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214id", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -36397,7 +36455,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214ic): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214id): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -37418,7 +37476,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ic", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214id", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37430,7 +37488,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ic"
+    out["version"] = "20261214id"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37601,7 +37659,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(agg["aov_n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ic", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214id", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int(agg["last_backup_at"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
