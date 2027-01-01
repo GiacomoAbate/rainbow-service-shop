@@ -4681,7 +4681,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214ho"
+_REF_CARD_VERSION = "20261214hp"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4932,7 +4932,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214ho): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214hp): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -4983,10 +4983,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214ho): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214hp): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214ho): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214hp): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -6217,7 +6217,8 @@ def _parse_cx_page(raw):
              re.search(r"(\d{1,2}:\d{2})\s*,?\s*" + re.escape(label), flat))
         if not m: continue
         ev = _ev_event(_ev_ts(day, m.group(1)), name + " - " + it_label,
-                       "Ciclocross Coppa del Mondo", "ciclismo", city=name, channel=chan)
+                       "Ciclocross Coppa del Mondo", "ciclismo", city=name, channel=chan,
+                       lb=_comp_logo_url("Ciclocross Coppa del Mondo"))
         if ev: out.append(ev)
     return out
 
@@ -7216,6 +7217,9 @@ _COMP_LOGO_DIRECT_RASTER = {
     "liga portugal": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d5/Liga_Portugal_Betclic_logo.svg/250px-Liga_Portugal_Betclic_logo.svg.png",
     "salto sci": "https://upload.wikimedia.org/wikipedia/en/6/6e/FIS_Ski_Jumping_World_Cup.png",
     "eurolega": "https://commons.wikimedia.org/wiki/Special:FilePath/Euroleague_logo.svg?width=250",
+    # hp: UCI Cyclo-cross World Cup, logo reale verificato 200
+    # (250x52 PNG): Zonhoven 03/01 era senza lb in lista/poster.
+    "ciclocross coppa del mondo": "https://thumb.wikimedia.org/wikipedia/en/thumb/8/8a/Uci-world-cup-logo.png/250px-Uci-world-cup-logo.png",
 }
 # hd: loghi incorporati (Ipswich/Chelsea/Islanders/Capitals/NHL/
 # Eurolega arancione precedente): in live il fetch falliva e
@@ -10052,8 +10056,10 @@ def _event_dup_kind(a, b):
 
 def _matches_audit(events, now=None, failed=None, recon=None, coverage=None):
     """gl audit giornaliero riconciliazione: copertura 7 giorni,
-    duplicati/stale/invalidi, loghi squadra mancanti (escluse
-    nazionali con bandiera e gare singole), canali garantiti dai
+    duplicati/stale/invalidi, loghi squadra/competizione mancanti
+    (escluse nazionali con bandiera; hp: anche lb, prima Zonhoven
+    ciclocross senza logo competizione risultava missing_logos=0),
+    canali garantiti dai
     diritti ma assenti, giornate prioritarie incomplete e fonti
     fallite. Non inventa nulla: segnala cio' che le fonti non
     dichiarano (canale/loghi) e lascia retry alle refresh."""
@@ -10096,6 +10102,11 @@ def _matches_audit(events, now=None, failed=None, recon=None, coverage=None):
                         missing_logos += 1
                         if side not in missing_logo_teams and len(missing_logo_teams) < 12:
                             missing_logo_teams.append(side)
+            if not m.get("lb"):
+                missing_logos += 1
+                _comp = str(m.get("comp") or "")
+                if _comp and _comp not in missing_logo_teams and len(missing_logo_teams) < 12:
+                    missing_logo_teams.append(_comp)
             if _rights_channel(m) and not _event_channel(m):
                 missing_channels += 1
     # hl: doppioni reali, non solo chiave esatta: Coppa/Superlega
@@ -11476,7 +11487,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ho", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214hp", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -13692,7 +13703,13 @@ def _daily_logo_variants(url):
             _m = re.search(r"/(\d+)px-", path)
             if _m:
                 _alt = "500" if _m.group(1) != "500" else "250"
-                return [url, url[:_m.start(1)] + _alt + url[_m.end(1):]]
+                # hp: offset del match e' sul path, non sull'URL intero:
+                # prima la variante usciva .../thumb/8500/... (404),
+                # quindi il retry thumb non ha mai funzionato.
+                _alt_path = path[:_m.start(1)] + _alt + path[_m.end(1):]
+                _alt_url = "https://" + host + _alt_path
+                if u.query: _alt_url += "?" + u.query
+                return [url, _alt_url]
             return [url]
         if host == "upload.wikimedia.org" and "/wikipedia/" in path:
             # gl: upload puo' dare ConnectError mentre thumb risponde
@@ -33586,7 +33603,7 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                     _cur = _try
             if _cur:
                 _lines.append(_cur)
-            _lines = _lines[:3]
+            _lines = _lines[:2] + [" ".join(_lines[2:])] if len(_lines) > 3 else _lines  # hp: mai perdere parole (Mondo)
         if _comp == "Six Kings Slam" and _stage:
             # hb: etichetta turno nel rail (Finale 3° posto / Finale)
             _lines = (["Six Kings", "Finale", "3  posto"]
@@ -34201,7 +34218,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                         else:
                             _cur = _try
                     if _cur: _lines.append(_cur)
-                    _lines = _lines[:3]
+                    _lines = _lines[:2] + [" ".join(_lines[2:])] if len(_lines) > 3 else _lines  # hp: mai perdere parole (Mondo)
                 _lsp = 34 if len(_lines) >= 3 else 40
                 for _li, _ln in enumerate(_lines):
                     _tt, _ff = _fit2(_ln, 32 if elegant else (30 if len(_lines) >= 3 else 36), _name_w, True, not elegant)
@@ -34382,7 +34399,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                     if _cur and dr.textlength(_try,font=font(32,True))>150:_lines.append(_cur);_cur=_w
                     else:_cur=_try
                 if _cur:_lines.append(_cur)
-                _lines=_lines[:3]
+                _lines=_lines[:2]+[" ".join(_lines[2:])] if len(_lines)>3 else _lines  # hp: mai perdere parole (Mondo)
             for li,ln in enumerate(_lines):
                 _t,_fnt=fit(ln,34,146,True)
                 dr.text((160,_cy+(li-(len(_lines)-1)/2)*42),_t,font=_fnt,fill=(255,255,255),anchor="lm")
@@ -36044,7 +36061,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214ho): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214hp): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -36980,7 +36997,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ho", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214hp", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -36992,7 +37009,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ho"
+    out["version"] = "20261214hp"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37148,7 +37165,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(c.execute("SELECT COUNT(*) n FROM orders WHERE status IN ('In lavorazione','Completato') AND COALESCE(payment_method,'')<>'prova' AND COALESCE(NULLIF(completed_at,0), created_at)>=?", (now - 30 * day,)).fetchone()["n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ho", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214hp", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int((c.execute("SELECT COALESCE(MAX(created_at),0) m FROM backups").fetchone() or {"m": 0})["m"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
