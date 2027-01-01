@@ -1140,8 +1140,8 @@ def init_db():
         c.execute("INSERT INTO settings(key,value) VALUES('prodotti_veri_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'")
         for _cn, _cs in (("⚽️ Live", 1), ("🍿 Cinema & Serie", 2)):
             c.execute("INSERT INTO categories(name,sort) VALUES(?,?) ON CONFLICT(name) DO NOTHING", (_cn, _cs))
-        # NOWPTV 1 Stream 3 mesi: 2700 = prezzo consigliato (9,00 €/mese, la scala scende a ogni piano).
-        # Per tenere il prezzo originale di Giacomo (30,00 €) basta cambiare 2700 in 3000 qui sotto.
+        # NOWPTV 1 Stream 3 mesi: 2700 = prezzo consigliato (9,00€/mese, la scala scende a ogni piano).
+        # Per tenere il prezzo originale di Giacomo (30,00€) basta cambiare 2700 in 3000 qui sotto.
         _nowptv_plans = [
             {"label": "1 Stream · 1 mese", "days": 30, "price_cents": 1000},
             {"label": "1 Stream · 3 mesi", "days": 90, "price_cents": 3000},
@@ -1919,8 +1919,17 @@ def _order_bot_sync_loop():
         _order_bot_sync_wake.wait(timeout=_order_bot_sync_sleep_seconds())
         _order_bot_sync_wake.clear()
 
-def eur_fmt(cents):
-    return f"€{cents/100:.2f}".replace(".", ",")
+def eur_fmt(cents, lang="it"):
+    # ij (Giacomo 01/01): simbolo attaccato alla cifra ovunque:
+    # italiano 10,00€, inglese €10.00, migliaia separate, segno davanti
+    # (prima i messaggi bot dicevano €10,00 e i negativi €-5,00).
+    try: cents = int(float(cents or 0))
+    except Exception: cents = 0
+    sign = "-" if cents < 0 else ""
+    whole, frac = divmod(abs(cents), 100)
+    if lang == "en":
+        return "%s€%s.%02d" % (sign, format(whole, ","), frac)
+    return "%s%s,%02d€" % (sign, format(whole, ",").replace(",", "."), frac)
 
 def esc_html(t):
     return str(t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -2331,10 +2340,13 @@ def _vip_pct_for_level(level, st):
 def _eur_text(cents, lang="it"):
     try: cents = int(float(cents or 0))
     except Exception: cents = 0
-    if cents % 100 == 0:
-        return ("€%d" % (cents // 100)) if lang == "en" else ("%d€" % (cents // 100))
-    v = "%.2f" % (cents / 100.0)
-    return ("€" + v) if lang == "en" else (v.replace(".", ",") + "€")
+    sign = "-" if cents < 0 else ""
+    whole, frac = divmod(abs(cents), 100)
+    if lang == "en":
+        w = format(whole, ",")
+        return "%s€%s" % (sign, w) if frac == 0 else "%s€%s.%02d" % (sign, w, frac)
+    w = format(whole, ",").replace(",", ".")
+    return "%s%s€" % (sign, w) if frac == 0 else "%s%s,%02d€" % (sign, w, frac)
 
 def _welcome_coupon_config(st):
     st = st or {}
@@ -2414,6 +2426,17 @@ def _render_business_text(text, st, lang="it"):
                      lambda m: m.group(1) + val, out, flags=re.I)
     else:
         out = re.sub(r"[^.\n!]*" + code + r"[^.\n!]*[.!]\s*", "", out, flags=re.I)
+    # ij: simbolo attaccato alla cifra anche nei testi scritti in Admin
+    if lang == "en":
+        out = re.sub(r"(\d{1,3}(?:\.\d{3})*),(\d{2})\s*€",
+                     lambda m: "€" + m.group(1).replace(".", ",") + "." + m.group(2), out)
+        out = re.sub(r"€\s?(\d{1,3}(?:\.\d{3})*),(\d{2})",
+                     lambda m: "€" + m.group(1).replace(".", ",") + "." + m.group(2), out)
+        out = re.sub(r"(\d+(?:[.,]\d+)?)\s€", r"€\1", out)
+        out = re.sub(r"€\s(\d)", r"€\1", out)
+    else:
+        out = re.sub(r"(\d)\s€", r"\1€", out)
+        out = re.sub(r"€\s?(\d+(?:[.,]\d+)?)", r"\1€", out)
     return out
 
 def _business_settings_cached():
@@ -3118,10 +3141,10 @@ def validate_product_input(body):
     if body.visible and not str(body.name or "").strip():
         raise HTTPException(400, "Un prodotto visibile deve avere un nome")
     if body.visible and int(body.price_cents) <= 0:
-        raise HTTPException(400, "Un prodotto visibile deve avere un prezzo maggiore di 0 € (per prepararlo senza mostrarlo, disattiva Visibile)")
+        raise HTTPException(400, "Un prodotto visibile deve avere un prezzo maggiore di 0€ (per prepararlo senza mostrarlo, disattiva Visibile)")
 
 def maybe_pay_referral(c, order):
-    # The referral bonus pays on a real first purchase, never on a 0 € order.
+    # The referral bonus pays on a real first purchase, never on a 0€ order.
     if int(order["total_cents"] or 0) <= 0: return
     st = get_settings(c)
     if st.get("referral_enabled", "1") != "1": return
@@ -3147,9 +3170,9 @@ def maybe_pay_referral(c, order):
     _ren = (referrer["lang"] or "it") == "en" if "lang" in referrer.keys() else False
     _cen = (cust["lang"] or "it") == "en" if "lang" in cust.keys() else False
     if _amt_ref > 0:
-        notify_telegram(ref["referrer_telegram_id"], f"🎁 <b>Referral bonus received!</b>\n\nYou earned <b>{eur_fmt(_amt_ref)}</b> of balance because someone you invited completed their first purchase." if _ren else f"🎁 <b>Bonus referral ricevuto!</b>\n\nHai guadagnato <b>{eur_fmt(_amt_ref)}</b> di saldo perché un tuo invitato ha completato il primo acquisto.")
+        notify_telegram(ref["referrer_telegram_id"], f"🎁 <b>Referral bonus received!</b>\n\nYou earned <b>{eur_fmt(_amt_ref, "en")}</b> of balance because someone you invited completed their first purchase." if _ren else f"🎁 <b>Bonus referral ricevuto!</b>\n\nHai guadagnato <b>{eur_fmt(_amt_ref)}</b> di saldo perché un tuo invitato ha completato il primo acquisto.")
     if _amt_referred > 0:
-        notify_telegram(cust["telegram_id"], f"🎁 <b>Welcome bonus!</b>\n\nYou received <b>{eur_fmt(_amt_referred)}</b> of balance from the referral program." if _cen else f"🎁 <b>Bonus di benvenuto!</b>\n\nHai ricevuto <b>{eur_fmt(_amt_referred)}</b> di saldo dal programma referral.")
+        notify_telegram(cust["telegram_id"], f"🎁 <b>Welcome bonus!</b>\n\nYou received <b>{eur_fmt(_amt_referred, "en")}</b> of balance from the referral program." if _cen else f"🎁 <b>Bonus di benvenuto!</b>\n\nHai ricevuto <b>{eur_fmt(_amt_referred)}</b> di saldo dal programma referral.")
 
 def _revoke_referral(c, order, actor):
     """Annullo del primo acquisto: il bonus referral pagato da QUESTO ordine
@@ -3177,10 +3200,10 @@ def _revoke_referral(c, order, actor):
         log_admin(c, actor, "referral_storno", f"referral {ref['id']} stornato {_taken_ref}/{_taken_referred}")
         if referrer and referrer["telegram_id"] and _taken_ref > 0:
             _ren = (referrer["lang"] or "it") == "en" if "lang" in referrer.keys() else False
-            notify_telegram(referrer["telegram_id"], f"↩️ <b>Referral bonus adjusted</b>\n\nThe invited customer's first order was cancelled, so the <b>{eur_fmt(_taken_ref)}</b> bonus was taken back. It will be credited again on their next completed purchase." if _ren else f"↩️ <b>Bonus referral stornato</b>\n\nIl primo ordine del tuo invitato è stato annullato: il bonus di <b>{eur_fmt(_taken_ref)}</b> è stato ripreso e verrà riaccreditato al suo prossimo acquisto completato.")
+            notify_telegram(referrer["telegram_id"], f"↩️ <b>Referral bonus adjusted</b>\n\nThe invited customer's first order was cancelled, so the <b>{eur_fmt(_taken_ref, "en")}</b> bonus was taken back. It will be credited again on their next completed purchase." if _ren else f"↩️ <b>Bonus referral stornato</b>\n\nIl primo ordine del tuo invitato è stato annullato: il bonus di <b>{eur_fmt(_taken_ref)}</b> è stato ripreso e verrà riaccreditato al suo prossimo acquisto completato.")
         if _taken_referred > 0:
             _cen = (cust["lang"] or "it") == "en" if "lang" in cust.keys() else False
-            notify_telegram(cust["telegram_id"], f"↩️ <b>Welcome bonus adjusted</b>\n\nYour order was cancelled, so the <b>{eur_fmt(_taken_referred)}</b> referral bonus was taken back. It will be credited again on your next completed purchase." if _cen else f"↩️ <b>Bonus di benvenuto stornato</b>\n\nIl tuo ordine è stato annullato: il bonus referral di <b>{eur_fmt(_taken_referred)}</b> è stato ripreso e verrà riaccreditato al tuo prossimo acquisto completato.")
+            notify_telegram(cust["telegram_id"], f"↩️ <b>Welcome bonus adjusted</b>\n\nYour order was cancelled, so the <b>{eur_fmt(_taken_referred, "en")}</b> referral bonus was taken back. It will be credited again on your next completed purchase." if _cen else f"↩️ <b>Bonus di benvenuto stornato</b>\n\nIl tuo ordine è stato annullato: il bonus referral di <b>{eur_fmt(_taken_referred)}</b> è stato ripreso e verrà riaccreditato al tuo prossimo acquisto completato.")
     except Exception:
         pass
 
@@ -3247,7 +3270,7 @@ def notify_customer_status(order, status, old_status=None, auto_cancel=False, tr
     if not cust or not cust["telegram_id"]: return
     _oc = _ocode(order)
     _refund_it = f"\n💰 Il saldo usato ({eur_fmt(_bal_used)}) ti è stato riaccreditato." if _bal_used > 0 else ""
-    _refund_en = f"\n💰 The balance you used ({eur_fmt(_bal_used)}) has been credited back." if _bal_used > 0 else ""
+    _refund_en = f"\n💰 The balance you used ({eur_fmt(_bal_used, "en")}) has been credited back." if _bal_used > 0 else ""
     _trial_when_it = f" Scade il {_fmt_dt_it(_trial_exp)}: scrivici subito in assistenza per le credenziali, la prova decorre da ora." if _trial_exp else " Scrivici subito in assistenza per le credenziali: la prova decorre da ora."
     _trial_when_en = f" It ends on {_fmt_dt_it(_trial_exp)}: message us in support right away for your credentials, the trial runs from now." if _trial_exp else " Message us in support right away for your credentials: the trial runs from now."
     if (cust["lang"] or "it") == "en":
@@ -3570,7 +3593,7 @@ def expiry_job():
                         _sent = notify_telegram(tid, f"⏰ <b>Expires today</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires today ({fmt_date(exp)}). Renew now: remaining days are kept." if _en else f"⏰ <b>Scadenza oggi</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade oggi ({fmt_date(exp)}). Rinnova ora: i giorni residui vengono conservati.", _renew_kb) if tid else True
                         if _sent: c.execute("UPDATE subscriptions SET notified_0d=1 WHERE id=?", (sub["id"],)); c.commit()
                     elif exp - now <= 3 * 86400 and not sub["notified_3d"]:
-                        _sent = notify_telegram(tid, f"⏳ <b>Expiring soon</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires on {fmt_date(exp)} (in {max(1,(exp-now)//86400)} days). Renew early: remaining days are kept." if _en else f"⏳ <b>Scadenza vicina</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade il {fmt_date(exp)} (tra {max(1,(exp-now)//86400)} giorni). Rinnova in anticipo: i giorni residui vengono conservati.", _renew_kb) if tid else True
+                        _sent = notify_telegram(tid, f"⏳ <b>Expiring soon</b>\n\n<b>{esc_html(sub['product_name'])}</b> expires on {fmt_date(exp)} (in {max(1,(exp-now)//86400)} {'day' if max(1,(exp-now)//86400)==1 else 'days'}). Renew early: remaining days are kept." if _en else f"⏳ <b>Scadenza vicina</b>\n\n<b>{esc_html(sub['product_name'])}</b> scade il {fmt_date(exp)} (tra {max(1,(exp-now)//86400)} {'giorno' if max(1,(exp-now)//86400)==1 else 'giorni'}). Rinnova in anticipo: i giorni residui vengono conservati.", _renew_kb) if tid else True
                         if _sent: c.execute("UPDATE subscriptions SET notified_3d=1 WHERE id=?", (sub["id"],)); c.commit()
                 c.commit()
             try:
@@ -3610,7 +3633,7 @@ def expiry_job():
                     if _due <= 0:
                         c.execute("UPDATE orders SET reminded_at=? WHERE id=?", (now_ts2, _o["id"])); c.commit(); continue
                     _amt_it = f"Da pagare: <b>{eur_fmt(_due)}</b> (totale {eur_fmt(_o['total_cents'])}, saldo già usato {eur_fmt(int(_o['bal_used'] or 0))})" if int(_o["bal_used"] or 0) > 0 else f"Totale: {eur_fmt(_o['total_cents'])}"
-                    _amt_en = f"To pay: <b>{eur_fmt(_due)}</b> (total {eur_fmt(_o['total_cents'])}, balance already used {eur_fmt(int(_o['bal_used'] or 0))})" if int(_o["bal_used"] or 0) > 0 else f"Total: {eur_fmt(_o['total_cents'])}"
+                    _amt_en = f"To pay: <b>{eur_fmt(_due, 'en')}</b> (total {eur_fmt(_o['total_cents'], 'en')}, balance already used {eur_fmt(int(_o['bal_used'] or 0), 'en')})" if int(_o["bal_used"] or 0) > 0 else f"Total: {eur_fmt(_o['total_cents'], 'en')}"
                     if (_o["lang"] or "it") == "en":
                         _sent = notify_telegram(_o["telegram_id"], f"⏳ <b>Order #{_ocode(_o)} is waiting for payment</b>\n{_amt_en}. Open the shop and attach your payment proof, or message support to pay." + _auto_cancel_line(_ach, en=True))
                     else:
@@ -4663,7 +4686,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     if en:
         amt = ("€%d" % (cents // 100)) if cents % 100 == 0 else ("€%d.%02d" % (cents // 100, cents % 100))
     else:
-        amt = ("%d €" % (cents // 100)) if cents % 100 == 0 else ("%d,%02d €" % (cents // 100, cents % 100))
+        amt = ("%d€" % (cents // 100)) if cents % 100 == 0 else ("%d,%02d€" % (cents // 100, cents % 100))
     link = "https://t.me/RainbowServiceShopBot?start=ref_" + code
     W, H = 1080, 1500
     GOLD = (216, 178, 106); GOLD_L = (244, 214, 150); INK = (248, 246, 240)
@@ -4797,7 +4820,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214ii"
+_REF_CARD_VERSION = "20261214ik"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -4805,7 +4828,7 @@ def _referral_amount_text(amount_cents, en=False):
     cents = max(0, int(amount_cents or 100))
     if en:
         return ("€%d" % (cents // 100)) if cents % 100 == 0 else ("€%d.%02d" % (cents // 100, cents % 100))
-    return ("%d €" % (cents // 100)) if cents % 100 == 0 else ("%d,%02d €" % (cents // 100, cents % 100))
+    return ("%d€" % (cents // 100)) if cents % 100 == 0 else ("%d,%02d€" % (cents // 100, cents % 100))
 
 def _referral_caption(code, lang="it", amount_cents=100):
     # fa (Giacomo): messaggio piu' curato, emoji e grassetto; link personale
@@ -5048,7 +5071,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214ii): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214ik): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -5099,10 +5122,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214ii): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214ik): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214ii): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214ik): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -12267,7 +12290,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ii", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214ik", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -12533,7 +12556,7 @@ def _products_load(admin):
     if admin and admin["role"] == "owner":
         rows = c.execute("SELECT p.* FROM products p LEFT JOIN categories cat ON cat.name=p.category ORDER BY COALESCE(cat.sort,999), p.id").fetchall()
     else:
-        # Public catalog: never show nameless or 0 € rows (e.g. leftover tests).
+        # Public catalog: never show nameless or 0€ rows (e.g. leftover tests).
         rows = c.execute("SELECT p.* FROM products p LEFT JOIN categories cat ON cat.name=p.category WHERE p.visible=1 AND TRIM(p.name)<>'' AND p.price_cents>0 ORDER BY COALESCE(cat.sort,999), p.id").fetchall()
     sales = {r["product_id"]: int(r["q"] or 0) for r in c.execute("SELECT oi.product_id, COUNT(DISTINCT oi.order_id) q FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status IN ('In lavorazione','Completato') AND COALESCE(o.payment_method,'')<>'prova' GROUP BY oi.product_id").fetchall()}
     try: alerts = {r["product_id"]: int(r["n"] or 0) for r in c.execute("SELECT product_id, COUNT(*) n FROM restock_alerts WHERE notified=0 GROUP BY product_id").fetchall()}
@@ -12996,7 +13019,7 @@ def patch_product(pid: int, body: ProductIn, authorization: Optional[str] = Head
             _price_sent = 0
             for a in _price_rows:
                 _en = (a["clang"] or "it") == "en"
-                _sent = notify_telegram(a["telegram_id"], (f"🔔 <b>Price drop!</b>\n\n<b>{esc_html(body.name)}</b> now starts at <b>{eur_fmt(_newmin)}</b> (was {eur_fmt(int(a['base_cents']))})." if _en else f"🔔 <b>Prezzo calato!</b>\n\n<b>{esc_html(body.name)}</b> ora parte da <b>{eur_fmt(_newmin)}</b> (prima {eur_fmt(int(a['base_cents']))})."), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?dl=dl_p_" + str(pid) + "_c-prezzo"}}]]} if PUBLIC_URL else None)
+                _sent = notify_telegram(a["telegram_id"], (f"🔔 <b>Price drop!</b>\n\n<b>{esc_html(body.name)}</b> now starts at <b>{eur_fmt(_newmin, "en")}</b> (was {eur_fmt(int(a['base_cents']), "en")})." if _en else f"🔔 <b>Prezzo calato!</b>\n\n<b>{esc_html(body.name)}</b> ora parte da <b>{eur_fmt(_newmin)}</b> (prima {eur_fmt(int(a['base_cents']))})."), {"inline_keyboard": [[{"text": "🛍️ Open the shop" if _en else "🛍️ Apri il negozio", "web_app": {"url": PUBLIC_URL + "/?dl=dl_p_" + str(pid) + "_c-prezzo"}}]]} if PUBLIC_URL else None)
                 if _sent: _price_sent += 1; c.execute("DELETE FROM price_alerts WHERE id=?", (a["id"],))
                 else: c.execute("UPDATE price_alerts SET base_cents=? WHERE id=?", (_newmin, a["id"]))
             if _price_rows: log_admin(c, "sistema", "price_alerts_sent", f"{body.name}: {_price_sent}/{len(_price_rows)} avvisi calo prezzo a {eur_fmt(_newmin)}")
@@ -13536,7 +13559,7 @@ def _create_order_inner(body, _admin_auth, tg):
     _send_order_bot_alert(oid, msg, kb, status=status)
     if tid:
         _en = tg_lang(tg) == "en"
-        _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q)}</b>" for _, n, p, q, _d, _pl, _bq, _pd2 in items)
+        _lines = "\n".join(f"• {esc_html(n)} ×{q}: <b>{eur_fmt(p if _pl == 'crediti' else p*q, 'en' if _en else 'it')}</b>" for _, n, p, q, _d, _pl, _bq, _pd2 in items)
         _sup_kb = {"inline_keyboard": [[{"text": "💬 Support" if _en else "💬 Assistenza", "url": st.get("support_url") or "https://t.me/embyrainbow_bot"}]]}
         if paid:
             if gift_cid:
@@ -13547,14 +13570,14 @@ def _create_order_inner(body, _admin_auth, tg):
                     sub_txt = f"\n🎁 Regalo attivato per {_gwho}: " + ("gli abbiamo mandato un messaggio su Telegram." if gift_tid else "lo riceverà appena aprirà il negozio o il bot.")
             else:
                 sub_txt = "".join(f"\n📺 {esc_html(n)} " + (f"active until {fmt_date(exp)}" if _en else f"attivo fino al {fmt_date(exp)}") for n, exp, _ in subs_created)
-            _msg = (f"✅ <b>Order #{_oc} paid with balance!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{sub_txt}\n\nMessage us in support to receive your credentials." if _en else f"✅ <b>Ordine #{_oc} pagato con saldo!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{sub_txt}\n\nScrivici in assistenza per ricevere le credenziali.")
+            _msg = (f"✅ <b>Order #{_oc} paid with balance!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total, "en")}</b>{sub_txt}\n\nMessage us in support to receive your credentials." if _en else f"✅ <b>Ordine #{_oc} pagato con saldo!</b>\n\n{_lines}\n\n💰 TOTALE: <b>{eur_fmt(total)}</b>{sub_txt}\n\nScrivici in assistenza per ricevere le credenziali.")
             notify_telegram(tid, _msg, _sup_kb)
         else:
             _ptxt = ((st.get("payment_text_en") if _en else st.get("payment_text")) or "") if str(st.get("pay_instructions_auto", "1")) == "1" else ""
             if _en:
                 _pay = ("\n\n💳 <b>How to pay</b>\n" + fmt_to_html(_ptxt)) if _ptxt.strip() else "\n\n💳 To pay, message us in support: we will give you the instructions and activate your service right after payment. You can also attach your payment proof from your Profile in the shop."
-                _bal_line = f"\nBalance used: {eur_fmt(balance_used)}\n<b>To pay: {eur_fmt(total - balance_used)}</b>" if balance_used else ""
-                _msg = f"✅ <b>Order #{_oc} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total)}</b>{_bal_line}{_pay}" + _auto_cancel_line(st.get("auto_cancel_hours", "48"), en=True)
+                _bal_line = f"\nBalance used: {eur_fmt(balance_used, 'en')}\n<b>To pay: {eur_fmt(total - balance_used, 'en')}</b>" if balance_used else ""
+                _msg = f"✅ <b>Order #{_oc} received!</b>\n\n{_lines}\n\n💰 TOTAL: <b>{eur_fmt(total, "en")}</b>{_bal_line}{_pay}" + _auto_cancel_line(st.get("auto_cancel_hours", "48"), en=True)
             else:
                 _pay = ("\n\n💳 <b>Come pagare</b>\n" + fmt_to_html(_ptxt)) if _ptxt.strip() else "\n\n💳 Per pagare scrivici in assistenza: ti diamo subito le istruzioni e attiviamo il servizio appena ricevuto il pagamento. Puoi anche allegare la prova di pagamento dal Profilo nel negozio."
                 _bal_line = f"\nSaldo usato: {eur_fmt(balance_used)}\n<b>Da pagare: {eur_fmt(total - balance_used)}</b>" if balance_used else ""
@@ -13752,11 +13775,11 @@ def _stock_alerts(c, alerts):
         _och = _owner_chat_id(c)
         if not _och: return
         for _nm, _new in alerts:
-            log_admin(c, "sistema", "stock_alert", f"{_nm}: {'esaurito' if _new == 0 else str(_new) + ' pezzi rimasti'}")
+            log_admin(c, "sistema", "stock_alert", f"{_nm}: {'esaurito' if _new == 0 else str(_new) + (' pezzo rimasto' if _new == 1 else ' pezzi rimasti')}")
             if _new == 0:
                 notify_telegram(_och, f"🔴 <b>Prodotto esaurito</b>\n\n<b>{esc_html(_nm)}</b> ha raggiunto 0 pezzi: non è più acquistabile finché non ricarichi le scorte in Admin → Prodotti.")
             else:
-                notify_telegram(_och, f"🟠 <b>Scorte basse</b>\n\n<b>{esc_html(_nm)}</b>: restano solo <b>{_new}</b> pezzi.")
+                notify_telegram(_och, f"🟠 <b>Scorte basse</b>\n\n<b>{esc_html(_nm)}</b>: {'resta solo' if _new == 1 else 'restano solo'} <b>{_new}</b> {'pezzo' if _new == 1 else 'pezzi'}.")
         c.commit()
     except Exception:
         pass
@@ -36702,7 +36725,7 @@ def create_manual_order(body: ManualOrderIn, authorization: Optional[str] = Head
     if body.status != "In attesa":
         apply_order_status(oid, body.status, admin["username"], admin=admin)
     elif cust["telegram_id"]:
-        notify_telegram(cust["telegram_id"], (f"🧾 <b>Order #{_moc} registered</b>\n\n{esc_html(iname)}\nTotal: <b>{eur_fmt(total)}</b>\n\nFor credentials and details, message us in support. Thank you! 🛍️" + _auto_cancel_line(_ach_m, en=True)) if (cust["lang"] or "it") == "en" else (f"🧾 <b>Ordine #{_moc} registrato</b>\n\n{esc_html(iname)}\nTotale: <b>{eur_fmt(total)}</b>\n\nPer le credenziali e i dettagli scrivici in assistenza. Grazie! 🛍️" + _auto_cancel_line(_ach_m)))
+        notify_telegram(cust["telegram_id"], (f"🧾 <b>Order #{_moc} registered</b>\n\n{esc_html(iname)}\nTotal: <b>{eur_fmt(total, "en")}</b>\n\nFor credentials and details, message us in support. Thank you! 🛍️" + _auto_cancel_line(_ach_m, en=True)) if (cust["lang"] or "it") == "en" else (f"🧾 <b>Ordine #{_moc} registrato</b>\n\n{esc_html(iname)}\nTotale: <b>{eur_fmt(total)}</b>\n\nPer le credenziali e i dettagli scrivici in assistenza. Grazie! 🛍️" + _auto_cancel_line(_ach_m)))
     return {"ok": True, "order_id": oid, "public_code": _moc, "total_cents": total}
 
 @app.post("/api/orders/{oid}/cancel-mine")
@@ -36768,7 +36791,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214ii): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214ik): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -37180,13 +37203,13 @@ def _profile_load(cust):
         elif r["status"] != "active" or exp < now:
             _sg("renew", f"⏰ {r['product_name']} è scaduto: riattivalo in un tocco.", f"⏰ {r['product_name']} has expired: reactivate it in one tap.", product_id=r["product_id"], plan_days=_sub_plan_days(r), plan_label=(r["plan_label"] if "plan_label" in r.keys() else ""))
     if int(cust["balance_cents"]) > 0:
-        _sg("balance", f"👑 Hai {eur_fmt(int(cust['balance_cents']))} di saldo: usalo nel prossimo ordine, anche in parte.", f"👑 You have {eur_fmt(int(cust['balance_cents']))} balance: use it on your next order, even partially.")
+        _sg("balance", f"👑 Hai {eur_fmt(int(cust['balance_cents']))} di saldo: usalo nel prossimo ordine, anche in parte.", f"👑 You have {eur_fmt(int(cust['balance_cents']), "en")} balance: use it on your next order, even partially.")
     if lvl == "Bronze" and spent > 0:
-        _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent)} per diventare Silver e avere il {st.get('vip_silver_pct',5)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent)} away from Silver and its {st.get('vip_silver_pct',5)}% discount.")
+        _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent)} per diventare Silver e avere il {st.get('vip_silver_pct',5)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_silver_cents',5000)) - spent, "en")} away from Silver and its {st.get('vip_silver_pct',5)}% discount.")
     elif lvl == "Silver":
-        _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent)} per diventare Gold e avere il {st.get('vip_gold_pct',10)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent)} away from Gold and its {st.get('vip_gold_pct',10)}% discount.")
+        _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent)} per diventare Gold e avere il {st.get('vip_gold_pct',10)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_gold_cents',15000)) - spent, "en")} away from Gold and its {st.get('vip_gold_pct',10)}% discount.")
     elif lvl == "Gold":
-        _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_platinum_cents',50000)) - spent)} per diventare Platinum e avere il {st.get('vip_platinum_pct',15)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_platinum_cents',50000)) - spent)} away from Platinum and its {st.get('vip_platinum_pct',15)}% discount.")
+        _sg("vip", f"⭐ Ti mancano {eur_fmt(int(st.get('vip_platinum_cents',50000)) - spent)} per diventare Platinum e avere il {st.get('vip_platinum_pct',15)}% di sconto.", f"⭐ You are {eur_fmt(int(st.get('vip_platinum_cents',50000)) - spent, "en")} away from Platinum and its {st.get('vip_platinum_pct',15)}% discount.")
     owned_active = {r["product_id"] for r in subs if r["status"] == "active" and int(r["expires_at"]) > now}
     bought_cats = [r["category"] for r in c.execute("SELECT DISTINCT p.category FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN products p ON p.id=oi.product_id WHERE o.customer_id=?", (cust["id"],)).fetchall()]
     recs = []
@@ -37402,7 +37425,7 @@ def balance_adjust(cid: int, body: BalanceAdjust, authorization: Optional[str] =
     log_admin(c, admin["username"], "balance_adjust", f"cliente {cid} {body.delta_cents}")
     _idem_finish(c, body.client_key, {"balance_cents": bal})
     c.commit(); tid = r["telegram_id"]; c.close()
-    if tid: notify_telegram(tid, f"{'➕' if body.delta_cents >= 0 else '➖'} <b>Balance updated</b>\\n\\nChange: <b>{eur_fmt(body.delta_cents)}</b>\\nCurrent balance: <b>{eur_fmt(bal)}</b>" if (r["lang"] or "it") == "en" else f"{'➕' if body.delta_cents >= 0 else '➖'} <b>Saldo aggiornato</b>\\n\\nVariazione: <b>{eur_fmt(body.delta_cents)}</b>\\nSaldo attuale: <b>{eur_fmt(bal)}</b>")
+    if tid: notify_telegram(tid, f"{'➕' if body.delta_cents >= 0 else '➖'} <b>Balance updated</b>\\n\\nChange: <b>{eur_fmt(body.delta_cents, "en")}</b>\\nCurrent balance: <b>{eur_fmt(bal, "en")}</b>" if (r["lang"] or "it") == "en" else f"{'➕' if body.delta_cents >= 0 else '➖'} <b>Saldo aggiornato</b>\\n\\nVariazione: <b>{eur_fmt(body.delta_cents)}</b>\\nSaldo attuale: <b>{eur_fmt(bal)}</b>")
     return {"balance_cents": bal}
 
 @app.patch("/api/customers/{cid}/vip")
@@ -37773,7 +37796,7 @@ def bonus_distribute(body: BonusIn, authorization: Optional[str] = Header(None),
         elif body.target == "reseller" and ((r["vip_override"] or "") == "Reseller" or int(r["credits"] or 0) > 0): targets.append(r)
     for r in targets:
         add_balance(c, r["id"], body.amount_cents, "bonus", body.reason, None, admin["username"])
-        if r["telegram_id"]: notify_telegram(r["telegram_id"], f"🎁 <b>Bonus received!</b>\\n\\nYou received <b>{eur_fmt(body.amount_cents)}</b> of balance. {esc_html(body.reason)}" if (r["lang"] or "it") == "en" else f"🎁 <b>Bonus ricevuto!</b>\\n\\nHai ricevuto <b>{eur_fmt(body.amount_cents)}</b> di saldo. {esc_html(body.reason)}")
+        if r["telegram_id"]: notify_telegram(r["telegram_id"], f"🎁 <b>Bonus received!</b>\\n\\nYou received <b>{eur_fmt(body.amount_cents, "en")}</b> of balance. {esc_html(body.reason)}" if (r["lang"] or "it") == "en" else f"🎁 <b>Bonus ricevuto!</b>\\n\\nHai ricevuto <b>{eur_fmt(body.amount_cents)}</b> di saldo. {esc_html(body.reason)}")
     log_admin(c, admin["username"], "bonus_distribute", f"{body.amount_cents} x {len(targets)} ({body.target})")
     c.commit(); c.close()
     return {"recipients": len(targets)}
@@ -37789,7 +37812,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ii", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ik", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37801,7 +37824,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ii"
+    out["version"] = "20261214ik"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37972,7 +37995,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(agg["aov_n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ii", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214ik", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int(agg["last_backup_at"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
@@ -38544,7 +38567,7 @@ def admin_expiring_remind(sid: int, authorization: Optional[str] = Header(None),
         elif _exp2 <= _now2:
             _sent = notify_telegram(r["telegram_id"], f"⏰ <b>Your {_pname} expired on {fmt_date(_exp2)}</b>.\nRenew now to start watching again!" if _en else f"⏰ <b>Il tuo {_pname} è scaduto il {fmt_date(_exp2)}</b>.\nRinnova ora per tornare a guardare!", _kb)
         else:
-            _sent = notify_telegram(r["telegram_id"], f"⏰ <b>Your {_pname} expires in {_dl} days</b> ({fmt_date(_exp2)}).\nRenew from the shop Profile to keep your remaining days!" if _en else f"⏰ <b>Il tuo {_pname} scade tra {_dl} giorni</b> ({fmt_date(_exp2)}).\nRinnova dal Profilo nel negozio per non perdere i giorni rimasti!", _kb)
+            _sent = notify_telegram(r["telegram_id"], f"⏰ <b>Your {_pname} expires in {_dl} {'day' if _dl == 1 else 'days'}</b> ({fmt_date(_exp2)}).\nRenew from the shop Profile to keep your remaining days!" if _en else f"⏰ <b>Il tuo {_pname} scade tra {_dl} {'giorno' if _dl == 1 else 'giorni'}</b> ({fmt_date(_exp2)}).\nRinnova dal Profilo nel negozio per non perdere i giorni rimasti!", _kb)
         if not _sent:
             raise HTTPException(502, "Invio non riuscito: riprova tra poco")
         _cm = db(); _cm.execute("UPDATE subscriptions SET remind_at=? WHERE id=?", (int(time.time()), sid))
