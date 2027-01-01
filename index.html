@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214hy">
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0b10"><link rel="icon" href="/static/icon.jpg"><link rel="apple-touch-icon" href="/static/icon.jpg"><meta property="og:title" content="Rainbow Service Shop"><meta property="og:description" content="Servizi streaming premium, pannelli reseller e rinnovi."><meta property="og:image" content="/welcome.jpg?v=20261213e"><meta property="og:type" content="website"><link rel="preload" as="script" href="/static/shop.js?v=20261214hz">
 <title>Rainbow Service Shop</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
@@ -638,6 +638,24 @@ body.light .rec-price{color:#8a5a00;background:rgba(217,154,43,.16)}
 #profileBox>.prof-vip+h2{margin-top:14px}
 .rec-card img.recimg{object-fit:contain;background:#0b0b10;border:1px solid var(--line);padding:3px}
 body.light .rec-card img.recimg{background:#14141c}
+/* hz (screenshot 01/01 16:50): via pillola «da 10,00 €» dai prodotti a
+   piani (prezzi gia nei piani sotto), prezzo piano mai spezzato; profilo
+   schema ChatGPT in tre sezioni: livello, progresso, griglia 2 colonne. */
+.ptile .ptp{white-space:nowrap;font-size:19px}
+.ptile .pts{white-space:nowrap}
+.prof-vip{padding:16px}
+.pv-kicker{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);font-weight:700}
+.pv-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:6px 0 14px}
+.pv-level{font-size:26px;font-weight:900;color:var(--gold);letter-spacing:.02em;text-transform:uppercase;white-space:nowrap}
+.pv-off{flex:none;background:rgba(194,65,12,.28);color:#fb923c;border-radius:99px;padding:5px 12px;font-size:13px;font-weight:700;white-space:nowrap}
+body.light .pv-level{color:#8a5a00}
+body.light .pv-off{background:#ffedd5;color:#9a3412}
+.pv-prog-lbl{font-size:14px}
+.prof-vip .pbar{margin:6px 0}
+.pv-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px 14px;border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
+.pv-grid span{display:block;color:var(--mut);font-size:14px;margin-bottom:3px}
+.pv-grid b{font-size:19px;white-space:nowrap}
+.pv-id{margin-top:14px;font-size:12.5px}
 </style></head><body><script>try{var _t=localStorage.getItem('shop_theme'); if(!_t&&window.Telegram&&Telegram.WebApp)_t=Telegram.WebApp.colorScheme; if(_t==='light'){document.body.classList.add('light');var _m=document.querySelector('meta[name="theme-color"]');if(_m)_m.setAttribute('content','#faf7f0');}}catch(e){}</script>
 <div id="splash" class="hidden" style="position:fixed;inset:0;z-index:50;background:radial-gradient(600px 400px at 50% 20%,#2a2140,#0b0b10 70%);color:#f5f5f8;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px">
  <svg width="110" height="110" viewBox="0 0 100 100"><defs><linearGradient id="gld" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9962e"/></linearGradient></defs><path d="M22 34h56l-4 52a6 6 0 0 1-6 6H32a6 6 0 0 1-6-6z" fill="url(#gld)"/><path d="M36 34v-6a14 14 0 0 1 28 0v6" fill="none" stroke="url(#gld)" stroke-width="5"/><path d="M38 62l26-12-6 20-6-7-6 5z" fill="#14141b"/></svg>
@@ -725,7 +743,7 @@ body.light .rec-card img.recimg{background:#14141c}
  <button data-v="support" onclick="navGo('support')"><span class="ic">🆘</span><span id="navSupport">Supporto</span></button>
 </nav>
 <script>
-if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214hy';sc.src='/static/shop.js?v=20261214hy';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
+if(location.hostname.endsWith('onrender.com')){location.replace('https://rainbow-shop.abagiacomo35.workers.dev'+location.pathname+location.search+location.hash);}(function(){var tries=0;function load(){var sc=document.createElement('script');window.__SHOPV='20261214hz';sc.src='/static/shop.js?v=20261214hz';var _en=false;try{_en=localStorage.getItem('rainbow_lang')==='en';}catch(e){} var _lt=document.getElementById('loaderTxt'); if(_lt&&_en)_lt.textContent='⏳ Loading…'; sc.onerror=function(){tries++;var el=document.getElementById('loaderTxt');if(el)el.textContent=tries<6?(_en?'⏳ Slow connection, retrying… ('+tries+')':'⏳ Connessione lenta, riprovo… ('+tries+')'):(_en?'⏳ Connection seems unavailable: still retrying, or close and reopen shortly.':'⏳ La connessione sembra assente: continuo a riprovare, oppure chiudi e riapri tra poco.');setTimeout(load,tries<6?3000:6000);};document.body.appendChild(sc);}load();})();
 </script><div id="detailModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Dettagli" style="display:none" onclick="if(event.target===this)closeDetail()"><div class="mbox" id="detailBox" style="max-height:85vh;overflow:auto"></div></div><div id="confirmModal" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="cmTitle" aria-describedby="cmText" style="display:none"><div class="mbox"><h3 id="cmTitle">⚠️ Confermi?</h3><p id="cmText" style="white-space:pre-line"></p><div class="mrow"><button class="sec" id="cmNo">Annulla</button><button class="danger" id="cmYes">Conferma</button></div></div></div>
 <input type="file" id="proofFile" accept="image/*" style="display:none" onchange="if(this.files[0])uploadProof(this.files[0]); this.value='';">
 </body></html>
