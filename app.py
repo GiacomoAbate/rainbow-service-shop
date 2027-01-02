@@ -3819,6 +3819,7 @@ def _warm_caches():
     def _jobs():
         _o = _owner()
         _js = [settings, announcements_public,
+               lambda: _matches_prewarm(),
                lambda: _products_core(None),
                (lambda: _cached_swr("products_owner", 30, lambda: _products_load(_o))) if _o else (lambda: None),
                lambda: _cached_swr("dashboard", 20, _dashboard_load),
@@ -4822,7 +4823,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214ir"
+_REF_CARD_VERSION = "20261214is"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -5073,7 +5074,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214ir): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214is): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -5124,10 +5125,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214ir): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214is): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214ir): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214is): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5710,10 +5711,21 @@ def _ev_clean(v, cap=120):
     import html as _html
     return " ".join(_html.unescape(str(v or "")).split())[:cap].strip(" -–—|·")
 
+_EV_NORM_CACHE = {}
 def _ev_norm(v):
+    # is: funzione pura chiamata ~121.000 volte per ogni calcolo
+    # eventi (merge doppioni): memoizzata con tetto, stesso risultato.
+    _k = str(v or "")
+    _hit = _EV_NORM_CACHE.get(_k)
+    if _hit is not None:
+        return _hit
     import unicodedata as _ud
-    s = _ud.normalize("NFKD", str(v or "")).encode("ascii", "ignore").decode().lower()
-    return " ".join("italia" if t == "italy" else t for t in re.sub(r"[^a-z0-9]+", " ", s).split())
+    s = _ud.normalize("NFKD", _k).encode("ascii", "ignore").decode().lower()
+    _out = " ".join("italia" if t == "italy" else t for t in re.sub(r"[^a-z0-9]+", " ", s).split())
+    if len(_EV_NORM_CACHE) > 8192:
+        _EV_NORM_CACHE.clear()
+    _EV_NORM_CACHE[_k] = _out
+    return _out
 
 def _ev_ts(day, hhmm):
     from datetime import datetime
@@ -12040,7 +12052,115 @@ def _matches_manual_list(st):
         return []
     return out[:60]
 
-def _matches_list(st):
+_MATCHES_LIST_CACHE = {"key": None, "at": 0.0, "value": None,
+                       "refreshing": False, "last_try": 0.0}
+_MATCHES_LIST_LOCK = threading.Lock()
+_MATCHES_COMPUTE_LOCK = threading.Lock()
+_MATCHES_LIST_TTL = 60.0
+
+def _matches_list_key(st):
+    st = st or {}
+    _raw = "\x00".join((str(st.get("matches_auto_enabled", "1")),
+                          str(st.get("matches_auto_json") or ""),
+                          str(st.get("matches_text") or "")))
+    return hashlib.sha256(_raw.encode("utf-8", "ignore")).hexdigest()
+
+def _matches_list_copies(value):
+    return [dict(m) if isinstance(m, dict) else m for m in (value or [])]
+
+def _matches_list_store(key, value):
+    with _MATCHES_LIST_LOCK:
+        _MATCHES_LIST_CACHE.update(key=key, at=time.time(),
+                                   value=_matches_list_copies(value),
+                                   refreshing=False)
+
+def _matches_list_refresh_bg(st, key):
+    # is: ricalcolo in sottofondo, uno solo alla volta; chi apre il
+    # negozio intanto riceve subito la lista precedente (max 10 min).
+    with _MATCHES_LIST_LOCK:
+        if _MATCHES_LIST_CACHE["refreshing"]:
+            return
+        if time.time() - _MATCHES_LIST_CACHE["last_try"] < 30:
+            return
+        _MATCHES_LIST_CACHE["refreshing"] = True
+        _MATCHES_LIST_CACHE["last_try"] = time.time()
+    def _job():
+        try:
+            with _MATCHES_COMPUTE_LOCK:
+                with _MATCHES_LIST_LOCK:
+                    _done = (_MATCHES_LIST_CACHE["key"] == key
+                             and _MATCHES_LIST_CACHE["value"] is not None
+                             and time.time() - _MATCHES_LIST_CACHE["at"] < _MATCHES_LIST_TTL)
+                if not _done:
+                    _matches_list_store(key, _matches_list_compute(st))
+                else:
+                    with _MATCHES_LIST_LOCK:
+                        _MATCHES_LIST_CACHE["refreshing"] = False
+        except BaseException:
+            with _MATCHES_LIST_LOCK:
+                _MATCHES_LIST_CACHE["refreshing"] = False
+    threading.Thread(target=_job, daemon=True).start()
+
+def _matches_list(st, _swr=False):
+    """is: lista eventi dalla memoria del server.
+
+    Il calcolo completo (parse + merge doppioni + loghi + canali su
+    ~429 eventi) costava secondi a OGNI apertura del negozio: boot
+    misurato 5,3-10,6s il 2027-01-02 mentre prodotti/annunci
+    rispondevano in ~0,6s. Ora si calcola una volta sola per ogni
+    versione dei dati eventi e si riusa per 60s; scaduta la copia,
+    il boot (_swr=True) la riceve subito e il ricalcolo avviene in
+    sottofondo. Poster giornaliero e feed calendario NON usano _swr:
+    per loro un cambio dati si calcola subito, mai lista vecchia.
+    Concorrenza: un solo calcolo alla volta (single-flight), cosi
+    tante aperture insieme non si sommano sulla CPU gratuita.
+    """
+    st = st or {}
+    key = _matches_list_key(st)
+    now = time.time()
+    with _MATCHES_LIST_LOCK:
+        _key, _at, _val = (_MATCHES_LIST_CACHE["key"],
+                           _MATCHES_LIST_CACHE["at"],
+                           _MATCHES_LIST_CACHE["value"])
+    if _val is not None and _key == key and now - _at < _MATCHES_LIST_TTL:
+        return _matches_list_copies(_val)
+    if _swr and _val is not None and now - _at < 600:
+        _matches_list_refresh_bg(st, key)
+        return _matches_list_copies(_val)
+    # Single-flight vero: chi arriva mentre un altro calcola aspetta
+    # quel calcolo e poi trova la copia pronta, invece di sommare
+    # un secondo calcolo sulla stessa CPU.
+    with _MATCHES_COMPUTE_LOCK:
+        with _MATCHES_LIST_LOCK:
+            if (_MATCHES_LIST_CACHE["value"] is not None
+                    and _MATCHES_LIST_CACHE["key"] == key
+                    and time.time() - _MATCHES_LIST_CACHE["at"] < _MATCHES_LIST_TTL):
+                return _matches_list_copies(_MATCHES_LIST_CACHE["value"])
+            _MATCHES_LIST_CACHE["refreshing"] = True
+            _MATCHES_LIST_CACHE["last_try"] = time.time()
+        try:
+            value = _matches_list_compute(st)
+        except BaseException:
+            with _MATCHES_LIST_LOCK:
+                _MATCHES_LIST_CACHE["refreshing"] = False
+            raise
+        _matches_list_store(key, value)
+        return _matches_list_copies(value)
+
+def _matches_prewarm():
+    # is: tiene calda la lista eventi nel giro di riscaldamento,
+    # cosi nemmeno la prima apertura dopo un riavvio paga il calcolo
+    # (settings dalla copia SWR, niente letture extra sul database).
+    def _load():
+        c = db(); s2 = get_settings(c); c.close(); return s2
+    try:
+        st = _cached_swr("settings", 60, _load)
+    except BaseException:
+        return
+    if isinstance(st, dict) and st:
+        _matches_list(st, _swr=True)
+
+def _matches_list_compute(st):
     """Precedenza: automatico (se attivo e con partite future), altrimenti
     la lista manuale di Admin. Le partite iniziate da oltre 3 ore si
     nascondono da sole."""
@@ -12314,16 +12434,23 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
                 _extra["/api/profile"] = _pv
         else:
             threading.Thread(target=_prof_job, daemon=True).start()
-    _hdr = "admin=%d settings=%d me=%d products=%d ann=%d extra=%d total=%d" % (
+    # is: gli eventi si calcolano PRIMA della misura: prima restavano
+    # fuori da X-Boot-Ms/BOOT LENTO e un boot da 6-10s risultava
+    # "total=0" nei registri (punto cieco trovato il 2027-01-02).
+    _t_matches = time.perf_counter()
+    _matches = _matches_list(_vals.get("settings") or {}, _swr=True)
+    _matches_ms = round((time.perf_counter() - _t_matches) * 1000)
+    _hdr = "admin=%d settings=%d me=%d products=%d ann=%d extra=%d matches=%d total=%d" % (
         round((_t_admin - _t0) * 1000), _parts["settings"], _parts["me"],
-        _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
+        _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000),
+        _matches_ms, round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214ir", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214is", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
-            "matches": _matches_list(_vals.get("settings") or {})}
+            "matches": _matches}
     if _degraded:
         # Flag esplicito: i clienti nuovi distinguono "dati non ancora
         # arrivati" da "catalogo davvero vuoto"; i vecchi lo ignorano.
@@ -36821,7 +36948,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214ir): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214is): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -37844,7 +37971,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214ir", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214is", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37856,7 +37983,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214ir"
+    out["version"] = "20261214is"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -38027,7 +38154,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(agg["aov_n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214ir", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214is", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int(agg["last_backup_at"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
