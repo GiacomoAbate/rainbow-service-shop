@@ -4327,12 +4327,8 @@ def _poster_flag_draw(d, code, x, y, w, h):
             r = max(5, h // 5)
             d.ellipse([x + w // 2 - r, y + h // 2 - r, x + w // 2 + r, y + h // 2 + r],
                       fill=(255, 213, 0) if code in ("PT", "EC", "CO", "VE", "BR") else (255, 255, 255))
-    elif code == "EU":
-        d.rectangle([x, y, x + w, y + h], fill=(0, 51, 153))
-        for i in range(12):
-            _cx = x + w / 2 + w * 0.28 * _m.cos(i * _m.pi / 6)
-            _cy = y + h / 2 + h * 0.28 * _m.sin(i * _m.pi / 6)
-            d.ellipse([_cx - 3, _cy - 3, _cx + 3, _cy + 3], fill=(255, 204, 0))
+    elif code == "EU":  # iv: mai bandiera UE (Giacomo 2027-01-02)
+        d.rectangle([x, y, x + w, y + h], fill=(10, 16, 52))
     else:
         d.rectangle([x, y, x + w, y + h], fill=(10, 16, 52))
         try:
@@ -4342,6 +4338,7 @@ def _poster_flag_draw(d, code, x, y, w, h):
 
 
 def _flag_emoji(code):
+    if str(code or "").upper() == "EU": return ""  # iv: mai bandiera UE
     if code in _FLAG_EMOJI_SPECIAL:
         return _FLAG_EMOJI_SPECIAL[code]
     if code and len(code) == 2 and code.isalpha():
@@ -4823,7 +4820,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214it"
+_REF_CARD_VERSION = "20261214iv"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -5074,7 +5071,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214it): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214iv): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -5125,10 +5122,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214it): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214iv): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214it): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214iv): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -7968,6 +7965,13 @@ _COMP_LOGO_DIRECT_RASTER = {
     "sci di fondo": "https://thumb.wikimedia.org/wikipedia/en/thumb/0/07/F%C3%A9d%C3%A9ration_internationale_de_ski_%28logo%29.svg/250px-F%C3%A9d%C3%A9ration_internationale_de_ski_%28logo%29.svg.png",
     "ciclocross superprestige": "https://www.superprestigecyclocross.be/build/images/logo.d5dc3628.png",
     "ciclocross x2o trofee": "https://x2otrofee.be/wp-content/uploads/sites/133/2025/09/W2025_0965-X2O-logo-ontwerpen-2025_Tekengebied-1-kopie-4-1280x1280-1.png",
+    # iu: Coppa Italia basket femminile (A2, 4 partite 06/01 senza
+    # lb, audit loghi mancanti 4): logo ufficiale LBF dal sito
+    # legabasketfemminile.it (verificato 200 il 2027-01-02). Le
+    # squadre avevano gia' i loghi veri; mancava la competizione.
+    "coppa italia basket femminile": "https://www.legabasketfemminile.it/img/logo-lbf.svg",
+    "supercoppa basket femminile": "https://www.legabasketfemminile.it/img/logo-lbf.svg",
+    "lega basket femminile": "https://www.legabasketfemminile.it/img/logo-lbf.svg",
 }
 # hd: loghi incorporati (Ipswich/Chelsea/Islanders/Capitals/NHL/
 # Eurolega arancione precedente): in live il fetch falliva e
@@ -10933,12 +10937,15 @@ def _matches_audit(events, now=None, failed=None, recon=None, coverage=None):
             parts = [x.strip() for x in str(m.get("teams") or "").split(" - ")]
             if len(parts) == 2 and m.get("sport") in ("calcio", "basket", "pallavolo", "hockey", "football", "pallanuoto"):  # hq: sport di squadra, prima hockey/football/pallanuoto ciechi
                 codes = _ev_national_codes(m.get("teams"))
+                if codes and "EU" in codes: codes = None  # iv: bandiera UE mai valida
                 for _idx, (side, bk, fk) in enumerate(zip(parts, ("hb", "ab"), ("hf", "af"))):
-                    if not m.get(bk) and not m.get(fk) and not (codes and codes[_idx]):
+                    if not m.get(bk) and (not m.get(fk) or str(m.get(fk)).upper() == "EU") and not (codes and codes[_idx]):
                         missing_logos += 1
                         if side not in missing_logo_teams and len(missing_logo_teams) < 12:
                             missing_logo_teams.append(side)
-            if not m.get("lb"):
+            if not m.get("lb") and not _comp_logo_url(m.get("comp")):
+                # iu: logo competizione diretto noto = presente,
+                # anche prima che l'arricchimento scriva lb.
                 missing_logos += 1
                 _comp = str(m.get("comp") or "")
                 if _comp and _comp not in missing_logo_teams and len(missing_logo_teams) < 12:
@@ -12446,7 +12453,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _matches_ms, round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214it", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214iv", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -14903,7 +14910,7 @@ def _daily_logo_prefetch(events, budget_seconds=4):
     return _out
 
 _DAILY_COMP_ORDER = ["Serie A", "Serie B", "Coppa Italia", "Supercoppa Italiana", "Premier League", "FA Cup", "La Liga", "Copa del Rey", "Bundesliga", "DFB-Pokal", "Ligue 1", "Coupe de France", "Liga Portugal", "Saudi Pro League", "Champions League", "Europa League", "Conference League", "NBA", "NHL", "Eurolega", "EuroCup", "Serie A basket", "Lega Basket Femminile", "Sci alpino", "Salto sci", "Superlega volley", "Coppa Italia volley", "Supercoppa volley", "Supercoppa basket femminile", "Coppa Italia basket femminile", "Sardinia Cup", "Ciclocross Coppa del Mondo", "Ciclocross X2O Trofee", "Ciclocross Superprestige", "Sci di fondo", "Mondiale freccette PDC", "Champions volley", "Six Kings Slam", "United Cup", "ATP", "WTA", "Formula 1", "MotoGP"]
-_DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Supercoppa Italiana": "IT", "Premier League": "EN", "FA Cup": "EN", "La Liga": "ES", "Copa del Rey": "ES", "Bundesliga": "DE", "DFB-Pokal": "DE", "Ligue 1": "FR", "Coupe de France": "FR", "Champions League": "EU", "Europa League": "EU", "Conference League": "EU", "NBA": "US", "NHL": "US", "Eurolega": "EU", "Six Kings Slam": "SA", "United Cup": "AU", "ATP": "EU", "WTA": "EU", "Formula 1": "EU", "MotoGP": "EU"}
+_DAILY_COMP_FLAG = {"Serie A": "IT", "Serie B": "IT", "Coppa Italia": "IT", "Supercoppa Italiana": "IT", "Premier League": "EN", "FA Cup": "EN", "La Liga": "ES", "Copa del Rey": "ES", "Bundesliga": "DE", "DFB-Pokal": "DE", "Ligue 1": "FR", "Coupe de France": "FR", "NBA": "US", "NHL": "US", "Six Kings Slam": "SA", "United Cup": "AU"}
 
 # fg base approvata esatta caricata da Giacomo 2026-12-28: base-neon-joytv.jpg (JoyTV neon) sha256=8a73858b9b68d6698c9b101e02e4c157609c0ad18ab9b82cd156643cc9c5c927
 _DAILY_BASE_NEON_B64 = (
@@ -34300,6 +34307,28 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                    fill=(255, 255, 255, 255), width=5)
             _d.ellipse([cx - r * 0.55, cy - r * 0.75, cx - r * 0.1, cy - r * 0.35],
                        fill=(255, 255, 220, 120))
+        elif kind == "basket":
+            # iu: palla da basket arancione con cuciture, mai
+            # iniziali (Giacomo 2027-01-02).
+            _d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(234, 108, 24, 255),
+                       outline=(120, 48, 8, 255), width=2)
+            _d.line([(cx - r, cy), (cx + r, cy)], fill=(70, 28, 6, 255), width=3)
+            _d.line([(cx, cy - r), (cx, cy + r)], fill=(70, 28, 6, 255), width=3)
+            _d.arc([cx - r * 1.35, cy - r * 0.72, cx - r * 0.25, cy + r * 0.72], 300, 60,
+                   fill=(70, 28, 6, 255), width=3)
+            _d.arc([cx + r * 0.25, cy - r * 0.72, cx + r * 1.35, cy + r * 0.72], 120, 240,
+                   fill=(70, 28, 6, 255), width=3)
+            _d.ellipse([cx - r * 0.55, cy - r * 0.75, cx - r * 0.1, cy - r * 0.35],
+                       fill=(255, 220, 180, 120))
+        elif kind == "calcio":
+            _d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(245, 248, 255, 255),
+                       outline=(30, 40, 60, 255), width=2)
+            import math as _mth
+            _pts = [(cx + r * 0.42 * _mth.cos(-1.5708 + i * 1.2566),
+                     cy + r * 0.42 * _mth.sin(-1.5708 + i * 1.2566)) for i in range(5)]
+            _d.polygon(_pts, fill=(20, 24, 36, 255))
+            for _px, _py in _pts:
+                _d.line([(cx, cy), (_px, _py)], fill=(20, 24, 36, 255), width=2)
         else:  # volley: bianco con pannelli blu/giallo
             _d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(245, 248, 255, 255),
                        outline=(30, 60, 160, 255), width=2)
@@ -34354,8 +34383,8 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                 nm = nm[len(_pre):]; break
         return nm
 
-    def _paste_logo(im, url, name, cx, cy, sz, accent, fallback=True, max_w=None):
-        _im = _daily_logo(url, _logo_stats, deadline=logo_deadline, max_attempts=1) if url else None
+    def _paste_logo(im, url, name, cx, cy, sz, accent, fallback=True, max_w=None, kind="basket"):
+        _im = _daily_logo(url, _logo_stats, deadline=logo_deadline, max_attempts=2) if url else None
         if _im is not None:
             _im = _im.copy()
             # he: contain vero: trim trasparenza + padding, mai oltre
@@ -34375,11 +34404,10 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
             return True
         if not fallback:
             return False
-        _ini = "".join(w[0] for w in str(name or "?").split()[:2]).upper() or "?"
-        _d = ImageDraw.Draw(im, "RGBA")
-        _d.ellipse([cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2],
-                   fill=(8, 12, 42, 210), outline=accent + (220,), width=3)
-        _text(im, (cx, cy), _ini, 34)
+        # iu: niente iniziali, palla dello sport (basket di
+        # default, come chiesto da Giacomo per gli altri sport).
+        _comp_ball(im, cx, cy, max(18, int(sz / 2) - 4),
+                   kind if kind in ("basket", "calcio", "tennis", "volley") else "basket")
         return False
 
     def _flag(im, code, cx, cy, w=88, h=54, exact=False):
@@ -34499,17 +34527,22 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                     _comp_ball(_row, 122, _cy, 42, "tennis")
                 elif _comp in ("Coppa Italia volley", "Supercoppa volley") or _sport == "pallavolo":
                     _comp_ball(_row, 122, _cy, 42, "volley")
+                elif _sport == "basket":
+                    _comp_ball(_row, 122, _cy, 42, "basket")
+                elif _sport == "calcio":
+                    _comp_ball(_row, 122, _cy, 42, "calcio")
                 else:
-                    _paste_logo(_row, "", _comp, 122, _cy, 96, _acc)
+                    _paste_logo(_row, "", _comp, 122, _cy, 96, _acc, kind=_sport)
                 # fallback disegnato: poster completo, non "missing"
                 if _logo_stats.get("missing"):
                     _logo_stats["missing"] -= 1; _logo_stats["ok"] += 1
-        elif _comp not in ("Liga Portugal", "Serie B", "Bundesliga") and _DAILY_COMP_FLAG.get(_comp, "EU") in ("EU", "SA"):
-            _d.ellipse([78, _cy - 44, 166, _cy + 44], fill=(8, 12, 42, 220),
-                       outline=_acc + (235,), width=3)
-            _text(_row, (122, _cy), "".join(w[0] for w in _comp.split()[:2]).upper(), 34)
+        elif _comp not in ("Liga Portugal", "Serie B", "Bundesliga") and _DAILY_COMP_FLAG.get(_comp, "") in ("EU", "SA"):
+            # iu: palla dello sport, mai iniziali competizione.
+            _comp_ball(_row, 122, _cy, 42,
+                       _sport if _sport in ("basket", "calcio", "tennis") else
+                       ("volley" if _sport == "pallavolo" else "calcio"))
         else:
-            _flag(_row, {"Liga Portugal": "PT", "Saudi Pro League": "SA", "Serie B": "IT", "Bundesliga": "DE"}.get(_comp, _DAILY_COMP_FLAG.get(_comp, "EU")), 122, _cy, 84, 56)
+            _flag(_row, {"Liga Portugal": "PT", "Saudi Pro League": "SA", "Serie B": "IT", "Bundesliga": "DE"}.get(_comp, _DAILY_COMP_FLAG.get(_comp, "")), 122, _cy, 84, 56)
         # nome competizione dentro il rail (pallina tennis preservata)
         _name_max = 74 if _tennis else 168
         _words = _comp.split(); _lines = [_comp]
@@ -34578,7 +34611,7 @@ def _daily_neon_template_render(base_img, shown, now, tz, label, logo_deadline=N
                 elif _nat:
                     _flag(_row, _nat[_bi], _cx, _cy - 24 * _sy, 88, 54)
                 else:
-                    _paste_logo(_row, _url, _nm, _cx, _cy - 18 * _sy, min(78 * _sy, _row_h - 52 * _sy), _acc)
+                    _paste_logo(_row, _url, _nm, _cx, _cy - 18 * _sy, min(78 * _sy, _row_h - 52 * _sy), _acc, kind=("volley" if _sport == "pallavolo" else _sport))
                 _disp = (_nm.split()[-1] if (_nat and _tennis) else _short(_nm, _comp))
                 _sz = _fit_sz(_disp, 40 if (_nat and _tennis) else 36, 252 if _bi == 0 else 208, 19)
                 _text(_row, (_cx, (min(88 * _sy, _row_h - 40) if (_nat and _tennis) else _row_h - 27 * _sy)), _disp, _sz)
@@ -34795,8 +34828,8 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 _base = img.crop((_x0, _y0, _x1, _y1)).convert("RGBA")
                 img.paste(Image.alpha_composite(_base, ov.filter(ImageFilter.GaussianBlur(5))).convert("RGB"), (_x0, _y0))
             dr.text(xy, text, font=fnt, fill=fill, anchor=anchor, stroke_width=stroke, stroke_fill=(12, 2, 46))
-        def badge(url, name, cx, cy, sz=84):
-            im = _daily_logo(url, _logo_stats, deadline=logo_deadline, max_attempts=1)
+        def badge(url, name, cx, cy, sz=84, kind="basket"):
+            im = _daily_logo(url, _logo_stats, deadline=logo_deadline, max_attempts=2)
             if im is not None:
                 _px = im.convert("RGBA").resize((24, 24))
                 _lum = [0.3 * r + 0.59 * g + 0.11 * b for r, g, b, a in _px.getdata() if a > 40]
@@ -34808,9 +34841,20 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                 if _bb2: im = im.crop(_bb2)
                 im.thumbnail((max(8, int(sz) - 12), max(8, int(sz) - 12)))  # he: contain con padding
                 img.paste(im, (int(cx - im.width / 2), int(cy - im.height / 2)), im); return True
-            ini = "".join(w[0] for w in str(name or "?").split()[:2]).upper() or "?"
-            dr.ellipse([cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2], fill=(255, 255, 255, 30), outline=(255, 255, 255, 120), width=2)
-            fnt = font(30, True); dr.text((cx, cy), ini, font=fnt, fill=(235, 238, 255), anchor="mm"); return False
+            # iu: palla dello sport disegnata, mai iniziali.
+            _r = max(16, int(sz / 2) - 6)
+            if kind == "tennis":
+                _fill, _seam = (196, 230, 40, 255), (255, 255, 255, 255)
+            elif kind in ("volley", "pallavolo", "calcio"):
+                _fill, _seam = (245, 248, 255, 255), (30, 60, 160, 255)
+            else:
+                _fill, _seam = (234, 108, 24, 255), (70, 28, 6, 255)
+            dr.ellipse([cx - _r, cy - _r, cx + _r, cy + _r], fill=_fill, outline=_seam, width=2)
+            dr.line([(cx - _r, cy), (cx + _r, cy)], fill=_seam, width=3)
+            dr.line([(cx, cy - _r), (cx, cy + _r)], fill=_seam, width=3)
+            dr.arc([cx - _r * 1.35, cy - _r * 0.72, cx - _r * 0.25, cy + _r * 0.72], 300, 60, fill=_seam, width=3)
+            dr.arc([cx + _r * 0.25, cy - _r * 0.72, cx + _r * 1.35, cy + _r * 0.72], 120, 240, fill=_seam, width=3)
+            return False
         def flag(code, x, y, w=76, h=52):
             # ii: stesso helper unico della neon (bandiera del paese).
             dr.rounded_rectangle([x, y, x + w, y + h], radius=9, fill=(255, 255, 255, 255))
@@ -35061,8 +35105,14 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                         img.paste(_im, (int(_X(_logo_cx) - _im.width / 2), int(_X(_cy) - _im.height / 2)), _im)
                         _logo_ok = True
                 if not _logo_ok:
-                    flag(_DAILY_COMP_FLAG.get(_comp, "EU"), int(_X(_logo_cx - 36)), int(_X(_cy - 23)),
-                         int(_X(72)), int(_X(46)))
+                    _fc = _DAILY_COMP_FLAG.get(_comp, "")
+                    if _fc and _fc != "EU":
+                        flag(_fc, int(_X(_logo_cx - 36)), int(_X(_cy - 23)),
+                             int(_X(72)), int(_X(46)))
+                    else:
+                        # iv: mai bandiera UE: palla dello sport.
+                        badge("", _comp, _X(_logo_cx), _X(_cy), int(_X(_logo_sz)),
+                              kind=str(_m.get("sport") or "basket").lower())
                 _words = _comp.split(); _lines = [_comp]
                 _name_w = _rail_w - 176 - (82 if (not elegant and str(_m.get("sport") or "").lower() == "tennis") else 0)
                 # gx: nome competizione SEMPRE dentro pannello: wrap
@@ -35151,7 +35201,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                             flag(_nat[_bi], int(_X(_cx - _fw / 2)), int(_X(_ry + _rh * 0.30 - _fh / 2)),
                                  int(_X(_fw)), int(_X(_fh)))
                         else:
-                            badge(_url, _nm, _X(_cx), _X(_ry + _rh * 0.36), int(_X(_badge_sz)))
+                            badge(_url, _nm, _X(_cx), _X(_ry + _rh * 0.36), int(_X(_badge_sz)), kind=str(_m.get("sport") or "basket").lower())
                         _disp = _nm.split()[-1] if (_nat and not elegant and str(_m.get("sport") or "").lower() == "tennis") else _short(_nm, _comp)
                         _tt, _ff = _fit2(_disp, 25 if elegant else 34, (_ex1 - _ex0) / 2 - 20, True, not elegant)
                         dr.text((_X(_cx), _X(_ry + _rh * (0.52 if (_nat and not elegant) else 0.68))), _tt, font=_ff,
@@ -35267,7 +35317,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
                     _chip=(18,18,40,245) if _lum and sum(_lum)/len(_lum)>205 else (255,255,255,245)
                     dr.rounded_rectangle([54,_cy-50,148,_cy+50],radius=18,fill=_chip)
                     _im=_im.copy(); _im.thumbnail((74,74)); img.paste(_im,(int(101-_im.width/2),int(_cy-_im.height/2)),_im); _logo_ok=True  # he: contain chip
-            if not _logo_ok: flag(_DAILY_COMP_FLAG.get(comp,"EU"),58,int(_cy-26),86,52)
+            if not _logo_ok: badge("",comp,101,int(_cy),84,kind=str(m.get("sport") or "basket").lower())
             _words=comp.split(); _lines=[comp]
             if dr.textlength(comp,font=font(34,True))>150:
                 _lines=[];_cur=""
@@ -35292,7 +35342,7 @@ def _daily_collage_render(st, style=None, target_date=None, now=None, events_ove
             if len(parts)==2:
                 for _bi,(cx,nm,url) in enumerate(((638,parts[0],m.get("hb")),(928,parts[1],m.get("ab")))):
                     if _nat: flag(_nat[_bi], cx-55, ry+52-35, 110, 70)
-                    else: badge(url,nm,cx,ry+52,92)
+                    else: badge(url,nm,cx,ry+52,92,kind=str(m.get("sport") or "basket").lower())
                     _t2,_f2=fit(nm,28,196,True)
                     dr.text((cx,ry+104),_t2,font=_f2,fill=(248,249,255),anchor="ma")
                 dr.text((791,ry+54),"VS",font=font(32,True),fill=(240,242,252),anchor="ma")
@@ -36948,7 +36998,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214it): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214iv): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -37971,7 +38021,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214it", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214iv", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37983,7 +38033,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214it"
+    out["version"] = "20261214iv"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -38154,7 +38204,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(agg["aov_n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214it", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214iv", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int(agg["last_backup_at"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
