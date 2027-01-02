@@ -4822,7 +4822,7 @@ def _referral_card_render(code, lang="it", amount_cents=100):
     return _png
 
 
-_REF_CARD_VERSION = "20261214im"
+_REF_CARD_VERSION = "20261214in"
 _REF_SEND_LAST = {}
 _REF_SEND_LOCK = threading.Lock()
 
@@ -5073,7 +5073,7 @@ def _lookup_username_live(tid):
                         _sreason = str(_store_err.get("reason") or "unknown")
                     except Exception as _se:
                         _sreason = type(_se).__name__.lower()
-                    print("Username lookup fo (20261214im): outcome=" + ("found" if _stored else "found_unstored") +
+                    print("Username lookup fo (20261214in): outcome=" + ("found" if _stored else "found_unstored") +
                           " reasons=local" + ("" if _stored else ",store_failed_" + _sreason), flush=True)
                     return _v0, ""
             _c.close()
@@ -5124,10 +5124,10 @@ def _lookup_username_live(tid):
                         _reasons.append("store_failed_" + str(_store_err.get("reason") or "unknown"))
                 except Exception as _se:
                     _reasons.append("store_failed_" + type(_se).__name__.lower())
-                print("Username lookup fo (20261214im): outcome=" + ("found" if _stored else "found_unstored") +
+                print("Username lookup fo (20261214in): outcome=" + ("found" if _stored else "found_unstored") +
                       " reasons=" + ",".join(_reasons), flush=True)
                 return _uname, _nm
-        print("Username lookup fo (20261214im): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
+        print("Username lookup fo (20261214in): outcome=not_found reasons=" + (",".join(_reasons) or "none"), flush=True)
         return "", _found_name
     except Exception:
         return "", ""
@@ -5376,7 +5376,7 @@ def settings(authorization: Optional[str] = Header(None), x_telegram_init_data: 
         try:
             _full = _load()
             _resp_cache["settings"] = (time.time(), _full)
-            _shown = dict(_full)
+            _shown = dict(_full); _shown["_settings_full"] = "1"
             try:
                 _shown["daily_post_status_summary"] = _daily_post_status(_full)["summary"]
             except Exception:
@@ -5387,7 +5387,10 @@ def settings(authorization: Optional[str] = Header(None), x_telegram_init_data: 
                 if _shown.get(_k): _shown[_k] = _render_business_text(str(_shown[_k]), _full, "en")
             return _shown
         except Exception:
-            pass
+            # in: owner mai degradato alla copia pubblica/vuota
+            # (VIP di partenza, canale assente): errore riprovabile,
+            # il telefono tiene l'ultima copia completa.
+            raise HTTPException(503, "Impostazioni non ancora pronte: riprova tra qualche secondo")
     _full = _cached_swr("settings", 60, _load)
     return _public_settings(_full)
 
@@ -12292,7 +12295,7 @@ def boot_data(authorization: Optional[str] = Header(None), x_telegram_init_data:
         _parts["products"], _parts["ann"], round((time.perf_counter() - _t_parts_done) * 1000), round((time.perf_counter() - _t0) * 1000))
     if round((time.perf_counter() - _t0) * 1000) > 2000:
         print("BOOT LENTO:", _hdr)
-    _payload = {"v": "20261214im", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
+    _payload = {"v": "20261214in", "settings": _public_settings(_vals["settings"]), "me": _vals["me"],
             "products": _vals["products"],
             "announcements": _vals["ann"]["announcements"],
             "home_reviews": (_vals.get("home_reviews") or {}).get("home_reviews", []),
@@ -12383,7 +12386,7 @@ def update_settings(body: SettingsIn, authorization: Optional[str] = Header(None
     _cache_bust("settings")
     _bust_lists()
     _resp_cache["settings"] = (time.time(), _st_saved)
-    return {"settings": _st_saved}
+    return {"settings": dict(_st_saved, _settings_full="1")}
 
 @app.get("/api/me")
 def me(authorization: Optional[str] = Header(None), x_telegram_init_data: Optional[str] = Header(None)):
@@ -36794,7 +36797,7 @@ def _trigger_username_backfill():
             from bot import backfill_group_usernames
             backfill_group_usernames(force=True, reason="admin_customers")
         except Exception as _e:
-            print(f"Username backfill fo (20261214im): reason=admin_customers error={type(_e).__name__}", flush=True)
+            print(f"Username backfill fo (20261214in): reason=admin_customers error={type(_e).__name__}", flush=True)
         finally:
             _cache_bust("customers_list", "customers_list_helper", "dashboard")
             with _USERNAME_BG_LOCK:
@@ -37815,7 +37818,7 @@ def _dash_empty():
             "trials_req": 0, "trials_done": 0, "trials_conv": 0, "trials_done_customers": 0, "growth_ready": 0,
             "reviews_count": 0, "reviews_avg": 0,
             "referrals_valid": 0, "bonus_total": 0, "top_products": [], "sources": [], "aov_cents": 0,
-            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214im", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
+            "counts": {"users": 0, "buyers": 0, "non_buyers": 0, "blocked": 0, "counts_at": 0}, "version": "20261214in", "last_backup_at": 0, "inactive_30": 0, "inactive_60": 0, "inactive_90": 0, "uptime_s": 0, "process_start": 0, "server_now": 0, "db_mode": "", "expiring": [], "inactive": [], "expiring": [], "inactive": []}
 
 def _dash_fresh(d):
     # ec: i valori "adesso" (uptime, versione, ora server) non devono
@@ -37827,7 +37830,7 @@ def _dash_fresh(d):
     except Exception:
         out = {}
     now = time.time()
-    out["version"] = "20261214im"
+    out["version"] = "20261214in"
     out["process_start"] = int(_PROCESS_START)
     out["server_now"] = int(now)
     out["uptime_s"] = max(0, int(now - _PROCESS_START))
@@ -37998,7 +38001,7 @@ def _dashboard_load_inner():
         "revenue_30d": int(agg["rev30"] or 0), "revenue_prev_30d": int(agg["rev30prev"] or 0),
         "growth_ready": 1 if (agg["first_sale_at"] and now - int(agg["first_sale_at"]) >= 60 * day) else 0,
         "aov_cents": int(round(int(agg["rev30"] or 0) / max(1, int(agg["aov_n"] or 0)))) if int(agg["rev30"] or 0) else 0,
-        "version": "20261214im", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
+        "version": "20261214in", "process_start": int(_PROCESS_START), "server_now": int(time.time()), "uptime_s": int(time.time() - _PROCESS_START), "db_mode": ("Neon Postgres" if __import__("dbconn").PG_MODE else "Locale/Turso"),
         "last_backup_at": int(agg["last_backup_at"] or 0),
         "inactive_30": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 30 * day),
         "inactive_60": sum(1 for p in _canon_people if p["buyer"] and int(p["last_order_at"] or 0) < now - 60 * day),
